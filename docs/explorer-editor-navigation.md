@@ -74,22 +74,21 @@ linkage.
 Targets are productions. Jump to a target means opening the file at the
 `(defrule …)` / `(defquery …)` form:
 
-1. **Var-backed targets** (`:var? true`, the common case) — reuse the editor's
-   definition lookup (CIDER `cider-find-var` / Conjure `def-str`, an nREPL
-   `info` op that resolves `file:`/`jar:` to absolute paths).
-2. **Non-var targets** (`:var? false`) — resolve the classpath-relative
-   `:source.file` via `(clojure.java.io/resource …)` and open it; if that is
-   `nil` (e.g. `jar:` source), fall back to opening the namespace file and
-   searching for `(defrule|defquery NAME` (the macro names are configurable in
-   both editors). The editor asks the connected REPL for the loaded var's
-   location (`:file` plus `:line`) first, so a namespace loaded from outside
-   the classpath (e.g. a linked repo, a sibling checkout) still resolves. An
-   empty namespace path is never opened. Neovim generalizes this into
-   *locate → show*: the REPL's var metadata, then an open buffer whose `ns`
-   form names the namespace, then the configured source roots — all before any
-   window changes. It applies to every non-var navigate target and to every
-   jump from the provenance view; navigate's var-backed targets keep Conjure's
-   `def-str`.
+1. **Var-backed navigate targets** (`:var? true`, the common case) — reuse
+   the editor's own definition lookup (CIDER `cider-find-var` / Conjure
+   `def-str`, an nREPL `info` op). It resolves `file:`/`jar:` to absolute
+   paths and reads a loaded var's off-classpath `:file` from its metadata.
+2. **Non-var navigate targets, and every provenance-view jump** — locate the
+   source first, then show it. The editor asks the connected REPL for the
+   loaded var's location (`:file` plus `:line`); when that is empty it uses an
+   open buffer whose `ns` form names the namespace; then the configured source
+   roots. Neovim spells this *locate → show*; Emacs's
+   `clara-explorer--jump-to-production` is the same order. Only a found
+   location is displayed, selected, or pushed. An empty namespace path is
+   never opened, so a namespace loaded from outside the classpath (e.g. a
+   linked repo, a sibling checkout) still resolves, and a `jar:` source falls
+   back to opening the namespace file and searching for `(defrule|defquery
+   NAME` (the macro names are configurable in both editors).
 
 Both editors push the jump list (evil/xref in Emacs, tag stack in Neovim)
 before jumping so `C-o` returns, and choose a window that keeps a provenance
@@ -116,6 +115,10 @@ The contract is one pure operation,
 `clara.explorer.server.client/fact-type-provenance` on the JVM and by
 `bb bin/editor-client.bb --provenance '<selection>' '<input>'` offline. The
 editor asks for one node's expansion; the backend does all graph work.
+
+The babashka answer needs no Clara session and no Jetty server, but both
+editors still require a connected REPL today: it resolves aliased/`::` tokens
+before the query. Running without a REPL at all is a separate follow-up.
 
 ### Input
 
@@ -178,6 +181,10 @@ for provenance purposes. Point on a wrapper head (`:not`, `:exists`, `:and`,
 `:or`) or its bracket resolves the first child condition's type. Labelling
 negation/accumulation would need the persisted `production-conditions.edn`
 part, which the offline babashka client does not read, so it is deferred.
+
+A view pins the transport it opened with, so an expansion never silently
+switches between nREPL and babashka mid-tree; an explicit refresh (Emacs `g` /
+Neovim `R`) is the one place a transport change is picked up.
 
 ### The editor stays thin
 

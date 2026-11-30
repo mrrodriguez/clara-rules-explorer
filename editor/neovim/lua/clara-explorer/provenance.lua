@@ -1,12 +1,11 @@
 --- Fact type provenance view: a split buffer rendering the backend's
 -- `:fact-type` / `:production` / `:message` tree.
 --
--- Thin by design (progress §3): it gathers the cursor context, builds the
--- operation input, calls `client/fact-type-provenance` (nREPL) or
--- `--provenance` (bb), caches returned children, and renders the contract's
--- fields.  It never reads analysis data, computes closures, bridges, cycles, or
--- short fact-type names — `:type-short`, `:matches[].short`, and `:bridge?`
--- arrive from the backend.
+-- Thin by design: it gathers the cursor context, builds the operation input,
+-- calls `client/fact-type-provenance` (nREPL) or `--provenance` (bb), caches
+-- returned children, and renders the contract's fields.  It never reads
+-- analysis data, computes closures, bridges, cycles, or short fact-type names
+-- — `:type-short`, `:matches[].short`, and `:bridge?` arrive from the backend.
 --
 -- Paths alternate fact-type and production names, so the same production under
 -- two sibling fact types has two paths and toggles independently.  A path is a
@@ -27,6 +26,7 @@ local ns_id = vim.api.nvim_create_namespace("clara-explorer-provenance")
 -- root            the root `:node` of the rendered tree
 -- input           the root operation input, for `R`
 -- origin_bufnr    the buffer whose REPL answers (see `conjure.eval_edn`)
+-- transport       the transport resolved when the view opened (or last refreshed)
 -- expanded        path key -> true for open production rows
 -- children        path key -> children fetched after the root
 -- nodes           path key -> node, rebuilt on every render
@@ -220,8 +220,11 @@ end
 --- `origin_bufnr` is threaded into the transport probe as well as the eval: the
 --- "<Tab>" and "R" requests are issued from the view buffer, which has no
 --- Conjure client of its own, and the `"auto"` probe evals before it can choose
---- a transport.
-function M.request(input, origin_bufnr, cb)
+--- a transport.  `opts.transport` reuses the transport pinned when the view
+--- opened, so an expansion never silently flips transports; `opts.on_transport`
+--- receives the resolved transport so `open_root` / `refresh` can pin it.
+function M.request(input, origin_bufnr, cb, opts)
+  opts = opts or {}
   -- Conjure's `eval-str` only logs `; No connection` and never calls back when
   -- there is no session, so a request would hang instead of rendering.  The view
   -- can be open when the connection drops, so this is checked per request.
@@ -229,7 +232,8 @@ function M.request(input, origin_bufnr, cb)
     cb(message_node("clara-explorer: not connected to a Conjure REPL"))
     return
   end
-  conjure.with_transport(function(transport)
+  local function send(transport)
+    if opts.on_transport then opts.on_transport(transport) end
     conjure.debug_log("provenance transport=" .. tostring(transport))
     if transport == "bb" then
       conjure.bb_selection(function(selection)
@@ -260,17 +264,39 @@ function M.request(input, origin_bufnr, cb)
       end,
       on_error = function(msg) cb(message_node(msg)) end,
     })
-  end, { origin_bufnr = origin_bufnr })
+  end
+  if opts.transport then
+    send(opts.transport)
+  else
+    conjure.with_transport(send, { origin_bufnr = origin_bufnr })
+  end
+end
+
+--- Post INPUT using STATE's pinned transport, pinning it on the way when it is
+--- still unresolved.
+local function request_pinned(state, input, cb)
+  M.request(input, state.origin_bufnr, cb, {
+    transport = state.transport,
+    on_transport = function(transport) state.transport = transport end,
+  })
 end
 
 --- The configured initial depth: `0` (default), a non-negative integer, or
--- `"full"` (sent as `:depth :full`).
+-- `"full"` (sent as `:depth :full`).  An invalid value is reported once and
+-- treated as `0` rather than silently coerced.
 function M.depth()
   local configured = vim.g.clara_explorer_provenance_depth
   if configured == nil or configured == "" then return 0 end
   if configured == "full" then return "full" end
   local n = tonumber(configured)
-  if n and n >= 0 then return math.floor(n) end
+  if n and n >= 0 and n % 1 == 0 then return n end
+  vim.notify_once(
+    (
+      "clara-explorer: g:clara_explorer_provenance_depth must be 0, a non-negative integer, or "
+      .. '"full" (got %s); using 0'
+    ):format(tostring(configured)),
+    vim.log.levels.WARN
+  )
   return 0
 end
 
@@ -342,7 +368,7 @@ function M.toggle(bufnr)
     depth = 0,
     ancestors = production_ancestors(state, path),
   }
-  M.request(input, state.origin_bufnr, function(fetched)
+  request_pinned(state, input, function(fetched)
     if not vim.api.nvim_buf_is_valid(bufnr) then return end
     if fetched.kind == "message" then
       state.children[key] = { fetched }
@@ -382,11 +408,13 @@ function M.visit(bufnr)
   end)
 end
 
---- Re-run the root call from the stored input.
+--- Re-run the root call from the stored input, re-resolving the transport (the
+-- one place a transport change is picked up).
 function M.refresh(bufnr)
   local state = views[bufnr]
   if not state or not state.input then return end
-  M.request(state.input, state.origin_bufnr, function(node)
+  state.transport = nil
+  request_pinned(state, state.input, function(node)
     if not vim.api.nvim_buf_is_valid(bufnr) then return end
     M.load(bufnr, state.input, node)
   end)
@@ -433,6 +461,7 @@ local function ensure_buffer()
       root = nil,
       input = nil,
       origin_bufnr = nil,
+      transport = nil,
       expanded = {},
       children = {},
       nodes = {},
@@ -524,10 +553,11 @@ function M.open_root(input, origin_bufnr)
   state.origin_bufnr = origin_bufnr
   state.direction = input.direction
   state.input = input
+  state.transport = nil
   state.root = message_node("querying…")
   M.render(bufnr)
   show_buffer(bufnr)
-  M.request(input, origin_bufnr, function(node)
+  request_pinned(state, input, function(node)
     if not vim.api.nvim_buf_is_valid(bufnr) then return end
     M.load(bufnr, input, node)
   end)

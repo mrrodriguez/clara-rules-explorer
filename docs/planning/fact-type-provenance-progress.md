@@ -742,6 +742,12 @@ Checkpoints, not a diary. Update in place as work lands.
       `make check`. The `editor-client-bb-test` provenance parity tests run
       rather than skip when `bb` is on `PATH`.
 
+- [x] 19 Kimi review 1 disposition — see §7.4. Transport pinning on both
+      editors, Neovim's failed-search cursor restore and first-non-blank
+      landing, the class-like short-name guard, `:depth` reporting, and the
+      doc/style nits; the REPL-free entry gate and the async request guards are
+      recorded as deferred rather than pulled into this branch.
+
 ### 7.1 Review 1 disposition
 
 Review: `docs/planning/fact-type-provenance-neom-review-1.md`.
@@ -956,6 +962,81 @@ MRU window, every request made in the stored REPL, the buffer pinned),
 `provenance-visit-jumps-from-…`). The `cider-find-ns` stubs in the existing
 fallback tests became `cider-var-info`/`cider/ns-path` stubs, and the
 missing-namespace test asserts that `""` never reaches `cider-find-file`.
+
+### 7.4 Kimi review 1 disposition
+
+Review: `docs/planning/fact-type-provenance-kimi-review-1.md`.
+
+Accepted and fixed:
+
+- **1.1 transport probe per expansion / silent flip.** A view now pins the
+  transport resolved when it opens, and re-resolves only on an explicit
+  refresh (Neovim `R`, Emacs `g`). Neovim's `provenance.request` takes
+  `opts.transport` / `opts.on_transport`; `open_root` and `refresh` pin the
+  answer, `toggle` reuses it. Emacs `clara-explorer--provenance-refresh-query`
+  re-resolves the stored query's transport (falling back to the stored one if
+  the probe signals). New tests: `provenance.request` reuses a pinned transport
+  and reports the resolved one; the view pins at open and reuses it on `<Tab>`;
+  `R` clears and re-resolves; Emacs `provenance-revert-reresolves-the-transport-test`.
+- **1.2 schema docstring.** `FactTypeProvenanceInput` now says the schema cannot
+  express unknown names / unknown ancestors, that `:depth` stays permissive on
+  purpose, and that the operation rejects a negative depth.
+- **1.3 dotted names.** `type-name->short-name` shortens only a
+  `class-like-type-name` (dot-separated Java identifier segments), so the
+  `symbol[...]` diagnostic wrapper is never mangled (`symbol[com.example.Foo]`
+  no longer becomes `Foo]`). `provenance-display-short-names-test` pins it.
+- **2.1 shared jump doc.** `docs/explorer-editor-navigation.md` now separates
+  var-backed *navigate* targets (each editor's definition lookup) from non-var
+  navigate targets and every provenance jump (locate first, then show). No
+  behavior change: both editors were already consistent.
+- **2.2 failed Neovim search.** `jump.show` saves `winsaveview()` before `gg`
+  and restores it when neither search finds the form, so a failed jump leaves
+  point where it was. New test `restores the view when neither the line nor the
+  search finds the form`.
+  *Partially rebutted:* Emacs's own search-miss message
+  (`clara-explorer--search-production-form`) carries no remedy either — only the
+  locate-failure path (`--report-unlocated`) does — so Neovim's message is at
+  parity. Neovim's separate "cannot open" refusal (a located path it cannot
+  display) has no Emacs counterpart and stays a deliberate guard.
+- **2.7 depth parsing.** `provenance.depth()` reports an invalid configured
+  value once (`vim.notify_once`) and uses `0`; a fractional value is no longer
+  silently floored. Pinned in `provenance.depth`.
+- **3.1 first non-blank.** A trusted reported line lands on the first
+  non-blank column, matching Emacs's `back-to-indentation`. Pinned in
+  `jump.show`.
+- **3.4 `R` untested.** The Neovim view now tests that `R` re-runs the stored
+  input and re-resolves the transport.
+- **3.5 docstrings.** `provenance.lua` dropped the cross-file "progress §3"
+  reference; `clara-explorer--edn-map`'s docstring records the nil/false
+  conflation (elisp has one value for both).
+
+Verified, no code change:
+
+- **1.4 `:seen?` scope.** `:seen?` is per-response and deliberately includes the
+  root production (it *was* expanded in this response) and excludes a cursor
+  root's own fact type (only productions are tracked). That is the documented
+  bound; the root-kind asymmetry is intended. (§1.5 has no section in the
+  review; §1.6 is the verified bb-dispatch note.)
+- **1.6 / 2.6 / 3.3.** bb dispatch shape, message-row parity, and the
+  `settled` flag are correct as reviewed.
+- **2.3 / 2.4.** The `q` vs `R` differences are deliberate and now stated per
+  editor page (buffer/cache lifetime included), and `R`/`g` reset scope matches.
+
+Recorded as deferred (not this branch):
+
+- **2.5 bb requires a connection.** Entry (`provenance.open` / `--prepare-query`),
+  transport probing, and token resolution all need a REPL today. The
+  user-facing docs now say so; making it REPL-free is the separate
+  [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) item.
+- **3.2 no in-flight / request-generation guard.** Two quick `<Tab>`s can issue
+  two fetches, and a slow refresh can overwrite a newer one. The end state is
+  consistent (same input, idempotent cache), so this stays a low-priority
+  follow-up rather than adding concurrency state here.
+- **3.4 cross-editor label fixture and the jar/zipfile test.** A shared
+  rendered-response fixture spanning the Emacs and Neovim suites, plus a test
+  for `zipfile_url`'s version gate, is follow-up test work. Neovim's zip plugin
+  is present in supported versions and `zipfile_url` already selects the
+  supported URL syntax, so no runtime gap is open today.
 
 ## 8. Verification
 

@@ -190,7 +190,10 @@ are printed without their text properties: `prin1-to-string' would emit
 
 (defun clara-explorer--edn-map (entries)
   "Build a Clojure map literal from ENTRIES (a plist of :key value ...).
-   Entries with nil values are omitted, so optional keys collapse naturally."
+Entries with nil values are omitted, so optional keys collapse naturally.
+Elisp has one value for nil and false, so a false-valued entry is omitted too;
+no provenance or navigate input key is boolean today, and a future one must
+spell false as something else (e.g. the keyword `:false')."
   (let ((parts '()))
     (while entries
       (let ((k (car entries))
@@ -1740,14 +1743,26 @@ there is one, and a failed jump leaves the view and the selection as they were."
      (t
       (message "not a production row (RET jumps from a production row)")))))
 
+(defun clara-explorer--provenance-refresh-query ()
+  "The stored provenance query with its transport re-resolved.
+The view pins the transport it opened with, so an expansion never silently
+switches transports mid-tree; an explicit refresh (`g') is the one place a
+transport change is picked up."
+  (let ((query (copy-sequence clara-explorer--provenance-query)))
+    (plist-put query :transport
+               (condition-case nil
+                   (clara-explorer--effective-transport (plist-get query :conn))
+                 (error (plist-get query :transport))))
+    query))
+
 (defun clara-explorer-provenance-refresh (&optional _ignore-auto _noconfirm)
-  "Re-run the root call from the stored query.
+  "Re-run the root call from the stored query, re-resolving its transport.
 Also the buffer's `revert-buffer-function', hence the (ignored) arguments
 `revert-buffer' passes."
   (interactive)
   (when clara-explorer--provenance-query
     (clara-explorer--provenance-show
-     clara-explorer--provenance-query
+     (clara-explorer--provenance-refresh-query)
      (plist-get clara-explorer--provenance-input :direction)
      clara-explorer--provenance-input)))
 
@@ -1770,8 +1785,9 @@ evil's `g' prefix), bind `clara-explorer-provenance-refresh' yourself or call
   "Major mode for a fact type provenance tree.
 \\{clara-explorer-provenance-mode-map}
 `g' reverts through `revert-buffer-function', which re-runs the stored root call
-(`clara-explorer-provenance-refresh'); `q' buries; `TAB' expands or collapses a
-production; `RET' jumps to it.  The mode map is the customization point."
+and re-resolves its transport (`clara-explorer-provenance-refresh'); `q' buries;
+`TAB' expands or collapses a production; `RET' jumps to it.  The mode map is
+the customization point."
   (setq tabulated-list-format [("Provenance" 0 nil)])
   (setq tabulated-list-padding 0)
   (setq tabulated-list-sort-key nil)

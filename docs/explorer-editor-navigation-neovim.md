@@ -50,8 +50,8 @@ name is shortened in Lua.
 | --- | --- | --- |
 | `<Tab>` | `<Plug>(ClaraExplorerProvenanceToggle)` | expand / collapse a production row |
 | `<CR>` | `<Plug>(ClaraExplorerProvenanceVisit)` | jump to the production on the row |
-| `R` | `<Plug>(ClaraExplorerProvenanceRefresh)` | re-run the root call |
-| `q` | `<Plug>(ClaraExplorerProvenanceClose)` | close the view |
+| `R` | `<Plug>(ClaraExplorerProvenanceRefresh)` | re-run the root call, re-resolving the transport |
+| `q` | `<Plug>(ClaraExplorerProvenanceClose)` | close the view (its buffer is wiped, so cached expansions are discarded) |
 
 `<Plug>` is the
 customization point. A row whose node is gone asks for `R`, a cached error row
@@ -62,7 +62,8 @@ breaking the buffer.
 
 - **`g:clara_explorer_provenance_depth`** — `0` (default: the root's immediate
   production layer), a non-negative integer, or `"full"` (sent as `:depth
-  :full`, bounded by the backend's `:cycle?` / `:seen?`).
+  :full`, bounded by the backend's `:cycle?` / `:seen?`). Anything else is
+  reported once and treated as `0`.
 - **`g:clara_explorer_production_macros`** — table of unqualified macro name →
   `"rule"` or `"query"`, default `{ defrule = "rule", defquery = "query" }`.
   Setting it **replaces** the defaults. It drives both the cursor-context

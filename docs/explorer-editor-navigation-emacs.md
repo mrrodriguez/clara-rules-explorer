@@ -91,8 +91,8 @@ package:
 | --- | ------ |
 | `TAB` / `<tab>` | expand/collapse the production on the row |
 | `RET` / `<return>` | jump to the production (the same target machinery as navigate) |
-| `M-x revert-buffer` | re-run the root call (refresh) |
-| `q` | bury the view |
+| `M-x revert-buffer` | re-run the root call (refresh), re-resolving the transport |
+| `q` | bury the view (the buffer and its cached expansions survive; `g` reuses it) |
 
 Only `TAB`, `<tab>`, `RET`, and `<return>` are bound in the mode map; `g`/`q`
 come from `special-mode`, so a setup that shadows `g` (evil's `g` prefix, for

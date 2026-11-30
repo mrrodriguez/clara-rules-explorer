@@ -377,6 +377,38 @@ describe("jump.show", function()
     vim.cmd("only")
   end)
 
+  it("lands on the first non-blank character of the reported line", function()
+    local dir = scratch("j-indent")
+    local file = write_file(dir .. "/a.clj", { "(ns a)", "  (r/defrule rule-a [A] => 1)" })
+    vim.cmd("only")
+    with_restore(
+      vim,
+      "notify",
+      function() end,
+      function() jump.show({ path = file, line = 2 }, { name = "a/rule-a", ns = "a" }) end
+    )
+    assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+    vim.cmd("only")
+  end)
+
+  it("restores the view when neither the line nor the search finds the form", function()
+    local dir = scratch("j-miss")
+    local file = write_file(dir .. "/a.clj", { "(ns a)", "", "(def other 1)" })
+    vim.cmd("only")
+    vim.cmd.edit(file)
+    vim.api.nvim_win_set_cursor(0, { 3, 2 })
+    local notified
+    with_restore(
+      vim,
+      "notify",
+      function(msg) notified = msg end,
+      function() jump.show({ path = file }, { name = "a/rule-a", ns = "a" }) end
+    )
+    assert.are.same({ 3, 2 }, vim.api.nvim_win_get_cursor(0))
+    assert.truthy(notified:find("not found", 1, true))
+    vim.cmd("only")
+  end)
+
   it("J8 pushes the jump before changing windows", function()
     local a, win_a = two_windows("j8")
     local origin = vim.api.nvim_get_current_win()

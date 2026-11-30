@@ -517,10 +517,17 @@ local function openable(path)
   return zipfile_url(path) ~= nil
 end
 
+--- The 0-based column of LINE's first non-blank character.
+local function first_nonblank_col(line)
+  local text = vim.api.nvim_buf_get_lines(0, line - 1, line, false)[1] or ""
+  return #(text:match("^%s*") or "")
+end
+
 --- Show a located source: push the jump, choose the window, open it, and jump to
 -- the reported line or search for the production form.  A path that cannot be
 -- opened is refused before anything moves; if opening fails anyway, the origin
--- window is restored and nothing is searched.
+-- window is restored and nothing is searched.  A failed search restores the
+-- view, so a jump that does not land leaves point where it was.
 function M.show(location, target)
   local path = location and location.path
   if not openable(path) then
@@ -539,14 +546,16 @@ function M.show(location, target)
   end
   local unqualified = unqualified_name(target and target.name)
   if current_line_holds_name(location.line, unqualified) then
-    pcall(vim.api.nvim_win_set_cursor, 0, { location.line, 0 })
+    pcall(vim.api.nvim_win_set_cursor, 0, { location.line, first_nonblank_col(location.line) })
     return
   end
-  vim.cmd.normal({ "gg", bang = true })
   if not unqualified then return end
+  local view = vim.fn.winsaveview()
+  vim.cmd.normal({ "gg", bang = true })
   local found = vim.fn.search(M.fallback_regex(unqualified), "w")
   if not found or found == 0 then found = vim.fn.search(M.symbol_token_regex(unqualified), "w") end
   if not found or found == 0 then
+    vim.fn.winrestview(view)
     vim.notify(("clara-explorer: production %s not found in %s"):format(target.name, target.ns), vim.log.levels.WARN)
   end
 end

@@ -2140,7 +2140,9 @@ files come first, so a checkout's source sorts ahead of a nested copy."
     (with-temp-buffer
       (clara-explorer-provenance-mode)
       (setq tabulated-list-entries
-            (clara-explorer--provenance-load root :producer 'query
+            (clara-explorer--provenance-load root :producer
+                                             (list :transport 'bb :conn nil
+                                                   :input (list :token "T"))
                                              (list :direction :producer)))
       (tabulated-list-print t)
       (cl-letf (((symbol-function 'clara-explorer--provenance-request)
@@ -2150,6 +2152,28 @@ files come first, so a checkout's source sorts ahead of a nested copy."
         (revert-buffer t t))
       (should (= 1 calls))
       (should (equal (test--prov-labels tabulated-list-entries) '("T2"))))))
+
+(ert-deftest provenance-revert-reresolves-the-transport-test ()
+  "The view pins its transport at open, and `g' is where a change is picked up."
+  (let* ((root (test--prov :kind :fact-type :type "T" :type-short "T" :children []))
+         (seen nil))
+    (with-temp-buffer
+      (clara-explorer-provenance-mode)
+      (setq tabulated-list-entries
+            (clara-explorer--provenance-load root :producer
+                                             (list :transport 'bb :conn 'repl
+                                                   :input (list :token "T"))
+                                             (list :direction :producer)))
+      (tabulated-list-print t)
+      (cl-letf (((symbol-function 'clara-explorer--effective-transport)
+                 (lambda (&optional _conn) 'nrepl))
+                ((symbol-function 'clara-explorer--provenance-request)
+                 (lambda (query _input)
+                   (setq seen (plist-get query :transport))
+                   root)))
+        (revert-buffer t t))
+      (should (eq 'nrepl seen))
+      (should (eq 'nrepl (plist-get clara-explorer--provenance-query :transport))))))
 
 (provide 'clara-explorer-test)
 ;;; clara-explorer-test.el ends here

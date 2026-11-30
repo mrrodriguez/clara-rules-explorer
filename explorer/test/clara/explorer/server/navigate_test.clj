@@ -150,6 +150,19 @@
       (is (= "\"a.b\"" (short-of "\"a.b\"")))
       (is (= "[:loan/status \"a.b\"]" (short-of "[:loan/status \"a.b\"]")))
       (is (= "{:k :a.b}" (short-of "{:k :a.b}")))))
+  (testing "an unresolved dotted symbol is diagnostic, not a class name"
+    (let [analysis (->analysis {:fact-types {"T" #{}
+                                             "V" #{}
+                                             "symbol[com.example.Foo]" ["T"]
+                                             "symbol[my.ns/foo]" ["T"]}
+                                :rules {"t/p" {:lhs ["V"]
+                                               :insert ["symbol[com.example.Foo]"
+                                                        "symbol[my.ns/foo]"]}}})
+          p (first (:children (:node (answer-provenance
+                                      analysis (->cursor-input "T" :producer 0)))))]
+      (is (= [{:name "symbol[com.example.Foo]" :short "symbol[com.example.Foo]"}
+              {:name "symbol[my.ns/foo]" :short "symbol[my.ns/foo]"}]
+             (:matches p)))))
   (testing "a bridge match carries the short form of the bridged type"
     (let [analysis (->analysis {:fact-types {"com.example.Parent" #{}
                                              "com.example.Child" ["com.example.Parent"]

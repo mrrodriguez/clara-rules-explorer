@@ -324,13 +324,18 @@
 
 (declare ->fact-type-node ->production-children)
 
+(def ^:private class-like-type-name
+  "A serialized JVM class name: dot-separated Java identifier segments. Deliberately stricter than
+   \"contains a dot\", so the `symbol[...]` wrapper, keywords, strings, tuples, maps, and
+   namespace-qualified var names never match."
+  #"^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+$")
+
 (defn- type-name->short-name
   "The display form of a serialized fact-type name: a class-like name keeps only its last dotted
-   segment (`a.b.DocumentCheck` -> `DocumentCheck`); keywords, strings, tuples, and maps are
-   already their own best short form and come back unchanged."
+   segment (`a.b.DocumentCheck` -> `DocumentCheck`); keywords, strings, tuples, maps, and
+   `symbol[...]` names are already their own best short form and come back unchanged."
   [type-name]
-  (if (and (string? type-name)
-           (not (re-find #"^[:\[\{\"]" type-name)))
+  (if (and (string? type-name) (re-matches class-like-type-name type-name))
     (or (second (re-find #"\.([^./]+)$" type-name)) type-name)
     type-name))
 

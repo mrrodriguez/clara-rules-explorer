@@ -73,8 +73,9 @@
   "Input for `clara.explorer.server.navigate/fact-type-provenance`. `:depth` is extra production
    levels to inline (`0` is the root's immediate production layer) or `:full`; `:ancestors` names
    the productions strictly above the root. Shape violations are the schema's job — the operation
-   answers `{:error …}` only for what the schema cannot express (unknown names, a depth that is
-   neither a non-negative integer nor `:full`)."
+   answers `{:error …}` only for what the schema cannot express (unknown names, an ancestor that
+   names no production). `:depth` deliberately stays permissive (`s/Int` or `:full`) so a negative
+   integer reaches the operation, which rejects it with `{:error …}`."
   {:node (s/conditional
           #(= :cursor (:kind %)) FactTypeProvenanceCursor
           #(= :production (:kind %)) FactTypeProvenanceProductionRoot)

@@ -11,8 +11,8 @@ Branch: `fact-type-provenance`. Scope: `editor/neovim/` plus docs. No Clojure
 change was needed — the contract was already complete, so every edge case
 resolved in Lua.
 
-**Status: steps 1–9 done, review fixes in (§3.1); `make check` green, real bb
-smoke green.**
+**Status: steps 1–9 done, review fixes in (§3.1, §3.3); `make check` green, real
+bb smoke green.**
 
 ## 1. Step-1 decisions (plan §6)
 
@@ -177,6 +177,36 @@ removed it fails with one eval and a fallback to bb, which is how the bug was
 confirmed. Unit specs pin the halves: a thrown `eval-str` reaching `on_error`
 (with and without an origin), the probe receiving `origin_bufnr`, and the
 disconnected request rendering a message row.
+
+### 3.3 Kimi review fixes
+
+Review: `docs/planning/fact-type-provenance-kimi-review-1.md`; the backend +
+Emacs dispositions are in
+[`fact-type-provenance-progress.md`](./fact-type-provenance-progress.md) §7.4.
+The Neovim-side fixes:
+
+- **Transport is pinned at open.** `provenance.request` takes
+  `opts.transport` / `opts.on_transport`; `open_root` pins the resolved answer,
+  `<Tab>` reuses it, and `R` clears and re-resolves it. An expansion can no
+  longer silently flip a view from nREPL to bb mid-tree. Specs cover the pinned
+  request, the view wiring, and `R`'s re-resolution.
+- **A failed search restores the view.** `jump.show` captures `winsaveview()`
+  before `gg` and restores it when neither search finds the form, so a jump
+  that cannot land leaves point where it was.
+- **A trusted line lands on the first non-blank character**, matching Emacs's
+  `back-to-indentation`.
+- **An invalid `g:clara_explorer_provenance_depth` is reported once** and
+  treated as `0` instead of silently coerced; a fractional value is no longer
+  floored.
+- **`provenance.lua` dropped the cross-file "progress §3" reference**, and the
+  `R`/refresh spec closes the untested-refresh gap.
+
+Not done here, on purpose: the REPL-free entry gate (`provenance.open` /
+`request` still require a Conjure connection) is the separate
+[`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) item, and an
+in-flight / request-generation guard stays a low-priority follow-up because
+two identical fetches converge on the same cached state.
+
 
 ## 4. Verification
 

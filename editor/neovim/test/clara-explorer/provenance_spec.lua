@@ -107,7 +107,7 @@ describe("provenance.depth", function()
     with_restore(vim.g, "clara_explorer_provenance_depth", nil, function() assert.are.same(0, provenance.depth()) end)
   end)
 
-  it("accepts an integer or full, and refuses anything else", function()
+  it("accepts an integer or full", function()
     with_restore(vim.g, "clara_explorer_provenance_depth", 3, function() assert.are.same(3, provenance.depth()) end)
     with_restore(
       vim.g,
@@ -115,7 +115,17 @@ describe("provenance.depth", function()
       "full",
       function() assert.are.same("full", provenance.depth()) end
     )
-    with_restore(vim.g, "clara_explorer_provenance_depth", -2, function() assert.are.same(0, provenance.depth()) end)
+    with_restore(vim.g, "clara_explorer_provenance_depth", 0, function() assert.are.same(0, provenance.depth()) end)
+  end)
+
+  it("reports an invalid value and uses 0", function()
+    local notified = {}
+    with_restore(vim, "notify_once", function(msg) notified[#notified + 1] = msg end, function()
+      with_restore(vim.g, "clara_explorer_provenance_depth", -2, function() assert.are.same(0, provenance.depth()) end)
+      with_restore(vim.g, "clara_explorer_provenance_depth", 2.7, function() assert.are.same(0, provenance.depth()) end)
+    end)
+    assert.are.same(2, #notified)
+    assert.truthy(notified[1]:find("non-negative integer", 1, true))
   end)
 end)
 
@@ -195,6 +205,40 @@ describe("provenance.request", function()
       end)
     end)
     assert.truthy(code:find("client/fact-type-provenance", 1, true))
+  end)
+
+  it("reuses a pinned transport instead of probing", function()
+    local probed = false
+    with_restore(conjure, "with_transport", function() probed = true end, function()
+      with_restore(
+        conjure,
+        "eval_edn",
+        function(opts) opts.on_value('{:node {:kind :message :text "ok"}}') end,
+        function()
+          connected(function()
+            provenance.request(input, 0, function() end, { transport = "nrepl" })
+          end)
+        end
+      )
+    end)
+    assert.is_false(probed)
+  end)
+
+  it("reports the resolved transport so the view can pin it", function()
+    local resolved
+    with_restore(conjure, "with_transport", function(cb) cb("nrepl") end, function()
+      with_restore(
+        conjure,
+        "eval_edn",
+        function(opts) opts.on_value('{:node {:kind :message :text "ok"}}') end,
+        function()
+          connected(function()
+            provenance.request(input, 0, function() end, { on_transport = function(t) resolved = t end })
+          end)
+        end
+      )
+    end)
+    assert.are.same("nrepl", resolved)
   end)
 end)
 
@@ -466,6 +510,50 @@ describe("provenance view", function()
     end)
     assert.are.same(1, calls)
     assert.truthy(any_row_contains("Uc"))
+  end)
+
+  it("pins the transport at open and reuses it for expansions", function()
+    local open_opts
+    local input = {
+      node = { kind = "cursor", input = { caller_ns = "ns", token = "T" } },
+      direction = "producer",
+      depth = 0,
+      ancestors = {},
+    }
+    with_restore(provenance, "request", function(_, _, cb, opts)
+      open_opts = opts
+      cb(fact_type("T", "T", { production("x/alpha") }))
+    end, function() provenance.open_root(input, 0) end)
+    assert.is_function(open_opts.on_transport)
+
+    local state = provenance.view_state(buffer())
+    state.transport = "nrepl"
+    local expand_opts
+    with_restore(provenance, "request", function(_, _, cb, opts)
+      expand_opts = opts
+      cb(production("x/alpha", { fact_type("U", "U", {}) }))
+    end, function()
+      cursor_on("alpha x")
+      provenance.toggle(buffer())
+    end)
+    assert.are.same("nrepl", expand_opts.transport)
+  end)
+
+  it("R re-runs the stored input and re-resolves the transport", function()
+    open_with(fact_type("T", "T", {}))
+    local state = provenance.view_state(buffer())
+    state.transport = "bb"
+    local captured
+    with_restore(provenance, "request", function(input, origin, cb, opts)
+      captured = { input = input, origin = origin, transport = opts.transport, on_transport = opts.on_transport }
+      opts.on_transport("nrepl")
+      cb(fact_type("T2", "T2", {}))
+    end, function() provenance.refresh(buffer()) end)
+    assert.are.same(state.input, captured.input)
+    assert.are.same(state.origin_bufnr, captured.origin)
+    assert.is_nil(captured.transport, "refresh clears the pinned transport")
+    assert.are.same("nrepl", state.transport)
+    assert.truthy(any_row_contains("T2"))
   end)
 
   it("P7 a stale row asks for a refresh, and a fact-type row is not a jump target", function()
