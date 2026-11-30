@@ -1,10 +1,12 @@
 # Plan: fact type provenance (producer + consumer)
 
-Status: **implemented; reviews 1 and 2 folded in — ready to merge**. Steps 1–13
-in §7 are done and the full verification in §8 is green. This doc is the single
-source of truth for the work: both plan-review rounds and the
-post-implementation reviews are folded in, including the concrete test matrix in
-§6.1. Nothing else needs reading to start.
+Status: **implemented; reviews 1 and 2 folded in — ready to merge**. Steps 1–17
+in §7 are done and the full verification in §8 is green (see the final
+checkpoint in §7). The Neovim renderer landed on the same branch; its log is
+[`fact-type-provenance-nvim-progress.md`](./fact-type-provenance-nvim-progress.md).
+This doc is the single source of truth for the work: both plan-review rounds and
+the post-implementation reviews are folded in, including the concrete test
+matrix in §6.1. Nothing else needs reading to start.
 
 Replaces the POC on `clara-explorer-producer-hierarchy`. The POC's
 `lhs-producers`, elisp tree builder, and `lsp-treemacs` view are throwaway. The
@@ -199,8 +201,9 @@ or, expanding a rendered production node:
   matches the parent type positively, negated, or through an accumulator. See
   §2.3 and §10.
 - `:unit` arrives on the `ProductionDep` itself: `shared.rehydrate/->production-ref`
-  copies it from the referred rule/query, and `dep->target` / the provenance node
-  builders copy it through. It is present whenever the selection was composed
+  copies it from the referred rule/query, and `dep->target` copies it onto a
+  navigate target; the provenance node builders read the same value from the
+  production's summary entry. It is present whenever the selection was composed
   (a single-unit registry selection still composes, so it carries `:unit`) and
   absent for a live session with no unit identity.
 - **Production display names stay editor-side.** A `:production` node carries
@@ -340,10 +343,10 @@ every existing count.
 
 Helpers stay small and follow repo naming conventions (`->` prefix for
 builders): `resolve-cursor-fact-type`, `type-name->short-name`,
-`->producer-targets`, `->consumer-targets`, `->bridge-types`,
-`->provenance-fact-type-node`, `->provenance-production-node`,
-`->provenance-production-children`. Mutual recursion via `declare`, not one
-monolithic expander.
+`->producer-targets`, `->consumer-targets`, `->type-matches`,
+`->fact-type-node`, `->production-node` / `->production-node*`,
+`->production-children`, plus the small leaf/vias helpers. Mutual recursion via
+`declare`, not one monolithic expander.
 
 ## 3. The editor stays thin
 
@@ -453,14 +456,15 @@ work stays in `editor/emacs/clara-explorer.el`. No new file, no
   - query errors (`{:error …}` or process/eval failure) render as `:message`
     rows so a failed expansion does not break the buffer — for the root call
     and for a `TAB` expansion alike;
-  - `RET` on a production: existing `clara-explorer--goto` with the node's
-    target fields. `--goto-fallback` now reports *why* it cannot jump instead
-    of silently doing nothing: a registry/bb tree names productions from the
-    persisted artifacts, and if the production's namespace is not on the
-    connected REPL's classpath `cider-find-ns` cannot open it. That case
-    messages the namespace plus the remedy (load it, or use the nREPL
-    transport with a live session); nREPL/`:var? true` targets keep the
-    `cider-find-var` jump;
+  - `RET` on a production: `clara-explorer--goto-production` →
+    `clara-explorer--jump-to-production`, which locates the source first (see
+    §7.3) and only then pushes the jump, selects the navigation window, and
+    shows the buffer. `cider-find-ns` is not used: an empty namespace path is
+    never opened, and a loaded var's `:file`/`:line` reaches a production whose
+    namespace lives outside the classpath. A production that cannot be located
+    changes nothing and reports the namespace plus the remedy (load it, open
+    its file, or add its checkout's parent directory to
+    `clara-explorer-source-roots`);
   - labels: `:type-short` + dim `:type`, rule name + dim ns, `@unit`,
     `(retract)` on producer edges, an insert/retract aside for consumer
     children, `↻ cycle`, `↑ shown above` (for `:seen?`), `(external)` (for
@@ -472,10 +476,11 @@ work stays in `editor/emacs/clara-explorer.el`. No new file, no
     `revert-buffer` (from `special-mode`) and the mode sets
     `revert-buffer-function` to `clara-explorer-provenance-refresh`, so any
     binding of `revert-buffer` — or `M-x revert-buffer` — re-runs the root
-    call; `q` is `quit-window` from the same parent. Only `TAB`/`RET`/`<return>`
-    are bound in the mode map, which is the one customization point. No evil
-    (or any other) state is claimed, so a setup that shadows `g` (evil's `g`
-    prefix, for example) is configured by the user, not overridden here;
+    call; `q` is `quit-window` from the same parent. Only `TAB` / `<tab>` /
+    `RET` / `<return>` are bound in the mode map, which is the one customization
+    point. No evil (or any other) state is claimed, so a setup that shadows `g`
+    (evil's `g` prefix, for example) is configured by the user, not overridden
+    here;
   - `g` re-runs the root from the stored query, `q` buries;
   - keep the side-window defcustom.
 
@@ -689,14 +694,14 @@ Checkpoints, not a diary. Update in place as work lands.
       micro-nits (`error` on both transports for an unknown `op`,
       `->scoped-rhs-candidates` taking `resolve-ns`, `format` in the bb node
       message). Each new assertion was confirmed to fail with the fix reverted.
-      `explorer` 559 tests / 3743 assertions, lint 0/0, reflection clean,
-      `format-check` clean, `bb-smoke-test` green (with `CLJ_CONFIG`),
-      `editor-client-bb-test` 8/52; `editor/emacs` Tier 1 123 + 5 skipped, Tier 2
-      128/128.
+      `explorer` `make test`, `lint`, `reflection-check`, `format-check`, and
+      `bb-smoke-test` all green (with `CLJ_CONFIG`), and
+      `editor-client-bb-test` ran rather than skipping; `editor/emacs` Tier 1 and
+      Tier 2 both green.
 
 - [x] 14 Reported bug: provenance `RET` could search and move point in an
-      unrelated buffer — see §7.2. `editor/emacs` Tier 1 127 + 5 skipped, Tier 2
-      132/132, byte-compile clean.
+      unrelated buffer — see §7.2. `editor/emacs` Tier 1 and Tier 2 green,
+      byte-compile clean.
 
 - [x] 15 Reported bug: provenance `RET` into a namespace loaded from a
       sesman-linked repo opened a dired buffer, and later jumps failed with "No
@@ -708,8 +713,9 @@ Checkpoints, not a diary. Update in place as work lands.
       search (`--fallback-head-regexp`). The jump head is now an optional alias
       plus an exact listed name, so a customized list replaces the defaults
       instead of matching any head that ends in a listed name. The anywhere-in-file
-      whole-symbol fallback is unchanged and stays last. Neovim still hardcodes
-      `defrule`/`defquery`.
+      whole-symbol fallback is unchanged and stays last. Neovim gained the same
+      table as `g:clara_explorer_production_macros` in its port (item 17's
+      companion log), so neither editor hardcodes the heads.
 
 - [x] 17 Emacs `clara-explorer-source-roots` — the last step of
       `--locate-production`, after the REPL and open buffers: the namespace is
@@ -727,6 +733,14 @@ Checkpoints, not a diary. Update in place as work lands.
       jump search's head regexp is built with `rx-to-string`. The Neovim port of
       items 14–17 plus the provenance view landed separately on the same branch;
       see `fact-type-provenance-nvim-progress.md`.
+
+- [x] 18 Branch verification after the Neovim port — the full §8 sequence is
+      green on the branch as it stands: `explorer` `make test`, `lint`,
+      `reflection-check`, `format-check`, and `bb-smoke-test` (with
+      `CLJ_CONFIG=explorer/target/cljconf`); `editor/emacs` `make test-tier1`,
+      `make test` (Tier 2 via eldev), and `make check-elisp`; `editor/neovim`
+      `make check`. The `editor-client-bb-test` provenance parity tests run
+      rather than skip when `bb` is on `PATH`.
 
 ### 7.1 Review 1 disposition
 
@@ -746,7 +760,9 @@ Accepted and fixed:
   and a still-current origin buffer is only searched when it actually visits the
   target namespace (`--buffer-visits-ns-p`). Pinned with a file buffer visiting
   another ns (point unmoved, classpath message) and with a signalling
-  `cider-find-ns`.
+  `cider-find-ns`. (§7.3 later removed `cider-find-ns` entirely; the guard and
+  its pinned behaviour survive on the `cider-var-info` / `cider/ns-path`
+  stubs.)
 - 1.4 `TAB` re-expand — `--provenance-toggle-path` re-expands from
   `clara-explorer--provenance-children` (cached message rows still retry).
 - 1.5 `--edn-value` — vectors print element-wise (before plist handling, so a
@@ -762,7 +778,8 @@ Accepted and fixed:
   (the bb/JVM-shell posture) and restores it afterwards.
 - §2 test gaps — shortening/bridge-short test, chained k-level diamond,
   ordering additions (LHS declaration order, rules/queries interleaved,
-  insert+retract child), B3 full equality plus a tight node bound (25), E5
+  insert+retract child), B3 full equality plus a node-count guard that trips on
+  the blow-up a path-only cycle regression would produce, E5
   `:seen?` fetch, realistic `:vias` label shapes, and the leaked visited buffer
   is killed.
 - §3 `clojure-engineering` — docstring qualifiers/accuracy, `format` over `str`
@@ -820,16 +837,16 @@ accepted: the review's "redirect cache/home" hint is what shipped
 
 Verification after review 1 (all green):
 
-- `explorer`: `make test` 559 tests / 3739 assertions, 0 failures; `make lint`
-  0 warnings; `make reflection-check` clean; `make format-check` clean;
-  `make bb-smoke-test` green with `CLJ_CONFIG=explorer/target/cljconf`.
-- `editor/emacs`: `make test-tier1` 123 expected + 5 skipped; `make test`
-  (Tier 2 via eldev) 128/128, 0 skipped; `make check-elisp` clean.
-- `ui`: `svelte-check` 0 errors / 0 warnings over the
-  `ProductionReference.unit` addition. (`ui/Makefile`'s `pnpm` invocation fails
-  in this environment with a `mise`/pnpm `ENOENT: lstat /private/tmp/claude`
-  error before it reaches the project — an environment fault, so the local
-  `node_modules/.bin` binaries were used instead.)
+- `explorer`: `make test`, `make lint`, `make reflection-check`,
+  `make format-check`, and `make bb-smoke-test` (with
+  `CLJ_CONFIG=explorer/target/cljconf`) all green.
+- `editor/emacs`: `make test-tier1`, `make test` (Tier 2 via eldev), and
+  `make check-elisp` all green.
+- `ui`: `svelte-check` clean over the `ProductionReference.unit` addition.
+  (`ui/Makefile`'s `pnpm` invocation fails in this environment with a
+  `mise`/pnpm `ENOENT: lstat /private/tmp/claude` error before it reaches the
+  project — an environment fault, so the local `node_modules/.bin` binaries were
+  used instead.)
 - Smokes from §8: the `app-outcome-denied?` producer root carries
   `:unit "loan-app-ruleset"`, no `:matches`/`:via`, and `:cycle? true` on its own
   `ApplicationOutcome` child; the consumer `:full` tree is 25 nodes with five
@@ -954,6 +971,9 @@ cd ../editor/emacs
 make test-tier1
 make test
 make check-elisp
+
+cd ../editor/neovim
+make check
 ```
 
 Then a direct smoke check of the new contract over the composed two-unit

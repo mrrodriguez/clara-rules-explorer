@@ -93,13 +93,15 @@ A reported line is trusted only when the production's name is on it as a whole
 symbol, checked in the buffer being shown (unsaved edits included); otherwise
 the file is searched. A file that already has a buffer is shown as that buffer,
 not re-edited, so unsaved changes are kept. Without a Conjure connection the
-REPL step is skipped rather than waited on. The window already showing the file wins, else the previous
-window, so the provenance split stays in place. A failed jump changes no window
-and pushes no jump-list entry, and it names the remedy (load it, open it, or add
-a source root). Every REPL request made from the view runs with the origin
-buffer current (`nvim_buf_call`), the Lua counterpart of Emacs's
-`clara-explorer--call-with-repl`: Conjure resolves its client from the current
-buffer, and a `nofile` view is not a Clojure buffer.
+REPL step is skipped rather than waited on. A located path that cannot actually
+be opened — a relative path, a missing file, an unreadable one, or a `jar:` URL
+Neovim cannot show — is refused before anything moves. The window already
+showing the file wins, else the previous window, so the provenance split stays
+in place. A failed jump changes no window and pushes no jump-list entry, and it
+names the remedy (load it, open it, or add a source root). Every REPL request
+made from the view runs with the origin buffer current (`nvim_buf_call`), the
+Lua counterpart of Emacs's `clara-explorer--call-with-repl`: Conjure resolves
+its client from the current buffer, and a `nofile` view is not a Clojure buffer.
 
 ## Requirements
 

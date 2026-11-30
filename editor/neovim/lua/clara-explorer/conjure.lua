@@ -130,8 +130,8 @@ local function provenance_node_entry(node)
 end
 
 --- Build the EDN `FactTypeProvenanceInput` map for a payload
--- `{node, direction, depth, ancestors}`.  `graph_input.side` is the *structural*
--- side the cursor sits on, never the traversal direction — that is
+-- `{node, direction, depth, ancestors}`.  `payload.node.input.side` is the
+-- *structural* side the cursor sits on, never the traversal direction — that is
 -- `payload.direction` and nothing else.  `depth` is an integer or "full".
 function M.provenance_input(payload)
   return "{"

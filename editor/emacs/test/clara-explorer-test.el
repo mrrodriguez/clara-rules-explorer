@@ -1605,6 +1605,30 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
                               (vector "T" "ns/p" "A" "boom")))
             (should-not (clara-explorer--provenance-toggle-path path))))))))
 
+(ert-deftest provenance-ancestors-come-from-node-kinds-test ()
+  (test--group "a fact-type root keeps the production names above the row"
+    (with-temp-buffer
+      (setq clara-explorer--provenance-nodes (make-hash-table :test 'equal))
+      (puthash ["T"] (test--prov :kind :fact-type :type "T")
+               clara-explorer--provenance-nodes)
+      (puthash ["T" "ns/p1"] (test--prov :kind :production :name "ns/p1")
+               clara-explorer--provenance-nodes)
+      (should (equal []
+                     (clara-explorer--provenance-production-ancestors
+                      ["T" "ns/p1"])))))
+  (test--group "a :production root sends productions, never the fact type between them"
+    (with-temp-buffer
+      (setq clara-explorer--provenance-nodes (make-hash-table :test 'equal))
+      (puthash ["ns/p0"] (test--prov :kind :production :name "ns/p0")
+               clara-explorer--provenance-nodes)
+      (puthash ["ns/p0" "T"] (test--prov :kind :fact-type :type "T")
+               clara-explorer--provenance-nodes)
+      (puthash ["ns/p0" "T" "ns/p1"] (test--prov :kind :production :name "ns/p1")
+               clara-explorer--provenance-nodes)
+      (should (equal ["ns/p0"]
+                     (clara-explorer--provenance-production-ancestors
+                      ["ns/p0" "T" "ns/p1"]))))))
+
 (ert-deftest provenance-request-turns-errors-into-message-nodes-test ()
   (test--group "a backend error map"
     (cl-letf (((symbol-function 'clara-explorer--op-result)

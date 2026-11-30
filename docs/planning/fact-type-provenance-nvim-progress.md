@@ -11,8 +11,8 @@ Branch: `fact-type-provenance`. Scope: `editor/neovim/` plus docs. No Clojure
 change was needed — the contract was already complete, so every edge case
 resolved in Lua.
 
-**Status: steps 1–9 done, review fixes in (§3.1); `make check` green (226
-tests), real bb smoke green.**
+**Status: steps 1–9 done, review fixes in (§3.1); `make check` green, real bb
+smoke green.**
 
 ## 1. Step-1 decisions (plan §6)
 
@@ -49,11 +49,12 @@ Test matrix coverage (plan §5), by file:
 
 ## 3. Deviations and notes
 
-- **Ancestors from node kinds, not path parity.** Emacs computes `<Tab>`'s
-  `:ancestors` from the odd path indices, which only holds for a fact-type
-  root. `provenance.production_ancestors` walks the path prefixes and keeps the
-  components whose node is a `:production`, so it is correct for any root
-  shape (the backend's `:production` roots included).
+- **Ancestors from node kinds, not path parity.** `provenance.production_ancestors`
+  walks the path prefixes and keeps the components whose node is a
+  `:production`, so it is correct for any root shape (the backend's
+  `:production` roots included). The Emacs client was changed to the same walk
+  (`clara-explorer--provenance-production-ancestors`), since its odd-index
+  version only held for a fact-type root.
 - **Source-root walk uses `vim.fs.dir`.** An earlier note here said
   `vim.fs.dir(root, {depth = math.huge, skip = …})` does not recurse on 0.12.
   That was wrong: on Neovim 0.12.4 it recurses fully, and `skip` prunes a
@@ -116,11 +117,20 @@ and items 16–17) found these, all fixed in `jump.lua`:
   table already did in Lua.
 - **The REPL error was dropped from the final reason.** It is now appended, as
   Emacs does.
+- **An unopenable located path still moved the user.** `show` pushed the jump
+  and switched windows before `open_source` could refuse the path, so a
+  located-but-unopenable answer (a relative path, a missing file, a directory,
+  a `jar:` URL Neovim cannot show) left the jump list and the window changed.
+  It also let a missing absolute path open a new empty buffer. `show` now
+  refuses any path it could not display *before* touching anything, and
+  restores the origin window if opening fails anyway, matching Emacs's
+  `clara-explorer--source-file-buffer` refusal of a missing absolute file.
 
 New or changed specs: J2 (`locate` passes the line through; `show` checks the
 unsaved buffer), the no-connection fall-through, J4 ordering and empty skip
-list, J6 naming the REPL error, and a whole-symbol line check. All seven fail
-against the pre-fix `jump.lua` and pass with it.
+list, J6 naming the REPL error, J9 refusing an unopenable path with no side
+effects, and a whole-symbol line check. Each fails against the pre-fix
+`jump.lua` and passes with it.
 
 ### 3.2 Field bug: `<Tab>` from the view raised Conjure's `E5108`
 
@@ -170,8 +180,8 @@ disconnected request rendering a message row.
 
 ## 4. Verification
 
-Baseline before any edit: 170 tests across 6 spec files, `format-check` clean,
-`lint` 0/0.
+Baseline before any edit: the existing suite across 6 spec files, `format-check`
+clean, `lint` clean.
 
 After the work (all run from `editor/neovim`):
 
@@ -180,10 +190,10 @@ mise exec -- make check    # format-check + lint + test
 ```
 
 - `format-check`: clean (stylua 2.5.2).
-- `lint`: 0 errors / 0 warnings / 0 parse errors (selene 0.31.0).
-- `test`: **231 tests, 0 failures, 0 errors** — `edn_spec` 21, `structural_spec`
-  11, `token_spec` 52, `transport_spec` 46, `bb_transport_spec` 43,
-  `provenance_spec` 22, `jump_spec` 36 (31 before the review fixes).
+- `lint`: clean, no warnings or parse errors (selene 0.31.0).
+- `test`: green across every spec file — `edn_spec`, `structural_spec`,
+  `token_spec`, `transport_spec`, `bb_transport_spec`, `provenance_spec`, and
+  `jump_spec` — with `jump_spec` growing over the review fixes.
 
 `stylua`/`selene` are installed through `mise` but are not on the default
 `PATH` here, so the Makefile is invoked as `mise exec -- make …`. No install

@@ -394,6 +394,32 @@ describe("jump.show", function()
     vim.cmd("only")
   end)
 
+  it("J9 refuses an unopenable located path before any side effect", function()
+    local dir = scratch("j9")
+    local b = write_file(dir .. "/b.clj", { "(ns b)" })
+    vim.cmd("only")
+    vim.cmd.edit(b)
+    local origin = vim.api.nvim_get_current_win()
+    local missing = dir .. "/missing/my/ns.clj"
+    for _, path in ipairs({ missing, "src/my/ns.clj", "resource:my/ns.clj" }) do
+      local notified, pushed = nil, false
+      with_restore(jump, "push_jump", function() pushed = true end, function()
+        with_restore(
+          vim,
+          "notify",
+          function(msg) notified = msg end,
+          function() jump.show({ path = path, line = 3 }, { name = "my.ns/a-rule", ns = "my.ns" }) end
+        )
+      end)
+      assert.is_false(pushed, path)
+      assert.are.same(origin, vim.api.nvim_get_current_win(), path)
+      assert.truthy(notified:find("cannot open", 1, true), path)
+    end
+    -- A located-but-missing absolute path must not leave a new empty buffer.
+    assert.are.same(-1, vim.fn.bufnr(missing))
+    vim.cmd("only")
+  end)
+
   it("J2 checks the reported line in the shown buffer, unsaved edits included", function()
     local a, win_a = two_windows("j2-show")
     local buf = vim.api.nvim_win_get_buf(win_a)
@@ -477,6 +503,8 @@ describe("jump.show", function()
   end)
 
   it("strips the file: scheme for :edit", function()
+    local dir = scratch("file-scheme")
+    local a = write_file(dir .. "/a.clj", { "(ns a)", "(r/defrule rule-a [A] => 1)" })
     local nargs, edited
     with_restore(vim.cmd, "edit", function(...)
       nargs = select("#", ...)
@@ -487,11 +515,11 @@ describe("jump.show", function()
           vim.fn,
           "search",
           function() return 1 end,
-          function() jump.show({ path = "file:/repo/src/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" }) end
+          function() jump.show({ path = "file:" .. a }, { name = "a/rule-a", ns = "a" }) end
         )
       end)
     end)
     assert.are.same(1, nargs)
-    assert.are.same("/repo/src/my/ns.clj", edited)
+    assert.are.same(a, edited)
   end)
 end)

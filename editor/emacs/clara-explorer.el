@@ -1637,11 +1637,17 @@ A root-call error renders as a message row rather than failing the command."
 
 (defun clara-explorer--provenance-production-ancestors (path)
   "Production names strictly above the production at PATH's last element.
-Paths alternate fact-type and production names, so the productions sit at
-the odd indices; the last element is the row being expanded and is
+Node kinds decide this, not path parity, so it holds for a fact-type root and a
+`:production' root alike.  The last element is the row being expanded and is
 excluded."
-  (vconcat (cl-loop for i from 1 below (1- (length path)) by 2
-                    collect (aref path i))))
+  (let ((prefix [])
+        (names nil))
+    (dotimes (i (1- (length path)))
+      (setq prefix (vconcat prefix (vector (aref path i))))
+      (let ((node (gethash prefix clara-explorer--provenance-nodes)))
+        (when (eq (clara-explorer--edn-get :kind node) :production)
+          (push (clara-explorer--edn-get :name node) names))))
+    (vconcat (nreverse names))))
 
 (defun clara-explorer--provenance-expandable-p (node)
   "True when NODE can fetch another level: not a cycle, not outputs-unknown,

@@ -500,14 +500,41 @@ function M.locate(target, opts, cb)
   })
 end
 
+--- True when SHOW could display PATH: a loaded buffer already visits it, it is
+-- an existing readable file, or it is a jar URL in Neovim's zipfile form.  Being
+-- *located* is not the same as being displayable — the REPL can name a relative
+-- path, an unreadable file, a directory, or a `jar:` URL Neovim cannot open —
+-- and a jump must not move a window or push the jump list for a path it cannot
+-- show.
+local function openable(path)
+  if type(path) ~= "string" or path == "" then return false end
+  local file = file_path(path)
+  if file then
+    local buf = vim.fn.bufnr(file)
+    if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then return true end
+    return vim.fn.filereadable(file) == 1
+  end
+  return zipfile_url(path) ~= nil
+end
+
 --- Show a located source: push the jump, choose the window, open it, and jump to
--- the reported line or search for the production form.
+-- the reported line or search for the production form.  A path that cannot be
+-- opened is refused before anything moves; if opening fails anyway, the origin
+-- window is restored and nothing is searched.
 function M.show(location, target)
+  local path = location and location.path
+  if not openable(path) then
+    vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
+    return
+  end
+  local origin = vim.api.nvim_get_current_win()
   M.push_jump()
-  local win = navigation_window(location.path)
+  local win = navigation_window(path)
   if win and win ~= vim.api.nvim_get_current_win() then pcall(vim.api.nvim_set_current_win, win) end
-  if not open_source(location.path) then
-    vim.notify("clara-explorer: cannot open " .. tostring(location.path), vim.log.levels.WARN)
+  local opened, ok = pcall(open_source, path)
+  if not ok or not opened then
+    if vim.api.nvim_win_is_valid(origin) then pcall(vim.api.nvim_set_current_win, origin) end
+    vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
     return
   end
   local unqualified = unqualified_name(target and target.name)

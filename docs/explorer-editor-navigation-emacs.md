@@ -89,15 +89,15 @@ package:
 
 | Key | Action |
 | --- | ------ |
-| `TAB` | expand/collapse the production on the row |
+| `TAB` / `<tab>` | expand/collapse the production on the row |
 | `RET` / `<return>` | jump to the production (the same target machinery as navigate) |
 | `M-x revert-buffer` | re-run the root call (refresh) |
 | `q` | bury the view |
 
-Only `TAB`, `RET`, and `<return>` are bound in the mode map; `g`/`q` come from
-`special-mode`, so a setup that shadows `g` (evil's `g` prefix, for example)
-can bind `clara-explorer-provenance-refresh` itself. The same production under
-two sibling fact types toggles independently.
+Only `TAB`, `<tab>`, `RET`, and `<return>` are bound in the mode map; `g`/`q`
+come from `special-mode`, so a setup that shadows `g` (evil's `g` prefix, for
+example) can bind `clara-explorer-provenance-refresh` itself. The same production
+under two sibling fact types toggles independently.
 
 `RET` opens the production in the window that already shows its source file, if
 one does; otherwise in the most recent other window.
@@ -234,7 +234,7 @@ cd editor/emacs && make test         # Tier 1 via test-unit, or Tier 2 when Elde
 cd editor/emacs && eldev test        # Tier 2 explicitly
 ```
 
-Tier 1 is the CI path and needs no network or JVM (currently 127 expected + 5
-skipped); Tier 2 runs the same suite plus the `skip-unless` tests that only work
-with the real libraries (132/132). The stub mechanics and the guards that gate
-the Tier-2 tests are documented in `test/test-helper.el`.
+Tier 1 is the CI path and needs no network or JVM; Tier 2 runs the same suite
+plus the `skip-unless` tests that only work with the real libraries. The stub
+mechanics and the guards that gate the Tier-2 tests are documented in
+`test/test-helper.el`.
