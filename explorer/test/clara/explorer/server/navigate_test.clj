@@ -104,7 +104,6 @@
     (is (= :fact-type (:kind root)))
     (is (= "T" (:type root)))
     (is (= "T" (:type-short root)))
-    (is (false? (:external? root)))
     (is (not (contains? root :vias)))
     (is (= ["t/p"] (collect-child-names root)))
     (let [p (first (:children root))]
@@ -172,7 +171,6 @@
                               :rules {"t/both" {:lhs ["T"] :insert ["S"] :retract ["S2"]}}})
         root (:node (answer-provenance analysis (->cursor-input "T" :producer 0)))]
     (is (= ["t/both"] (collect-child-names root)) "one node, not one per via")
-    (is (false? (:external? root)) "an insert+retract producer still inserts T")
     (let [p (first (:children root))]
       (is (= :retract (:via p)))
       (is (= [:insert :retract] (:vias p)))
@@ -260,7 +258,7 @@
       (is (not-any? :cycle? prods) "a DAG reconvergence is not a path cycle"))))
 
 ;; ---------------------------------------------------------------------------
-;; Depth, leaf kinds, and external types
+;; Depth and leaf kinds
 ;; ---------------------------------------------------------------------------
 
 (def ^:private chain-analysis
@@ -288,7 +286,7 @@
       (is (= ["t/p3" "t/p2"] (mapv :name (collect-production-nodes (root 0)))))
       (is (= ["t/p3" "t/p2" "t/p1"] (mapv :name (collect-production-nodes (root 1)))))
       (is (= ["t/p3" "t/p2" "t/p1"] (mapv :name (collect-production-nodes (root :full))))
-          "the chain ends at an external leaf"))))
+          "the chain ends at a leaf with no producer"))))
 
 (deftest provenance-leaf-kinds-test
   (let [analysis (->analysis {:fact-types {"T" #{} "X" #{}}
@@ -344,12 +342,11 @@
       (is (= [] (:children (root "t/q" :consumer))))
       (is (= "query" (:type (root "t/q" :consumer)))))))
 
-(deftest provenance-external-retract-only-test
+(deftest provenance-retract-only-producer-test
   (let [analysis (->analysis {:fact-types {"T" #{} "S" #{}}
                               :rules {"t/ret" {:lhs ["S"] :retract ["T"]}}})
         root (:node (answer-provenance analysis (->cursor-input "T" :producer 0)))
         p (first (:children root))]
-    (is (true? (:external? root)) "nothing inserts T, even though a rule retracts it")
     (is (= ["t/ret"] (collect-child-names root)))
     (is (= :retract (:via p)))))
 

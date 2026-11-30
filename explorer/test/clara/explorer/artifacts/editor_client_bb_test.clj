@@ -276,7 +276,7 @@
                    :input (->provenance-input keyword-outcome :producer 0)}
                   {:label "consumer on the record"
                    :input (->provenance-input outcome-record :consumer 0)}
-                  {:label "external fact type"
+                  {:label "fact type with no producer"
                    :input (->provenance-input application-type :producer 0)}
                   {:label "retract-only production one level down"
                    :input (->provenance-input document-check-type :consumer 1)}

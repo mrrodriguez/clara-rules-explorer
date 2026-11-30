@@ -1439,13 +1439,11 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
     (let* ((node (test--prov :kind :fact-type
                              :type "some.deep.Klass"
                              :type-short "SHORT"
-                             :external? t
                              :children []))
            (label (substring-no-properties
                    (clara-explorer--provenance-fact-type-label node))))
       (should (string-prefix-p "SHORT" label))
-      (should (string-match-p "some\\.deep\\.Klass" label))
-      (should (string-match-p "(external)" label))))
+      (should (string-match-p "some\\.deep\\.Klass" label))))
   (test--group "cycle and already-shown markers"
     (let ((cycle (test--prov :kind :production :name "ns/a" :ns "ns" :type "rule"
                              :cycle? t :children []))

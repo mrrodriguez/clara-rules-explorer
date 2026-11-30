@@ -143,7 +143,7 @@ never breaks the buffer.
 - `(retract)` on producer edges, and an insert/retract aside on consumer
   children;
 - the markers `↻ cycle`, `↑ shown above` (`:seen?`, hidden while that row is
-  expanded), `(external)`, `(query)`, `(no outputs)`, and `(outputs unknown)`;
+  expanded), `(query)`, `(no outputs)`, and `(outputs unknown)`;
 - `via <shorts>` only when `:bridge?`.
 
 Use highlight groups linked to standard ones (`Comment` for the dimmed parts) so

@@ -229,12 +229,11 @@
           (is (= [] (:children (children args-demo))))
           (is (not (contains? (children args-demo) :outputs))))))))
 
-(deftest provenance-producer-root-with-no-producer-is-external-test
+(deftest provenance-producer-root-with-no-producer-is-an-empty-tree-test
   (with-registry-client
     (fn []
       (let [root (->cursor-root application-type :producer 0)]
         (is (= :fact-type (:kind root)))
-        (is (true? (:external? root)))
         (is (= [] (:children root)))))))
 
 (deftest provenance-consumer-retract-only-production-is-not-a-leaf-test

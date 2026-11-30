@@ -136,7 +136,6 @@ or, expanding a rendered production node:
 {:node {:kind :fact-type
         :type "com.example.DocumentCheck"     ; full serialized fact-type name
         :type-short "DocumentCheck"           ; display form; editors never derive it
-        :external? false                       ; true when no producer has :via :insert
         :vias [:insert]                        ; consumer direction only: how the parent
                                                ; production's RHS produces this type
         :children [<production node> ...]}}    ; [] = no references in this direction
@@ -167,12 +166,13 @@ or, expanding a rendered production node:
   never wastes a `TAB` round-trip on a leaf.
 - `:cycle?` and `:seen?` are always present (booleans) on `:production` nodes;
   `:via`, `:matches`, and `:bridge?` are not (they need a parent fact type).
-- `:external?` appears only on **producer-direction** `:fact-type` nodes, at any
-  depth: `true` when no producer has `:via :insert` (so a type with only a
-  retracting producer is still external). It is derived from producer vias,
-  never from `TypeReference` `:known` — `:known` is unreliable on composed
-  selections until the §2.4 fix lands. `…loan_app_facts.Application` is the
-  honest example: `:known true`, yet nothing inserts it, so it is external.
+- `:external?` is **not** part of the contract. Whether anything inserts a
+  type is read off its producer children's `:via` / `:vias`: a producer-direction
+  `:fact-type` node with no insert edge is only retracted (or has no producers at
+  all, in which case it carries `:children []`). A flag restating that was
+  tried and removed — it read as "external" on every session-fed input type and
+  duplicated the edges (`…loan_app_facts.Application`, `GivenDocument`, and
+  `RequiredDocument` are exactly the leaf producer-direction nodes).
 - `:vias` on a consumer `:fact-type` child records `[:insert]`, `[:retract]`, or
   `[:insert :retract]`. On a producer `:production` child that both inserts and
   retracts (subtypes of) parent type `T`, the production is deduplicated into
@@ -467,9 +467,9 @@ work stays in `editor/emacs/clara-explorer.el`. No new file, no
     `clara-explorer-source-roots`);
   - labels: `:type-short` + dim `:type`, rule name + dim ns, `@unit`,
     `(retract)` on producer edges, an insert/retract aside for consumer
-    children, `↻ cycle`, `↑ shown above` (for `:seen?`), `(external)` (for
-    `:external? true`), `(query)`, `(no outputs)`, `(outputs unknown)`,
-    and `via <:matches :short>` when `:bridge?`;
+    children, `↻ cycle`, `↑ shown above` (for `:seen?`), `(query)`,
+    `(no outputs)`, `(outputs unknown)`, and `via <:matches :short>` when
+    `:bridge?`;
   - depth defcustom with three choices: `0`, an integer, or `full` (passes
     `:depth :full`);
   - keys follow the parent mode's seams instead of claiming them: `g` is
@@ -520,13 +520,13 @@ vector of `{:name … :short …}` maps, and each fact-type node also carries
 | N1 | Direct producer | `P` inserts `T`; cursor on `T`, producer | one `:production` child `P`, `:via :insert`, `:matches [T]`, `:bridge? false` |
 | N2 | Subtype bridge (producer) | `S ⊂ T`; `P` inserts `S` | `P` under `T` with `:matches [S]`, `:bridge? true`, `:short` on the match |
 | N3 | Supertype bridge (consumer) | `S ⊂ T`; `C` consumes `T`; root `S` | `C` under `S` with `:matches [T]`, `:bridge? true` |
-| N4 | Insert + retract one type | `P` inserts `T` and retracts `T` | `P` appears **once** under `T`; `:via :retract`, `:vias [:insert :retract]`; `:matches` unions both sides, not just the retract side; the `T` node is **not** `:external?` |
+| N4 | Insert + retract one type | `P` inserts `T` and retracts `T` | `P` appears **once** under `T`; `:via :retract`, `:vias [:insert :retract]`; `:matches` unions both sides, not just the retract side |
 | N5 | Self-loop | `P` consumes and inserts `T`; also a `:production` root `P` with `P` in `:ancestors` | `P` at level 1 is expandable; expanding it lists `P` under its `T` child with `:cycle? true` and no `:children`; a root already on the path comes back `:cycle? true` with no `:children` |
 | N6 | Cross-type cycle | `A: T→U`, `B: U→T` | `:depth :full` terminates; the second `A` is `:cycle? true` |
 | N7 | Diamond / `:full` growth | `A→{B,C}→D` repeated k levels | node count stays linear in k; repeats carry `:seen? true` and `:cycle? false` |
 | N8 | Depth semantics | chain of 3 productions | levels *below the requested root*: `:depth 0` / `1` / `:full` give 1 / 2 / 3, for both `:cursor` and `:production` roots |
 | N9 | Leaf kinds | a query; a `:no-output-types` rule; an `:unlinked-rule` rule; a zero-LHS rule | `[]` + `:type "query"`; `[]` + no-outputs; `[]` + `:outputs :unknown` (not plain leaf); `[]` — all present **at `:depth 0`** |
-| N10 | External vs retract-only producer | `T` with only a retracting producer | `:external? true` on the `T` node although it has one child |
+| N10 | Retract-only producer | `T` with only a retracting producer | the `T` node has one child with `:via :retract` (retract-only is not a leaf; no `:external?` flag restates it) |
 | N11 | Ordering | several producers/consumers, both directions | exact vectors match §2.2: name-sorted production children, declaration-order `:fact-type` children, name-sorted `:matches`, `:vias` order |
 | N12 | Errors | unknown production; empty token; `:depth -1`; `:ancestors ["nope/nope"]`; plus `:direction :sideways` / `:node :kind :fact-type` as shape cases | `{:error …}` from the operation for what the schema cannot express; `s/check` rejects the shape cases |
 | N13 | Scoped RHS callsites | two rules share a constructor token but resolve it to different types | global root = first name-sorted global type; scoped inside a rule = that rule's type |
@@ -539,7 +539,7 @@ There is no `:polarity` test: v1 emits none (§2.3).
 | --- | --- | --- |
 | R1 | producer, cursor `KW` | children `la/app-outcome-approved?`, `la/app-outcome-denied?`, `la/app-outcome-pending?`; each `:via :insert`, `:matches [AO]`, `:bridge? true`, `:unit "loan-app-ruleset"` |
 | R2 | consumer, cursor `AO` | includes `notice-approved-app` / `notice-denied-app` with `:matches [KW]`, `:bridge? true`, `:unit "loan-disposition-ruleset"`; includes `la/app-outcome-denied?` and `la/app-outcome-pending?` (the `:not`-as-consumer decision); `la/find-app-outcome` has `:type "query"` and `:children []`; `la/app-outcome-approved-args-demo` has `:children []` (no outputs) |
-| R3 | producer, cursor `…loan_app_facts.Application` | **no error**; `:children []`; `:external? true` |
+| R3 | producer, cursor `…loan_app_facts.Application` | **no error**; `:children []` |
 | R4 | consumer, cursor `…loan_app_facts.DocumentCheck` | includes `ldr/dynamic-retract-stale-notice`, whose `…StaleDocumentNotice` child has `:vias [:retract]` (retract-only is not a leaf) |
 | R5 | producer, `{:kind :production :name "la/app-outcome-denied?"}` `:ancestors []` | its `AO` child lists `la/app-outcome-denied?` `:cycle? true`; `approved?` / `pending?` present and expandable |
 | R6 | consumer, cursor `AO` from **inside** `la/app-outcome-approved-args-demo` | that rule appears as a consumer and is not hidden (the §2.3.1 claim) |
@@ -568,7 +568,7 @@ There is no `:polarity` test: v1 emits none (§2.3).
 | # | Case | Expected |
 | --- | --- | --- |
 | E1 | `--prepare-query` | sends no op; returns `:input` carrying `:production` + structural `:side`; works inside a `defquery` |
-| E2 | Render from recorded EDN | given a stored R2-shaped response, the rows/labels are right: `via :loan-app/application-outcome` from `:matches`/`:bridge?`, `:type-short` beside dim `:type`, `@loan-disposition-ruleset`, `(query)`, `(external)`, `↻ cycle` — no fact-type name shortening in the elisp |
+| E2 | Render from recorded EDN | given a stored R2-shaped response, the rows/labels are right: `via :loan-app/application-outcome` from `:matches`/`:bridge?`, `:type-short` beside dim `:type`, `@loan-disposition-ruleset`, `(query)`, `↻ cycle` — no fact-type name shortening in the elisp |
 | E3 | Sibling key collision | the same production under two fact types toggles independently |
 | E4 | Pre-expanded depth | a `:depth 1` response renders expanded with no extra fetch |
 | E5 | `TAB` request shape | sends `:ancestors` = path production names minus self; sends nothing for cycle, `:message`, `:outputs :unknown`, or empty-leaf rows; a `:seen?` row expands on demand |
@@ -796,7 +796,7 @@ Accepted and fixed:
   `TAB`.
 - §5 docs — `ProductionDep :unit` in `docs/explorer-graph-api.md` and
   `ProductionReference.unit` in `ui/src/lib/types/api.ts`; editor-navigation
-  header/`:external?`/`:children` notes; Emacs testing table; the
+  header/`:children` notes; Emacs testing table; the
   `--provenance`/`--list-units` invocations in `persisted-artifacts.md`; the
   Commentary/transport/ns/bb header summaries.
 
@@ -1032,8 +1032,6 @@ the CLI against an explicit classpath instead; record the workaround in
 - Consumer leaves: query `[]` (`(query)`), `:no-output-types` rule `[]`
   (`(no outputs)`), `:unlinked-rule` `[]` + `:outputs :unknown`
   (`(outputs unknown)`), retract-only has retracted-type children.
-- External fact type: `:external? true` when no producer has `:via :insert`,
-  derived from vias and never from `:known`.
 - `:not`/`:exists`/accumulator matches: treated as consumers (and as upstream
   LHS children in the producer tree); cursor on a logical wrapper resolves the
   inner type. v1 emits no `:polarity` label and documents that limitation.

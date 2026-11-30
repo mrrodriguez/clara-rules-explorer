@@ -514,17 +514,10 @@
       (mapv (fn [[type-name vias]] (->fact-type-node ctx type-name vias))
             (->consumer-child-types summary)))))
 
-(defn- target-has-insert-edge?
-  "True when a producer target carries an insert edge, whether or not it also retracts: `:via`
-   is the deduped edge, so `:vias` is what tells an insert+retract production apart from a
-   retract-only one."
-  [target]
-  (or (= :insert (:via target))
-      (contains? (set (:vias target)) :insert)))
-
 (defn- ->fact-type-node
-  "One fact-type node: its production children in `direction`, with `:external?` on the producer
-   side when nothing inserts the type, and `:vias` when it is a consumer production's child."
+  "One fact-type node: its production children in `direction`, plus `:vias` when it is a
+   consumer production's child. Whether anything inserts the type is read off those children's
+   `:via` / `:vias`, so the node carries no separate flag for it."
   [{:keys [analysis direction] :as ctx} type-name vias]
   (let [targets (if (= :producer direction)
                   (->producer-targets analysis type-name)
@@ -533,8 +526,6 @@
              :type type-name
              :type-short (type-name->short-name type-name)
              :children (mapv #(->production-node ctx %) targets)}
-      (= :producer direction)
-      (assoc :external? (not-any? target-has-insert-edge? targets))
       (seq vias) (assoc :vias vias))))
 
 (defn- ->production-root-node

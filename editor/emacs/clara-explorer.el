@@ -1467,15 +1467,13 @@ independently."
       (propertize " (retract)" 'face 'warning)))))
 
 (defun clara-explorer--provenance-fact-type-label (node)
-  "NODE's label: the contract's short type, dimmed full type, and markers.
+  "NODE's label: the contract's short type, dimmed full type, and edge markers.
 The short name comes from `:type-short'; nothing is derived from `:type'."
   (let ((short (clara-explorer--edn-get :type-short node))
         (full (clara-explorer--edn-get :type node)))
     (concat short
             (unless (equal short full)
               (concat " " (propertize full 'face 'shadow)))
-            (when (clara-explorer--edn-get :external? node)
-              (propertize " (external)" 'face 'shadow))
             (clara-explorer--provenance-vias-label node))))
 
 (defun clara-explorer--provenance-matches-label (node)

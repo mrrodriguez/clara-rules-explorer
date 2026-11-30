@@ -82,7 +82,6 @@ local function fact_type_chunks(node)
   else
     out[#out + 1] = chunk(short or full or "?")
   end
-  if node["external?"] then out[#out + 1] = chunk(" (external)", "Comment") end
   local vias = vias_chunk(node)
   if vias then out[#out + 1] = vias end
   return out

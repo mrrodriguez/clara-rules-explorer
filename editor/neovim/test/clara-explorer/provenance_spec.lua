@@ -208,7 +208,7 @@ describe("provenance view", function()
         matches = { { name = "com.example.DocumentCheck", short = "DocumentCheck" } },
         ["bridge?"] = true,
       }),
-      fact_type(":loan-app/application-outcome", ":loan-app/application-outcome", {}, { ["external?"] = true }),
+      fact_type(":loan-app/application-outcome", ":loan-app/application-outcome", {}),
       production("la/find-outcome", {}, { ["type"] = "query", unit = "loan-app-ruleset" }),
       production("la/self-loop", {}, { ["cycle?"] = true }),
     }))
@@ -219,7 +219,6 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("approved? la"))
     assert.truthy(any_row_contains("via DocumentCheck"))
     assert.truthy(any_row_contains("@loan-app-ruleset"))
-    assert.truthy(any_row_contains("(external)"))
     assert.truthy(any_row_contains("(query)"))
     assert.truthy(any_row_contains("↻ cycle"))
     -- A keyword fact-type name is never shortened, so it appears exactly once.

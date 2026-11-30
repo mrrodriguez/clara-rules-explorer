@@ -152,7 +152,7 @@ Three node kinds, all plain EDN:
 
 | Kind | Fields |
 | --- | --- |
-| `:fact-type` | `:type`, `:type-short`, `:children`; `:external?` on producer-direction `:fact-type` nodes; `:vias` on a consumer production's child |
+| `:fact-type` | `:type`, `:type-short`, `:children`; `:vias` on a consumer production's child |
 | `:production` | `:name`, `:ns`, `:type`, `:unit` (composed selections only), `:via`, `:vias`, `:matches` (`[{:name :short}]`), `:bridge?`, `:outputs :unknown`, `:source`, `:cycle?`, `:seen?`, `:children` |
 | `:message` | `:text` — a renderer-built error row |
 
@@ -164,9 +164,10 @@ Three node kinds, all plain EDN:
   fact-type node, `:short` on each `:matches` entry, and `:bridge?` for the
   `via …` decision. Only class-like names shorten; keywords, strings, tuples,
   and maps stay whole. No editor computes or shortens a fact-type name.
-- `:external?` is `true` when no producer inserts the type (a retract-only
-  producer still leaves it external), derived from the producer edges — never
-  from `:known`.
+- Whether anything inserts a type is read off its producer children's `:via` /
+  `:vias`: a producer-direction `:fact-type` node with no insert edge is only
+  retracted (or has no producers at all), and a truly empty one carries
+  `:children []`. No separate flag restates it.
 - Backend errors are `{:error "…"}`; a renderer turns them into `:message`
   rows.
 

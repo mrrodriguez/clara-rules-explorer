@@ -99,7 +99,6 @@
    #(= :fact-type (:kind %)) {:kind (s/eq :fact-type)
                               :type s/Str
                               :type-short s/Str
-                              (s/optional-key :external?) s/Bool
                               (s/optional-key :vias) [(s/enum :insert :retract)]
                               :children [(s/recursive #'FactTypeProvenanceNode)]}
 
