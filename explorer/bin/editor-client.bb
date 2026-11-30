@@ -44,6 +44,7 @@
          '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
          '[clara.explorer.artifacts.shared.registry :as shared-registry]
          '[clara.explorer.server.navigate :as navigate]
+         '[clara.explorer.server.ns-form :as ns-form]
          '[clara.explorer.server.tokens :as tokens])
 
 (defn- die [& msg]
@@ -145,10 +146,14 @@
 
 (defn- read-token
   "The raw token text as one Clojure form, or nil when unreadable. Tokens arrive
-  already fq-resolved from the editor, so no caller-ns binding is needed."
+  already fq-resolved from the editor, so no caller-ns binding is needed. A token
+  that still contains an auto-resolved keyword (`::…`) is unresolvable here: bb
+  has no caller namespace to read it in, and reading it in bb's own namespace
+  would silently produce the wrong keyword."
   [token]
-  (binding [*read-eval* false]
-    (try (read-string token) (catch Throwable _ nil))))
+  (when-not (ns-form/contains-auto-keyword? token)
+    (binding [*read-eval* false]
+      (try (read-string token) (catch Throwable _ nil)))))
 
 (defn- bb-resolve-token
   "Pure, fq-assuming token resolution: keyword → `str`, string → `pr-str`, record

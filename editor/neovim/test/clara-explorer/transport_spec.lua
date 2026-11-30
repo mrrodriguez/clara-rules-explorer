@@ -382,12 +382,13 @@ describe("conjure.resolve_code", function()
     local code = conjure.resolve_code("ns", "tok")
     for _, frag in ipairs({
       "(find-ns ns-sym)",
-      "(String/.startsWith token-text",
+      "(auto-keyword? token-text)",
       "(String/.endsWith n",
       "(Class/.getName v)",
       "(ns-resolve the-ns target)",
       "(keyword? form) (str form)",
       "(nil? form) nil",
+      "(or (vector? form) (map? form)) (pr-str form)",
     }) do
       assert.truthy(code:find(frag, 1, true), "missing: " .. frag)
     end

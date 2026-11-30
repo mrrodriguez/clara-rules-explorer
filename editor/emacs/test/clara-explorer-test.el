@@ -948,12 +948,13 @@ Tier-1 stub path fast."
    canonical template's shape markers must all be present."
   (let ((code (clara-explorer--resolve-form "ns" "tok")))
     (dolist (frag '("(find-ns ns-sym)"
-                    "(String/.startsWith token-text"
+                    "(auto-keyword? token-text)"
                     "(String/.endsWith n"
                     "(Class/.getName v)"
                     "(ns-resolve the-ns target)"
                     "(keyword? form) (str form)"
-                    "(nil? form) nil"))
+                    "(nil? form) nil"
+                    "(or (vector? form) (map? form)) (pr-str form)"))
       (should (string-match-p (regexp-quote frag) code)))))
 
 ;; `parseedn-read-str' is autoloaded (never stubbed by test-helper), so tests

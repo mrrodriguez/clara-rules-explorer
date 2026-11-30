@@ -1,6 +1,9 @@
 # Plan: REPL-free navigation (static token resolution)
 
-Status: **planned, not started.** Builds on the `fact-type-provenance` branch:
+Status: **phase 0 (tuple-token correctness on the existing paths) landed on the
+`fact-type-provenance` branch; only Z7's tuple-bearing registry fixture is still
+open. The offline feature itself is planned, not started.** Builds on the
+`fact-type-provenance` branch:
 [`fact-type-provenance-progress.md`](./fact-type-provenance-progress.md) (backend
 and Emacs semantics) and
 [`fact-type-provenance-nvim-progress.md`](./fact-type-provenance-nvim-progress.md)
@@ -26,7 +29,10 @@ static resolution only fills in what the REPL could not resolve.
   created outside the `ns` form.
 
 Phase 0 first fixes existing tuple-token bugs on the REPL path (§3.1), so the
-primary path is correct before the fallback is built.
+primary path is correct before the fallback is built. **Phase 0 has landed** on
+the `fact-type-provenance` branch as an independently useful correctness slice,
+except for the Z7 tuple-bearing registry fixture; the remaining phases are still
+to do.
 
 ## 2. Where things stand
 

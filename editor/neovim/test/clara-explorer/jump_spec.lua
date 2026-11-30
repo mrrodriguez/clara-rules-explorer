@@ -534,6 +534,39 @@ describe("jump.show", function()
     assert.are.same("zipfile:///repo/lib.jar::my/ns.clj", edited)
   end)
 
+  it("uses the older zipfile syntax when the plugin is below the boundary", function()
+    local edited
+    with_restore(vim.g, "loaded_zipPlugin", "v30", function()
+      with_restore(vim.cmd, "edit", function(path) edited = path end, function()
+        with_restore(vim.cmd, "normal", function() end, function()
+          with_restore(
+            vim.fn,
+            "search",
+            function() return 1 end,
+            function()
+              jump.show({ path = "jar:file:/repo/lib.jar!/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" })
+            end
+          )
+        end)
+      end)
+    end)
+    assert.are.same("zipfile:/repo/lib.jar::my/ns.clj", edited)
+  end)
+
+  it("refuses a malformed jar URL before any side effect", function()
+    local edited, notified
+    with_restore(vim.cmd, "edit", function(path) edited = path end, function()
+      with_restore(
+        vim,
+        "notify",
+        function(msg) notified = msg end,
+        function() jump.show({ path = "jar:file:/repo/lib.jar" }, { name = "my.ns/my-rule", ns = "my.ns" }) end
+      )
+    end)
+    assert.is_nil(edited)
+    assert.truthy(notified:find("cannot open", 1, true))
+  end)
+
   it("strips the file: scheme for :edit", function()
     local dir = scratch("file-scheme")
     local a = write_file(dir .. "/a.clj", { "(ns a)", "(r/defrule rule-a [A] => 1)" })

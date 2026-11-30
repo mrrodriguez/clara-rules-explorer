@@ -556,6 +556,105 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("T2"))
   end)
 
+  it("keeps the newer root and transport when responses arrive out of order", function()
+    local requests = {}
+    local input_a = {
+      node = { kind = "cursor", input = { token = "A" } },
+      direction = "producer",
+      depth = 0,
+      ancestors = {},
+    }
+    local input_b = {
+      node = { kind = "cursor", input = { token = "B" } },
+      direction = "producer",
+      depth = 0,
+      ancestors = {},
+    }
+    with_restore(
+      provenance,
+      "request",
+      function(_, _, cb, opts) requests[#requests + 1] = { cb = cb, on_transport = opts.on_transport } end,
+      function()
+        provenance.open_root(input_a, 0)
+        provenance.open_root(input_b, 0)
+      end
+    )
+    assert.are.same(2, #requests)
+    requests[2].on_transport("nrepl")
+    requests[1].on_transport("bb")
+    requests[2].cb(fact_type("B", "B", {}))
+    requests[1].cb(fact_type("A", "A", {}))
+    local state = provenance.view_state(buffer())
+    assert.are.same("nrepl", state.transport)
+    assert.truthy(any_row_contains("B"))
+    assert.is_false(any_row_contains("A"))
+  end)
+
+  it("drops an expansion superseded by a refresh", function()
+    open_with(fact_type("T", "T", { production("x/alpha") }))
+    local requests = {}
+    with_restore(
+      provenance,
+      "request",
+      function(input, _, cb) requests[#requests + 1] = { kind = input.node.kind, cb = cb } end,
+      function()
+        cursor_on("alpha x")
+        provenance.toggle(buffer())
+        provenance.refresh(buffer())
+      end
+    )
+    assert.are.same(2, #requests)
+    requests[2].cb(fact_type("T2", "T2", {})) -- the refresh root
+    requests[1].cb(production("x/alpha", { fact_type("OLD", "OLD", {}) })) -- stale expansion
+    assert.truthy(any_row_contains("T2"))
+    assert.is_false(any_row_contains("OLD"))
+    assert.are.same({}, provenance.view_state(buffer()).expanded)
+  end)
+
+  it("issues one request for two <Tab>s while an expansion is pending", function()
+    open_with(fact_type("T", "T", { production("x/alpha") }))
+    local calls = 0
+    with_restore(provenance, "request", function() calls = calls + 1 end, function()
+      cursor_on("alpha x")
+      provenance.toggle(buffer())
+      provenance.toggle(buffer())
+    end)
+    assert.are.same(1, calls)
+  end)
+
+  it("applies two different expansions to their own paths", function()
+    open_with(fact_type("T", "T", { production("x/alpha"), production("x/beta") }))
+    local requests = {}
+    with_restore(
+      provenance,
+      "request",
+      function(input, _, cb) requests[#requests + 1] = { name = input.node.name, cb = cb } end,
+      function()
+        cursor_on("alpha x")
+        provenance.toggle(buffer())
+        cursor_on("beta x")
+        provenance.toggle(buffer())
+      end
+    )
+    assert.are.same(2, #requests)
+    requests[2].cb(production("x/beta", { fact_type("UB", "UB", {}) }))
+    requests[1].cb(production("x/alpha", { fact_type("UA", "UA", {}) }))
+    assert.truthy(any_row_contains("UA"))
+    assert.truthy(any_row_contains("UB"))
+  end)
+
+  it("ignores a response for a wiped buffer", function()
+    open_with(fact_type("T", "T", { production("x/alpha") }))
+    local cb
+    with_restore(provenance, "request", function(_, _, request_cb) cb = request_cb end, function()
+      cursor_on("alpha x")
+      provenance.toggle(buffer())
+    end)
+    vim.api.nvim_buf_delete(buffer(), { force = true })
+    assert.has_no.errors(function() cb(production("x/alpha", { fact_type("U", "U", {}) })) end)
+    assert.are.same(-1, buffer())
+  end)
+
   it("P7 a stale row asks for a refresh, and a fact-type row is not a jump target", function()
     open_with(fact_type("T", "T", {}))
     local notified = {}

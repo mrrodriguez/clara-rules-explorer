@@ -27,6 +27,9 @@ local ns_id = vim.api.nvim_create_namespace("clara-explorer-provenance")
 -- input           the root operation input, for `R`
 -- origin_bufnr    the buffer whose REPL answers (see `conjure.eval_edn`)
 -- transport       the transport resolved when the view opened (or last refreshed)
+-- epoch           incremented on every root/refresh/load; older callbacks are dropped
+-- pending         path key -> the in-flight expansion's request id
+-- request_seq     the last expansion request id handed out for this view
 -- expanded        path key -> true for open production rows
 -- children        path key -> children fetched after the root
 -- nodes           path key -> node, rebuilt on every render
@@ -272,12 +275,22 @@ function M.request(input, origin_bufnr, cb, opts)
   end
 end
 
+--- True while STATE is still the live view for its buffer and EPOCH is the
+-- current one. A buffer wipe, a newer root/refresh, or a loaded tree makes an
+-- older response stale, so its callback must not touch the view.
+local function still_current(state, epoch)
+  return state.epoch == epoch and views[state.bufnr] == state and vim.api.nvim_buf_is_valid(state.bufnr)
+end
+
 --- Post INPUT using STATE's pinned transport, pinning it on the way when it is
---- still unresolved.
+--- still unresolved. A stale probe must not repin a newer view either.
 local function request_pinned(state, input, cb)
+  local epoch = state.epoch
   M.request(input, state.origin_bufnr, cb, {
     transport = state.transport,
-    on_transport = function(transport) state.transport = transport end,
+    on_transport = function(transport)
+      if still_current(state, epoch) then state.transport = transport end
+    end,
   })
 end
 
@@ -347,9 +360,11 @@ function M.toggle(bufnr)
   end
   if state.expanded[key] then
     state.expanded[key] = nil
+    state.pending[key] = nil
     M.render(bufnr)
     return
   end
+  if state.pending[key] then return end
   if not expandable(node) then
     vim.notify("clara-explorer: nothing to expand", vim.log.levels.INFO)
     return
@@ -368,8 +383,14 @@ function M.toggle(bufnr)
     depth = 0,
     ancestors = production_ancestors(state, path),
   }
+  local id = (state.request_seq or 0) + 1
+  state.request_seq = id
+  state.pending[key] = id
+  local epoch = state.epoch
   request_pinned(state, input, function(fetched)
-    if not vim.api.nvim_buf_is_valid(bufnr) then return end
+    if not still_current(state, epoch) then return end
+    if state.pending[key] ~= id then return end
+    state.pending[key] = nil
     if fetched.kind == "message" then
       state.children[key] = { fetched }
     else
@@ -413,9 +434,12 @@ end
 function M.refresh(bufnr)
   local state = views[bufnr]
   if not state or not state.input then return end
+  local epoch = (state.epoch or 0) + 1
+  state.epoch = epoch
+  state.pending = {}
   state.transport = nil
   request_pinned(state, state.input, function(node)
-    if not vim.api.nvim_buf_is_valid(bufnr) then return end
+    if not still_current(state, epoch) then return end
     M.load(bufnr, state.input, node)
   end)
 end
@@ -426,10 +450,13 @@ function M.close(bufnr)
   if win ~= -1 and #vim.api.nvim_tabpage_list_wins(0) > 1 then vim.api.nvim_win_close(win, true) end
 end
 
---- Reset STATE to a fresh tree rooted at NODE and reprint it.
+--- Reset STATE to a fresh tree rooted at NODE and reprint it. A load is a new
+-- tree generation: it invalidates pending expansions issued against the old one.
 function M.load(bufnr, input, node)
   local state = views[bufnr]
   if not state then return end
+  state.epoch = (state.epoch or 0) + 1
+  state.pending = {}
   state.root = node
   state.input = input
   state.direction = input.direction
@@ -462,11 +489,15 @@ local function ensure_buffer()
       input = nil,
       origin_bufnr = nil,
       transport = nil,
+      epoch = 0,
+      pending = {},
+      request_seq = 0,
       expanded = {},
       children = {},
       nodes = {},
       line_paths = {},
     }
+  views[bufnr].bufnr = bufnr
   -- Global `<Plug>` targets, so a user can rebind any view key.
   vim.keymap.set("n", "<Plug>(ClaraExplorerProvenanceToggle)", function() M.toggle(bufnr) end, {
     buffer = bufnr,
@@ -550,6 +581,9 @@ end
 function M.open_root(input, origin_bufnr)
   local bufnr = ensure_buffer()
   local state = views[bufnr]
+  local epoch = (state.epoch or 0) + 1
+  state.epoch = epoch
+  state.pending = {}
   state.origin_bufnr = origin_bufnr
   state.direction = input.direction
   state.input = input
@@ -558,7 +592,7 @@ function M.open_root(input, origin_bufnr)
   M.render(bufnr)
   show_buffer(bufnr)
   request_pinned(state, input, function(node)
-    if not vim.api.nvim_buf_is_valid(bufnr) then return end
+    if not still_current(state, epoch) then return end
     M.load(bufnr, input, node)
   end)
 end

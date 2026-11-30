@@ -245,6 +245,14 @@
         (is (contains? (set (map :name (:targets answer)))
                        "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?"))))))
 
+(deftest editor-client-raw-tuple-token-is-unresolved-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (testing "a raw tuple still carrying `::` is unresolved, never a bb-namespace type"
+      (let [answer (bb-navigate {:production nil :side :lhs :token "[:previous ::thing]"})]
+        (is (contains? answer :error) answer)
+        (is (not (contains? answer :type)) answer)))))
+
 (deftest editor-client-variant-unit-matches-mainline-test
   (if-not (runnable?)
     (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")

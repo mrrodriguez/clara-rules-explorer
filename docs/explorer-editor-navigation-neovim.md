@@ -96,7 +96,10 @@ the file is searched. A file that already has a buffer is shown as that buffer,
 not re-edited, so unsaved changes are kept. Without a Conjure connection the
 REPL step is skipped rather than waited on. A located path that cannot actually
 be opened — a relative path, a missing file, an unreadable one, or a `jar:` URL
-Neovim cannot show — is refused before anything moves. The window already
+Neovim cannot show — is refused before anything moves. A production inside a jar
+is opened through Neovim's zip plugin (`zipfile://…::entry`, or the older
+`zipfile:…::entry` form on older versions); ordinary filesystem and source-root
+jumps do not depend on it. The window already
 showing the file wins, else the previous window, so the provenance split stays
 in place. A failed jump changes no window and pushes no jump-list entry, and it
 names the remedy (load it, open it, or add a source root). Every REPL request

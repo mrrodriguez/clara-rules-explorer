@@ -15,6 +15,7 @@
    callsite linkage for user-defined constructors) so navigation can never
    drift from what the annotations computed."
   (:require [clara.explorer.server.cache :as cache]
+            [clara.explorer.server.ns-form :as ns-form]
             [clara.explorer.server.serve :as server]
             [clara.explorer.analyze.ctor :as ctor]
             [clara.explorer.server.navigate :as nav]
@@ -128,12 +129,14 @@
    reader, binding `*ns*` to the caller namespace (so `::` keywords
    auto-resolve) and setting `*read-eval*` false — the token is trusted
    editor state eval'd inside the user's own nREPL session, the same trust
-   boundary as any CIDER eval, not untrusted input.  Returns `::unreadable`
-   on failure."
+   boundary as any CIDER eval, not untrusted input.  A token carrying an
+   auto-resolved keyword is unreadable when the caller namespace is missing;
+   reading it against any other namespace would produce a silently wrong
+   keyword.  Returns `::unreadable` on failure."
   [caller-ns-sym token]
   (let [t (str/trim token)
         the-ns (when caller-ns-sym (find-ns caller-ns-sym))]
-    (if (and (str/starts-with? t "::") (nil? the-ns))
+    (if (and (nil? the-ns) (ns-form/contains-auto-keyword? t))
       unreadable
       (binding [*read-eval* false
                 *ns* (or the-ns *ns*)]

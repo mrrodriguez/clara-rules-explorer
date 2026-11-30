@@ -264,6 +264,17 @@
   (binding [*ns* (the-ns 'clara.explorer.server.client-test)]
     (eval (read-string (tokens/editor-token-resolve-form caller-ns token)))))
 
+(deftest test-read-token-refuses-auto-keywords-without-the-caller-namespace
+  (let [unreadable @#'client/unreadable]
+    (testing "a token carrying `::` is unreadable when the caller namespace is missing"
+      (is (= unreadable (#'client/read-token 'no.such.ns "[:previous ::thing]")))
+      (is (= unreadable (#'client/read-token nil "::thing"))))
+    (testing "the `::` scan is lexical, so string contents do not trigger it"
+      (is (= [:x "a::b"] (#'client/read-token nil "[:x \"a::b\"]"))))
+    (testing "with the caller namespace loaded, the tuple reads and expands"
+      (is (= [:previous :clara.explorer.test.rules.loan-app-rules/thing]
+             (#'client/read-token (symbol loan-app) "[:previous ::thing]"))))))
+
 (deftest test-record-ctor-class-symbol
   (let [ns-sym 'clara.explorer.test.rules.loan-app-rules]
     (doseq [ctor-name ["->ApplicationOutcome" "map->ApplicationOutcome"]]
@@ -289,7 +300,15 @@
              ["clara.explorer.test.rules.loan-hierarchy-rules"
               "::supporting-document"
               ":clara.explorer.test.rules.loan-hierarchy-rules/supporting-document"]
-             [nil "::supporting-document" nil]]]
+             [nil "::supporting-document" nil]
+             [loan-app "[:previous ::thing]"
+              "[:previous :clara.explorer.test.rules.loan-app-rules/thing]"]
+             [nil "[:previous ::thing]" nil]
+             [nil "[:x \"a::b\"]" "[:x \"a::b\"]"]
+             [loan-app "{:k ::v}"
+              "{:k :clara.explorer.test.rules.loan-app-rules/v}"]
+             [loan-app "[:loan/status \"verified\"]"
+              "[:loan/status \"verified\"]"]]]
       (is (= expected (eval-editor-resolve caller-ns token))
           (str "token " (pr-str token)))))
   (testing "fq results are fixpoints"

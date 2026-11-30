@@ -11,8 +11,8 @@ Branch: `fact-type-provenance`. Scope: `editor/neovim/` plus docs. No Clojure
 change was needed — the contract was already complete, so every edge case
 resolved in Lua.
 
-**Status: steps 1–9 done, review fixes in (§3.1, §3.3); `make check` green, real
-bb smoke green.**
+**Status: steps 1–9 done, review fixes in (§3.1, §3.3, §3.4); `make check` green,
+real bb smoke green.**
 
 ## 1. Step-1 decisions (plan §6)
 
@@ -206,6 +206,25 @@ Not done here, on purpose: the REPL-free entry gate (`provenance.open` /
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) item, and an
 in-flight / request-generation guard stays a low-priority follow-up because
 two identical fetches converge on the same cached state.
+
+### 3.4 Kimi review-2 follow-ups
+
+- **Stale responses and duplicate expansions (F2).** `provenance.lua` now keeps
+  an `epoch` per view (bumped by `open_root`, `refresh`, and `load`) plus a
+  per-path `pending` request id. Every root/expansion callback — and the
+  transport `on_transport` callback — requires the buffer's view and the epoch
+  to still be current; an expansion also requires its pending id to still be
+  current. A second `<Tab>` on a row whose fetch is pending sends nothing.
+  Five specs pin the cases the review called out: out-of-order roots and
+  transports, an expansion superseded by `R`, duplicate `<Tab>`s, independent
+  paths, and a response arriving after a buffer wipe.
+- **Jar URL boundary (F4).** `jump_spec` covers `zipfile://`, the older
+  `zipfile:` form below the version boundary, and a malformed `jar:` URL that
+  must be refused before any side effect. The Neovim jump docs now say that jar
+  sources use the zip plugin and that filesystem/source-root jumps do not.
+
+Not done here: the shared cross-editor label fixture (F3) is recorded as a
+low-priority test-infrastructure follow-up in the companion progress doc §7.5.
 
 
 ## 4. Verification

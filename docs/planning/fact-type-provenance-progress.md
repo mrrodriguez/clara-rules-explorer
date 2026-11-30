@@ -748,6 +748,12 @@ Checkpoints, not a diary. Update in place as work lands.
       doc/style nits; the REPL-free entry gate and the async request guards are
       recorded as deferred rather than pulled into this branch.
 
+- [x] 20 Kimi review 2 follow-ups — see §7.5. Phase 0 of the REPL-free plan
+      (tuple tokens on the existing connected/bb paths) landed as an
+      independently useful correctness slice, together with the Neovim
+      stale-response guard and the jar-URL boundary tests/docs. The shared
+      cross-editor label fixture stays deferred (low priority).
+
 ### 7.1 Review 1 disposition
 
 Review: `docs/planning/fact-type-provenance-neom-review-1.md`.
@@ -1031,12 +1037,62 @@ Recorded as deferred (not this branch):
 - **3.2 no in-flight / request-generation guard.** Two quick `<Tab>`s can issue
   two fetches, and a slow refresh can overwrite a newer one. The end state is
   consistent (same input, idempotent cache), so this stays a low-priority
-  follow-up rather than adding concurrency state here.
+  follow-up rather than adding concurrency state here. *(Closed later by F2 in
+  §7.5.)*
 - **3.4 cross-editor label fixture and the jar/zipfile test.** A shared
   rendered-response fixture spanning the Emacs and Neovim suites, plus a test
   for `zipfile_url`'s version gate, is follow-up test work. Neovim's zip plugin
   is present in supported versions and `zipfile_url` already selects the
-  supported URL syntax, so no runtime gap is open today.
+  supported URL syntax, so no runtime gap is open today. *(The jar/zipfile test
+  and doc landed in F4; the label fixture is still deferred — see §7.5.)*
+
+### 7.5 Kimi review 2 disposition
+
+Review: `docs/planning/fact-type-provenance-kimi-review-2.md`.
+
+Accepted and fixed:
+
+- **F1 phase-0 tuple-token correctness.** Implemented as an independently
+  releasable slice (no offline command entry, no static `ns`-form resolver, no
+  editor connection-gate changes), except for the Z7 parity case noted below:
+  - `server/ns_form.clj` now carries the shared `contains-auto-keyword?`
+    scanner (strings and character literals skipped, token boundaries
+    respected); it is `:clara-rules-explorer/bb-loaded` and therefore part of
+    `make bb-smoke-test`.
+  - The canonical `editor-resolve-form.clj` returns `pr-str` for successfully
+    read vectors/maps, and returns nil for a token carrying `::` when the
+    caller namespace is missing. Its inline scanner is deliberately
+    dependency-free (the template must eval on a plain project REPL); the sync
+    test still keeps the Emacs/Neovim copies byte-identical.
+  - `client/read-token` applies the same scanner instead of the old
+    starts-with-only check; `bb editor-client.bb` treats any auto-keyword token
+    as unresolvable rather than reading it in bb's own namespace.
+  - Tests: `ns_form_test` (scanner), extended `test-editor-resolve-form`
+    (`[:previous ::thing]` loaded/unloaded, `[:x "a::b"]`, maps, literal-keyword
+    tuples), a direct `read-token` test, and the bb raw-tuple test. Z7's
+    "already-resolved tuple parity" case is deferred: the checked-in
+    `rules-annos` fixtures contain no tuple fact type (the tuple-shaped LHS in
+    `loan-doc-rules` is a keyword-headed condition, not a tuple type), and adding
+    one would shift every artifact count; the tuple path itself is covered by
+    the template/client/bb scanner tests.
+- **F2 stale Neovim responses.** `provenance.lua` now carries an epoch per view
+  (bumped by `open_root`, `refresh`, and `load`) and a per-path pending request
+  id. Root/expansion/transport callbacks require the buffer's view, the epoch,
+  and (for expansions) the pending id to still be current; a second `<Tab>` on
+  a pending row sends nothing. Five specs pin out-of-order roots, an expansion
+  superseded by `R`, duplicate `<Tab>`s, independent paths, and a wiped buffer.
+- **F4 jar URL boundary.** `jump_spec` now covers both `zipfile://` and the
+  older `zipfile:` syntax and a malformed `jar:` URL, and the Neovim doc records
+  that jar sources go through the zip plugin while filesystem/source-root jumps
+  do not.
+
+Deferred:
+
+- **F3 shared label fixture.** This remains a low-priority test-infrastructure
+  follow-up: it needs a new cross-language fixture directory plus a
+  `parseedn`-only (Tier 2) path on the Emacs side, while both editors already
+  have the label/row coverage in E2 and P1. It is recorded here rather than
+  expanding this branch's test harness.
 
 ## 8. Verification
 
