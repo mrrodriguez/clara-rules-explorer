@@ -1055,21 +1055,25 @@ Accepted and fixed:
 - **F1 phase-0 tuple-token correctness.** Implemented as an independently
   releasable slice (no offline command entry, no static `ns`-form resolver, no
   editor connection-gate changes), except for the Z7 parity case noted below:
-  - `server/ns_form.clj` now carries the shared `contains-auto-keyword?`
-    scanner (strings and character literals skipped, token boundaries
-    respected); it is `:clara-rules-explorer/bb-loaded` and therefore part of
+  - `server/tokens.clj` now carries the shared `contains-auto-keyword?` scanner
+    (strings and character literals skipped, token boundaries respected);
+    `tokens` is `:clara-rules-explorer/bb-loaded` and therefore part of
     `make bb-smoke-test`.
   - The canonical `editor-resolve-form.clj` returns `pr-str` for successfully
     read vectors/maps, and returns nil for a token carrying `::` when the
     caller namespace is missing. Its inline scanner is deliberately
-    dependency-free (the template must eval on a plain project REPL); the sync
-    test still keeps the Emacs/Neovim copies byte-identical.
+    dependency-free (the template must eval on a plain project REPL) and is
+    kept line-for-line with `tokens/contains-auto-keyword?`; the sync test still
+    keeps the Emacs/Neovim copies byte-identical.
   - `client/read-token` applies the same scanner instead of the old
     starts-with-only check; `bb editor-client.bb` treats any auto-keyword token
     as unresolvable rather than reading it in bb's own namespace.
-  - Tests: `ns_form_test` (scanner), extended `test-editor-resolve-form`
-    (`[:previous ::thing]` loaded/unloaded, `[:x "a::b"]`, maps, literal-keyword
-    tuples), a direct `read-token` test, and the bb raw-tuple test. Z7's
+  - Tests: `tokens_test` (scanner), a shared
+    `token-scan-fixtures` corpus run through both the scanner and the resolve
+    form, an aliased-`::` test (`::laf/document-check` through the loaded ns),
+    extended `test-editor-resolve-form` (`[:previous ::thing]` loaded/unloaded,
+    `[:x "a::b"]`, maps, literal-keyword tuples), a direct `read-token` test,
+    and the bb raw-tuple test. Z7's
     "already-resolved tuple parity" case is deferred: the checked-in
     `rules-annos` fixtures contain no tuple fact type (the tuple-shaped LHS in
     `loan-doc-rules` is a keyword-headed condition, not a tuple type), and adding

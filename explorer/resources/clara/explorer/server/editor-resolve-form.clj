@@ -7,11 +7,13 @@
 (let [ns-sym (symbol %s)
       the-ns (find-ns ns-sym)
       token-text %s
-      ;; Inlined (rather than required from clara.explorer.server.ns-form) because this template
-      ;; must eval on a plain project repl with no explorer on the classpath. Keep the two
-      ;; scanners in step; the JVM client and bb runtime use the namespace copy.
-      auto-keyword? (fn [^String s]
-                      (let [n (.length s)
+      ;; Inlined (rather than required from clara.explorer.server.tokens) because this template
+      ;; must eval on a plain project repl with no explorer on the classpath. The body is kept
+      ;; line-for-line with `clara.explorer.server.tokens/contains-auto-keyword?`; a shared parity
+      ;; corpus pins the two copies.
+      auto-keyword? (fn [s]
+                      (let [^String s (str s)
+                            n (.length s)
                             boundary? (fn [i]
                                         (or (zero? i)
                                             (let [p (.charAt s (dec i))]

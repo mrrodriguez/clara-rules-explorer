@@ -44,7 +44,6 @@
          '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
          '[clara.explorer.artifacts.shared.registry :as shared-registry]
          '[clara.explorer.server.navigate :as navigate]
-         '[clara.explorer.server.ns-form :as ns-form]
          '[clara.explorer.server.tokens :as tokens])
 
 (defn- die [& msg]
@@ -151,7 +150,7 @@
   has no caller namespace to read it in, and reading it in bb's own namespace
   would silently produce the wrong keyword."
   [token]
-  (when-not (ns-form/contains-auto-keyword? token)
+  (when-not (tokens/contains-auto-keyword? token)
     (binding [*read-eval* false]
       (try (read-string token) (catch Throwable _ nil)))))
 

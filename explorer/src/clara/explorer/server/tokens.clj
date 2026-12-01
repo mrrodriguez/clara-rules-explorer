@@ -15,6 +15,45 @@
   (and (some? name)
        (not (str/starts-with? name "symbol["))))
 
+(defn contains-auto-keyword?
+  "True when S contains an auto-resolved keyword (`::name` / `::alias/name`) outside string and
+  character literals. The `::` must start a token, so a `::` embedded in a longer token is not
+  reported.
+
+  This body is intentionally kept line-for-line with the copy inlined in the editor resolve-form
+  template that `editor-token-resolve-form` fills; that template cannot require this namespace
+  because it is evaled on a REPL with no explorer on the classpath. The two copies are pinned by a
+  shared parity corpus in the tests."
+  [s]
+  (let [^String s (str s)
+        n (.length s)
+        boundary? (fn [i]
+                    (or (zero? i)
+                        (let [p (.charAt s (dec i))]
+                          (or (Character/isWhitespace p)
+                              (contains? #{\[ \{ \( \) \] \} \" \' \` \~ \@
+                                           \^ \, \; \# \\}
+                                         p)))))
+        skip-string (fn [i]
+                      (loop [j (inc i)]
+                        (cond
+                          (>= j n) n
+                          (= \\ (.charAt s j)) (recur (+ j 2))
+                          (= \" (.charAt s j)) (inc j)
+                          :else (recur (inc j)))))]
+    (loop [i 0]
+      (if (>= i n)
+        false
+        (let [c (.charAt s i)]
+          (cond
+            (= c \") (recur (skip-string i))
+            (= c \\) (recur (min n (+ i 2)))
+            (and (= c \:)
+                 (< (inc i) n)
+                 (= \: (.charAt s (inc i)))
+                 (boundary? i)) true
+            :else (recur (inc i))))))))
+
 (defn callsite-matches-token?
   "True when a serialized callsite entry's `:constructor-sym` / `:fact-type` / `:fact-type-spec`
   matches the fully-qualified token symbol (a string)."

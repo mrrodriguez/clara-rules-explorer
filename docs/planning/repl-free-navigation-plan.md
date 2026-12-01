@@ -122,7 +122,9 @@ with the other editor-facing namespaces and carrying the
 `:clara-rules-explorer/bb-loaded` marker that `navigate` uses. Its docstring
 opens with the contrast to `clara.explorer.ns-deps`: this one reads the static
 `(ns …)` **text** an editor sends, while `ns-deps` reads dependencies from a live
-`Namespace` object.
+`Namespace` object. (The phase-0 `::` scanner already lives in
+`clara.explorer.server.tokens`; this namespace adds the `ns`-form parsing and
+expansion on top.)
 
 It is pure: it takes text and the analysis, never touches the filesystem, and
 loads nothing.
@@ -138,19 +140,37 @@ loads nothing.
 Everything else passes through untouched: literal `:ns/kw`, dotted class names
 (`a.b.Foo`), strings, and tuples without `::`.
 
-**Keyword expansion: an explicit scanner, no reader.** The same routine serves
-a whole `::kw` token and, later, a tuple:
+**Keyword expansion: prefer a sentinel namespace over a hand-written rewriter.**
+The post-phase-0 direction is to let the real reader do the work:
+
+- Parse the `ns` form first (below), including `:as` / `:as-alias` aliases.
+- Create a uniquely named sentinel namespace and, because `alias` requires its
+  target to exist, create empty namespaces for each alias target; register the
+  aliases.
+- Read the token with `*ns*` bound to the sentinel namespace. `::alias/kw`
+  resolves through the alias to its target directly; `::kw` resolves to
+  `:<sentinel>/kw`.
+- Walk the read form and replace the sentinel namespace qualifier with the
+  buffer's real namespace (the sentinel name is unique, so the replacement is
+  unambiguous), then print with `pr-str` to match the serializer.
+- Remove the temporary namespaces.
+
+This uses the reader's own string/character/number handling and its alias
+resolution, so no tokenizer is needed and `::alias/thing` works whenever the
+`ns` form names the alias. The phase-0 connected template cannot do this (it
+has no `ns`-form text and must run without the explorer on the classpath), so
+it keeps the lexical scanner, parity-tested against
+`clara.explorer.server.tokens/contains-auto-keyword?`. That copy can go away
+once static resolution carries the `:ns-form`.
+
+If the sentinel approach proves awkward (namespace side effects, `:refer :all`
+modeling), the fallback is the explicit scanner:
 
 - Walk the token text, skipping string literals (with `\` escapes) and
   character literals.
 - At each token boundary, replace `::name` with `:<ns-name>/name` and
   `::alias/name` with `:<alias-target>/name`, using `:as` or `:as-alias`.
 - An unknown alias leaves the token unresolved.
-
-It never calls `read-string` on a `::` token, which would expand against the
-reader's own namespace. The runtime then reads the expanded text and prints it
-back, which normalizes whitespace to match the serializer. It runs unchanged
-under bb and the JVM, with no new dependency (decision §6.5).
 
 **Parsing the `ns` form.** Read it with
 `(read-string {:read-cond :allow :features #{:clj}} text)`. bb supports this;
@@ -282,7 +302,7 @@ Kept separate so the main work starts without tuples.
 
 | # | Step | Where | Done when |
 | --- | --- | --- | --- |
-| 0 | Phase 0: tuple-token fixes on the existing paths (§3.1), plus the shared `::` scanner they use | `editor-resolve-form.clj`, `client.clj`, `bin/editor-client.bb`, new `server/ns_form.clj` (scanner only) | Z-matrix green; JVM sync test green; both editors' suites unchanged |
+| 0 | Phase 0: tuple-token fixes on the existing paths (§3.1), plus the shared `::` scanner they use | `editor-resolve-form.clj`, `client.clj`, `bin/editor-client.bb`, `server/tokens.clj` (scanner) | Z-matrix green; JVM sync test green; both editors' suites unchanged |
 | 1 | Settle §6's open decisions | this doc | answers recorded here |
 | 2 | Static resolver: `ns` form parsing, whole-token keywords, classes, constructors | `server/ns_form.clj` + test | S-matrix green on the JVM; the namespace loads under bb |
 | 3 | Contract and runtime wiring | `schema.clj` (`:ns-form`), `navigate.clj` (decorated runtime), `client.clj`, `bin/editor-client.bb` | N-matrix green; `client_test` covers an unloaded namespace on the JVM |
@@ -385,12 +405,15 @@ Kept separate so the main work starts without tuples.
    silently use bb.
 4. **Where the editors' offline check lives**: one shared helper per editor
    (recommended), or inline in each command.
-5. **`::` expansion**: the explicit scanner (recommended; a few dozen lines, no
-   dependency, the same code in bb and the JVM), or `edamame`'s `:auto-resolve`
-   parse. edamame is built into bb, but on the JVM it is only present
-   transitively today, so it would need an explicit `deps.edn` entry. Its gain
-   is full-syntax parsing, which tuple tokens do not need: the editors only
-   extract keyword-led tuples without parentheses, `?`, or `=`.
+5. **`::` expansion**: a uniquely named sentinel namespace modeled from the
+   parsed `ns` form (preferred, post-phase-0): create empty namespaces for the
+   alias targets, register `:as` / `:as-alias`, read with `*ns*` bound to the
+   sentinel, then replace the sentinel qualifier with the real namespace name.
+   This uses the real reader, so strings/characters and aliases are handled for
+   free. Fallbacks: the phase-0 lexical scanner (no reader, but needs its own
+   string/char handling and alias expansion), or `edamame`'s `:auto-resolve`
+   parse (built into bb; only transitive on the JVM today, so it would need an
+   explicit `deps.edn` entry).
 
 ## 7. Verification
 

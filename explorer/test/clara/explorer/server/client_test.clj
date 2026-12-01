@@ -13,6 +13,7 @@
             [clara.explorer.test.rules.loan-doc-rules]
             [clara.explorer.test.rules.loan-hierarchy-rules :as lhr]
             [clara.explorer.server.tokens :as tokens]
+            [clara.explorer.server.token-scan-fixtures :as scan-fixtures]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -274,6 +275,18 @@
     (testing "with the caller namespace loaded, the tuple reads and expands"
       (is (= [:previous :clara.explorer.test.rules.loan-app-rules/thing]
              (#'client/read-token (symbol loan-app) "[:previous ::thing]"))))))
+
+(deftest test-editor-resolve-form-agrees-with-the-token-scanner
+  (doseq [{:keys [token auto?]} scan-fixtures/cases]
+    (is (= auto? (tokens/contains-auto-keyword? token))
+        (str "tokens scanner: " (pr-str token)))
+    (is (= (not auto?) (some? (eval-editor-resolve nil token)))
+        (str "resolve form with no caller ns: " (pr-str token)))))
+
+(deftest test-editor-resolve-form-resolves-aliased-auto-keywords
+  (is (= ":clara.explorer.test.rules.loan-app-facts/document-check"
+         (eval-editor-resolve "clara.explorer.test.rules.loan-doc-rules"
+                              "::laf/document-check"))))
 
 (deftest test-record-ctor-class-symbol
   (let [ns-sym 'clara.explorer.test.rules.loan-app-rules]

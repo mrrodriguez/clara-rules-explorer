@@ -15,7 +15,6 @@
    callsite linkage for user-defined constructors) so navigation can never
    drift from what the annotations computed."
   (:require [clara.explorer.server.cache :as cache]
-            [clara.explorer.server.ns-form :as ns-form]
             [clara.explorer.server.serve :as server]
             [clara.explorer.analyze.ctor :as ctor]
             [clara.explorer.server.navigate :as nav]
@@ -136,7 +135,7 @@
   [caller-ns-sym token]
   (let [t (str/trim token)
         the-ns (when caller-ns-sym (find-ns caller-ns-sym))]
-    (if (and (nil? the-ns) (ns-form/contains-auto-keyword? t))
+    (if (and (nil? the-ns) (tokens/contains-auto-keyword? t))
       unreadable
       (binding [*read-eval* false
                 *ns* (or the-ns *ns*)]
