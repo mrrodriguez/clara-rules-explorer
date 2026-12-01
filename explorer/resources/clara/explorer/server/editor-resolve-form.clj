@@ -7,10 +7,43 @@
 (let [ns-sym (symbol %s)
       the-ns (find-ns ns-sym)
       token-text %s
+      ;; Inlined (rather than required from clara.explorer.server.tokens) because this template
+      ;; must eval on a plain project repl with no explorer on the classpath. The body is kept
+      ;; line-for-line with `clara.explorer.server.tokens/contains-auto-keyword?`; a shared parity
+      ;; corpus pins the two copies.
+      auto-keyword? (fn [s]
+                      (let [^String s (str s)
+                            n (.length s)
+                            boundary? (fn [i]
+                                        (or (zero? i)
+                                            (let [p (.charAt s (dec i))]
+                                              (or (Character/isWhitespace p)
+                                                  (contains? #{\[ \{ \( \) \] \} \" \' \` \~ \@
+                                                               \^ \, \; \# \\}
+                                                             p)))))
+                            skip-string (fn [i]
+                                         (loop [j (inc i)]
+                                           (cond
+                                             (>= j n) n
+                                             (= \\ (.charAt s j)) (recur (+ j 2))
+                                             (= \" (.charAt s j)) (inc j)
+                                             :else (recur (inc j)))))]
+                        (loop [i 0]
+                          (if (>= i n)
+                            false
+                            (let [c (.charAt s i)]
+                              (cond
+                                (= c \") (recur (skip-string i))
+                                (= c \\) (recur (min n (+ i 2)))
+                                (and (= c \:)
+                                     (< (inc i) n)
+                                     (= \: (.charAt s (inc i)))
+                                     (boundary? i)) true
+                                :else (recur (inc i))))))))
       form (binding [*read-eval* false *ns* (or the-ns *ns*)]
              (try (read-string token-text) (catch Exception _ nil)))]
   (cond
-    (and (nil? the-ns) (String/.startsWith token-text "::")) nil
+    (and (nil? the-ns) (auto-keyword? token-text)) nil
     (symbol? form)
     (let [n (name form)
           ns-part (namespace form)
@@ -27,4 +60,5 @@
             :else (str form)))
     (keyword? form) (str form)
     (nil? form) nil
+    (or (vector? form) (map? form)) (pr-str form)
     :else token-text))

@@ -1,0 +1,91 @@
+{:response
+ {:node
+  {:kind :fact-type
+   :type "example.loan_app.ApplicationOutcome"
+   :type-short "ApplicationOutcome"
+   :children
+   [{:kind :production
+     :name "example.notices/notice-approved-app"
+     :ns "example.notices"
+     :type "rule"
+     :unit "disposition"
+     :via :consume
+     :matches [{:name ":loan-app/application-outcome"
+                :short ":loan-app/application-outcome"}]
+     :bridge? true
+     :cycle? false
+     :seen? false
+     :children []}
+    {:kind :production
+     :name "example.loan/find-app-outcome"
+     :ns "example.loan"
+     :type "query"
+     :cycle? false
+     :seen? false
+     :children []}
+    {:kind :production
+     :name "example.loan/unresolved"
+     :ns "example.loan"
+     :type "rule"
+     :outputs :unknown
+     :cycle? false
+     :seen? false
+     :children []}
+    {:kind :production
+     :name "example.loan/retracting"
+     :ns "example.loan"
+     :type "rule"
+     :via :retract
+     :cycle? false
+     :seen? false
+     :children []}
+    {:kind :production
+     :name "example.loan/both"
+     :ns "example.loan"
+     :type "rule"
+     :via :retract
+     :vias [:insert :retract]
+     :cycle? false
+     :seen? false
+     :children []}
+    {:kind :production
+     :name "example.loan/cycle"
+     :ns "example.loan"
+     :type "rule"
+     :cycle? true
+     :seen? false}
+    {:kind :production
+     :name "example.loan/seen"
+     :ns "example.loan"
+     :type "rule"
+     :cycle? false
+     :seen? true}
+    {:kind :production
+     :name "example.loan/expanded"
+     :ns "example.loan"
+     :type "rule"
+     :cycle? false
+     :seen? false
+     :children
+     [{:kind :fact-type
+       :type "U"
+       :type-short "U"
+       :vias [:insert :retract]
+       :children []}
+      {:kind :fact-type
+       :type "R"
+       :type-short "R"
+       :vias [:retract]
+       :children []}]}]}}
+ :direction :consumer
+ :rows ["ApplicationOutcome example.loan_app.ApplicationOutcome"
+        "  notice-approved-app example.notices @disposition (no outputs) via :loan-app/application-outcome"
+        "  find-app-outcome example.loan (query)"
+        "  unresolved example.loan (outputs unknown)"
+        "  retracting example.loan (no outputs) (retract)"
+        "  both example.loan (no outputs) (insert+retract)"
+        "  cycle example.loan ↻ cycle"
+        "  seen example.loan ↑ shown above"
+        "  expanded example.loan"
+        "    U (insert+retract)"
+        "    R (retract)"]}

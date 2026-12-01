@@ -14,13 +14,22 @@
   should not fail a build."
   (:require
    [clara.explorer.artifacts.compose :as compose]
+   [clara.explorer.artifacts.layout :as layout]
    [clara.explorer.artifacts.registry :as registry]
    [clara.explorer.artifacts.rehydrate :as rehydrate]
+   [clara.explorer.artifacts.store :as store]
+   [clara.explorer.edn-io :as edn-io]
+   [clara.explorer.server.cache :as cache]
+   [clara.explorer.server.client :as client]
+   ;; Loaded only so fq record/class tokens resolve on the JVM side of the provenance parity
+   ;; checks; the composed analysis still comes from the persisted selection on disk.
+   [clara.explorer.test.rules.loan-app-rules]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.java.shell :as shell]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]))
+   [clojure.test :refer [deftest is testing]]
+   [clojure.walk :as walk]))
 
 (set! *warn-on-reflection* true)
 
@@ -65,22 +74,91 @@
 (def ^:private keyword-outcome
   ":loan-app/application-outcome")
 
+(def ^:private outcome-record
+  "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome")
+
+(def ^:private application-type
+  "clara.explorer.test.rules.loan_app_facts.Application")
+
+(def ^:private document-check-type
+  "clara.explorer.test.rules.loan_app_facts.DocumentCheck")
+
+(def ^:private app-denied
+  "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?")
+
 (defn- jvm-composed
-  "The JVM composed + rehydrated analysis over the two checked-in source units —
-  the same value the server's `:registry` mode serves."
-  []
-  (let [reg (registry/->registry {:root (registry-root)
-                                  :units (:units selection)})]
-    (rehydrate/rehydrate-analysis
-     (compose/->composed-analysis reg (:units selection)))))
+  "The JVM composed + rehydrated analysis over `sel` (default: the two-unit
+  selection) — the same value the server's `:registry` mode serves."
+  ([]
+   (jvm-composed selection))
+  ([sel]
+   (let [reg (registry/->registry {:root (:root sel)
+                                   :units (:units sel)})]
+     (rehydrate/rehydrate-analysis
+      (compose/->composed-analysis reg (:units sel))))))
 
 (defn- bb-navigate
-  "The script's EDN answer for one navigate input over `selection`."
-  [input]
+  "The script's EDN answer for one navigate input over `sel` (default: the two-unit selection)."
+  ([input]
+   (bb-navigate selection input))
+  ([sel input]
+   (let [{:keys [exit out err]}
+         (shell/sh "bb" (str editor-client-script) (pr-str sel) (pr-str input))]
+     (is (zero? exit) (format "editor-client.bb exited %d: %s" exit err))
+     (edn/read-string out))))
+
+(defn- bb-provenance
+  "The script's `--provenance` EDN answer for one provenance input over `sel`."
+  [sel input]
   (let [{:keys [exit out err]}
-        (shell/sh "bb" (str editor-client-script) (pr-str selection) (pr-str input))]
-    (is (zero? exit) (str "editor-client.bb exited " exit ": " err))
+        (shell/sh "bb" (str editor-client-script)
+                  "--provenance" (pr-str sel) (pr-str input))]
+    (is (zero? exit) (str "editor-client.bb --provenance exited " exit ": " err))
     (edn/read-string out)))
+
+(defn- strip-sources
+  "`answer` with every production `:source` removed: bb always reports `{:var? false}`, and the
+  JVM sources depend on whether the rule namespaces happen to be loaded."
+  [answer]
+  (walk/postwalk (fn [x]
+                   (if (and (map? x) (contains? x :source)) (dissoc x :source) x))
+                 answer))
+
+(defn- with-jvm-registry
+  "Call `operation` with the JVM client registered over `sel`, returning its answer with sources
+  stripped for comparison with bb."
+  [sel operation]
+  (client/register! {:state-atom (atom {:rulebase-analysis (jvm-composed sel)})
+                     :cache (cache/->cache)})
+  (try
+    (strip-sources (operation))
+    (finally
+      (client/register! nil))))
+
+(defn- jvm-navigate
+  "The JVM registry-mode answer over `sel` for one navigate input, sources stripped."
+  [sel input]
+  (with-jvm-registry sel #(client/navigate input)))
+
+(defn- jvm-provenance
+  "The JVM registry-mode answer over `sel` for one provenance input, sources stripped."
+  [sel input]
+  (with-jvm-registry sel #(client/fact-type-provenance input)))
+
+(defn- count-nodes
+  [node]
+  (inc (reduce + 0 (map count-nodes (:children node)))))
+
+(def ^:private caller-ns "clara.explorer.test.rules.loan-app-rules")
+
+(defn- ->provenance-input
+  "A cursor provenance input. `:caller-ns` is ignored by the bb runtime (tokens arrive fq) and
+  lets the JVM side `ns-resolve` a fq class token."
+  [token direction depth]
+  {:node {:kind :cursor :input {:token token :caller-ns caller-ns}}
+   :direction direction
+   :depth depth
+   :ancestors []})
 
 (defn- run-inspect
   "The `inspect-artifacts.bb` stdout for one subcommand over the composed unit."
@@ -89,6 +167,29 @@
         (apply shell/sh "bb" (str inspect-artifacts-script) (str (composed-unit-dir)) args)]
     (is (zero? exit) (str "inspect-artifacts.bb exited " exit ": " err))
     out))
+
+(deftest editor-client-dispatch-usage-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (do
+      (testing "no arguments: the unflagged usage, non-zero exit"
+        (let [{:keys [exit err]} (shell/sh "bb" (str editor-client-script))]
+          (is (not (zero? exit)))
+          (is (str/includes? err "usage: bb editor-client.bb '<selection-edn>' '<navigate-input-edn>'")
+              err)))
+
+      (testing "--list-units without a root: its own usage, non-zero exit"
+        (let [{:keys [exit err]} (shell/sh "bb" (str editor-client-script) "--list-units")]
+          (is (not (zero? exit)))
+          (is (str/includes? err "usage: bb editor-client.bb --list-units '<registry-root>'")
+              err)))
+
+      (testing "--provenance without its input: its own usage, non-zero exit"
+        (let [{:keys [exit err]} (shell/sh "bb" (str editor-client-script)
+                                           "--provenance" (pr-str selection))]
+          (is (not (zero? exit)))
+          (is (str/includes? err "usage: bb editor-client.bb --provenance")
+              err))))))
 
 (deftest editor-client-lists-unit-repos-test
   (if-not (runnable?)
@@ -160,6 +261,102 @@
         (is (contains? (set (map :name (:targets answer)))
                        "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?"))))))
 
+(deftest editor-client-raw-tuple-token-is-unresolved-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (testing "a raw tuple still carrying `::` is unresolved, never a bb-namespace type"
+      (let [answer (bb-navigate {:production nil :side :lhs :token "[:previous ::thing]"})]
+        (is (contains? answer :error) answer)
+        (is (not (contains? answer :type)) answer)))))
+
+;; ---------------------------------------------------------------------------
+;; Resolved tuple token parity, over an isolated temporary registry
+;; ---------------------------------------------------------------------------
+
+(def ^:private tuple-type "[:previous :tuple.example/thing]")
+
+(defn- ->tuple-analysis
+  "A minimal slim analysis whose tuple fact type has one producer and one consumer. Persisting this
+  to an isolated root exercises the real artifact/compose path without changing `rules-annos`."
+  []
+  {:rules {"tuple.example/produce" {:name "tuple.example/produce"
+                                    :ns "tuple.example"
+                                    :lhs-types []
+                                    :insert-types [tuple-type]
+                                    :retract-types []}
+           "tuple.example/consume" {:name "tuple.example/consume"
+                                    :ns "tuple.example"
+                                    :lhs-types [tuple-type]
+                                    :insert-types []
+                                    :retract-types []}}
+   :queries {}
+   :fact-types {tuple-type {:name tuple-type :ns nil :ancestors []}}
+   :dep-graph {}
+   :unresolved []
+   :slim {:written-by 'clara.explorer.artifacts.slim/slim-rulebase-analysis
+          :dropped #{}
+          :unknown-fact-types #{}}})
+
+(defn- create-temp-registry-root
+  "A unique temporary registry root under the project's `target/` directory."
+  []
+  (let [target (io/file "target" "editor-client-tuple-test")]
+    (.mkdirs target)
+    (str (java.nio.file.Files/createTempDirectory
+          (.toPath target)
+          "registry-"
+          (into-array java.nio.file.attribute.FileAttribute [])))))
+
+(defn- delete-tree
+  "Delete ROOT recursively, tolerating files already removed."
+  [root]
+  (doseq [file (reverse (file-seq (io/file root)))]
+    (io/delete-file file true)))
+
+(defn- write-tuple-registry!
+  "Write one complete tuple-bearing unit under ROOT and return its one-unit selection."
+  [root]
+  (let [dir (io/file root "tuple-ruleset")
+        manifest-file (io/file dir (:manifest layout/artifact-files))]
+    (io/make-parents manifest-file)
+    (edn-io/write-edn-file!
+     manifest-file
+     {:repo "tuple-ruleset"
+      :generated-by "editor-client-bb-test"
+      :created "2025-01-01"
+      :analysis-run {:layer-ids store/layer-artifacts}
+      :history [{:date "2025-01-01" :change "tuple parity fixture"}]})
+    (store/write-analysis-parts! {:dir (str dir)} (->tuple-analysis))
+    {:root root :units [{:repo "tuple-ruleset"}]}))
+
+(deftest editor-client-resolved-tuple-matches-jvm-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [root (create-temp-registry-root)]
+      (try
+        (let [sel (write-tuple-registry! root)]
+          (doseq [side [:lhs :rhs]]
+            (testing (format "an editor-resolved tuple finds its %ss over bb, exactly as on the JVM"
+                             (if (= :lhs side) "producer" "consumer"))
+              (let [input {:production nil :side side :token tuple-type}
+                    bb-answer (strip-sources (bb-navigate sel input))]
+                (is (not (contains? bb-answer :error)) bb-answer)
+                (is (seq (:targets bb-answer)) bb-answer)
+                (is (= (jvm-navigate sel input) bb-answer)))))
+          (doseq [direction [:producer :consumer]]
+            (testing (format "an editor-resolved tuple roots %s provenance over bb, exactly as on the JVM"
+                             (name direction))
+              (let [input {:node {:kind :cursor :input {:token tuple-type}}
+                           :direction direction
+                           :depth 0
+                           :ancestors []}
+                    bb-answer (strip-sources (bb-provenance sel input))]
+                (is (not (contains? bb-answer :error)) bb-answer)
+                (is (seq (get-in bb-answer [:node :children])) bb-answer)
+                (is (= (jvm-provenance sel input) bb-answer))))))
+        (finally
+          (delete-tree root))))))
+
 (deftest editor-client-variant-unit-matches-mainline-test
   (if-not (runnable?)
     (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
@@ -179,3 +376,59 @@
           (is (not (contains? variant-answer :error)) variant-answer)
           (is (= (set (map :name (:targets mainline-answer)))
                  (set (map :name (:targets variant-answer))))))))))
+
+;; ---------------------------------------------------------------------------
+;; Fact type provenance parity
+;; ---------------------------------------------------------------------------
+
+(deftest editor-client-provenance-matches-jvm-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [inputs [{:label "producer on the keyword"
+                   :input (->provenance-input keyword-outcome :producer 0)}
+                  {:label "consumer on the record"
+                   :input (->provenance-input outcome-record :consumer 0)}
+                  {:label "fact type with no producer"
+                   :input (->provenance-input application-type :producer 0)}
+                  {:label "retract-only production one level down"
+                   :input (->provenance-input document-check-type :consumer 1)}
+                  {:label "production root and its self-loop"
+                   :input {:node {:kind :production :name app-denied}
+                           :direction :producer
+                           :depth 0
+                           :ancestors []}}]]
+      (doseq [{:keys [label input]} inputs]
+        (testing label
+          (is (= (jvm-provenance selection input)
+                 (strip-sources (bb-provenance selection input)))))))))
+
+(deftest editor-client-provenance-variant-unit-matches-mainline-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [mainline {:root (registry-root)
+                    :units [{:repo "loan-disposition-ruleset"}]}
+          variant {:root (registry-root)
+                   :units [{:repo "loan-disposition-ruleset"
+                            :variant [[:ref "feature/new-tax"]]}]}
+          input (->provenance-input keyword-outcome :consumer 0)
+          mainline-answer (bb-provenance mainline input)
+          variant-answer (bb-provenance variant input)
+          production-names (fn [answer]
+                             (into #{} (map :name) (get-in answer [:node :children])))]
+      (is (not (contains? mainline-answer :error)) mainline-answer)
+      (is (not (contains? variant-answer :error)) variant-answer)
+      (is (seq (production-names mainline-answer)) "the root layer is not empty")
+      (testing "a variant unit is read from _variants/<repo>/<variant path> and answers like the mainline"
+        (is (= (production-names mainline-answer) (production-names variant-answer)))))))
+
+(deftest editor-client-provenance-full-depth-guard-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [input (->provenance-input outcome-record :consumer :full)
+          bb-answer (strip-sources (bb-provenance selection input))
+          jvm-answer (jvm-provenance selection input)
+          nodes (count-nodes (:node bb-answer))]
+      (testing "the full consumer tree terminates and matches the JVM answer exactly"
+        (is (not (contains? bb-answer :error)) bb-answer)
+        (is (< 1 nodes 50) (format "the checked-in selection answers %s nodes" nodes))
+        (is (= jvm-answer bb-answer))))))

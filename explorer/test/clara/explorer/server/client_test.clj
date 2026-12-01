@@ -2,6 +2,7 @@
   (:require [clara.rules :as r]
             [clara.explorer.server.cache :as cache]
             [clara.explorer.server.client :as client]
+            [clara.explorer.server.navigate :as navigate]
             [clara.explorer.server.serve :as server]
             [clara.explorer.analyze :as analyze]
             [clara.explorer.annotation-fixtures :as fixtures]
@@ -12,6 +13,7 @@
             [clara.explorer.test.rules.loan-doc-rules]
             [clara.explorer.test.rules.loan-hierarchy-rules :as lhr]
             [clara.explorer.server.tokens :as tokens]
+            [clara.explorer.server.token-scan-fixtures :as scan-fixtures]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -90,6 +92,8 @@
     (let [target (first (:targets result))]
       (is (= "rule" (:type target)))
       (is (= :insert (:via target)))
+      (is (not (contains? target :unit))
+          "a live session has no unit identity; only a composed selection tags one")
       (is (true? (:var? (:source target))))
       (is (str/ends-with? (:file (:source target)) "loan_doc_rules.clj")))))
 
@@ -261,6 +265,29 @@
   (binding [*ns* (the-ns 'clara.explorer.server.client-test)]
     (eval (read-string (tokens/editor-token-resolve-form caller-ns token)))))
 
+(deftest test-read-token-refuses-auto-keywords-without-the-caller-namespace
+  (let [unreadable @#'client/unreadable]
+    (testing "a token carrying `::` is unreadable when the caller namespace is missing"
+      (is (= unreadable (#'client/read-token 'no.such.ns "[:previous ::thing]")))
+      (is (= unreadable (#'client/read-token nil "::thing"))))
+    (testing "the `::` scan is lexical, so string contents do not trigger it"
+      (is (= [:x "a::b"] (#'client/read-token nil "[:x \"a::b\"]"))))
+    (testing "with the caller namespace loaded, the tuple reads and expands"
+      (is (= [:previous :clara.explorer.test.rules.loan-app-rules/thing]
+             (#'client/read-token (symbol loan-app) "[:previous ::thing]"))))))
+
+(deftest test-editor-resolve-form-agrees-with-the-token-scanner
+  (doseq [{:keys [token auto?]} scan-fixtures/cases]
+    (is (= auto? (tokens/contains-auto-keyword? token))
+        (str "tokens scanner: " (pr-str token)))
+    (is (= (not auto?) (some? (eval-editor-resolve nil token)))
+        (str "resolve form with no caller ns: " (pr-str token)))))
+
+(deftest test-editor-resolve-form-resolves-aliased-auto-keywords
+  (is (= ":clara.explorer.test.rules.loan-app-facts/document-check"
+         (eval-editor-resolve "clara.explorer.test.rules.loan-doc-rules"
+                              "::laf/document-check"))))
+
 (deftest test-record-ctor-class-symbol
   (let [ns-sym 'clara.explorer.test.rules.loan-app-rules]
     (doseq [ctor-name ["->ApplicationOutcome" "map->ApplicationOutcome"]]
@@ -286,7 +313,15 @@
              ["clara.explorer.test.rules.loan-hierarchy-rules"
               "::supporting-document"
               ":clara.explorer.test.rules.loan-hierarchy-rules/supporting-document"]
-             [nil "::supporting-document" nil]]]
+             [nil "::supporting-document" nil]
+             [loan-app "[:previous ::thing]"
+              "[:previous :clara.explorer.test.rules.loan-app-rules/thing]"]
+             [nil "[:previous ::thing]" nil]
+             [nil "[:x \"a::b\"]" "[:x \"a::b\"]"]
+             [loan-app "{:k ::v}"
+              "{:k :clara.explorer.test.rules.loan-app-rules/v}"]
+             [loan-app "[:loan/status \"verified\"]"
+              "[:loan/status \"verified\"]"]]]
       (is (= expected (eval-editor-resolve caller-ns token))
           (str "token " (pr-str token)))))
   (testing "fq results are fixpoints"
@@ -358,3 +393,99 @@
                                    :side :rhs
                                    :token "DocumentCheck."}))
          "no production named"))))
+
+;; ---------------------------------------------------------------------------
+;; Fact type provenance (live session)
+;; ---------------------------------------------------------------------------
+
+(def ^:private outcome-record
+  "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome")
+
+(def ^:private outcome-keyword ":loan-app/application-outcome")
+
+(defn- ->provenance-input
+  [input direction depth]
+  {:node {:kind :cursor :input input}
+   :direction direction
+   :depth depth
+   :ancestors []})
+
+(deftest test-fact-type-provenance-live-session
+  (register! loan-app-session loan-app-annotations)
+  (testing "a producer tree roots on the keyword and crosses to the record"
+    (let [root (:node (client/fact-type-provenance
+                       (->provenance-input {:token outcome-keyword} :producer 0)))]
+      (is (= :fact-type (:kind root)))
+      (is (= [(str loan-app "/app-outcome-approved?")
+              (str loan-app "/app-outcome-denied?")
+              (str loan-app "/app-outcome-pending?")]
+             (mapv :name (:children root))))
+      (testing "a live session has no unit identity"
+        (is (every? #(not (contains? % :unit)) (:children root))))
+      (testing "each producer reaches the keyword through the record"
+        (doseq [p (:children root)]
+          (is (= [outcome-record] (mapv :name (:matches p))))
+          (is (true? (:bridge? p)))))))
+  (testing "a production root marks its own self-loop"
+    (let [root (:node (client/fact-type-provenance
+                       {:node {:kind :production :name (str loan-app "/app-outcome-denied?")}
+                        :direction :producer
+                        :depth 0
+                        :ancestors []}))
+          outcome-node (first (filter #(= outcome-record (:type %)) (:children root)))
+          by-name (into {} (map (juxt :name identity)) (:children outcome-node))]
+      (is (not (contains? root :matches)) "a root production has no parent type")
+      (is (true? (:cycle? (by-name (str loan-app "/app-outcome-denied?")))))
+      (is (not (contains? (by-name (str loan-app "/app-outcome-denied?")) :children)))
+      (is (not (contains? (by-name (str loan-app "/app-outcome-approved?")) :children))
+          "a non-cycle producer stays expandable at depth 0"))))
+
+(deftest test-fact-type-provenance-scoped-rhs-keeps-the-production-type
+  (register! loan-app-session loan-app-annotations)
+  (let [root (:node (client/fact-type-provenance
+                     (->provenance-input {:production (str loan-app "/app-outcome-approved?")
+                                          :side :rhs
+                                          :caller-ns loan-app
+                                          :token "map->ApplicationOutcome"}
+                                         :consumer
+                                         0)))]
+    (is (= outcome-record (:type root))
+        "the production's own RHS resolution wins over a global scan")
+    (is (contains? (set (map :name (:children root))) (str loan-app "/find-app-outcome")))))
+
+(deftest test-fact-type-provenance-inside-a-defquery
+  (register! loan-app-session loan-app-annotations)
+  (let [root (:node (client/fact-type-provenance
+                     (->provenance-input {:production (str loan-app "/find-app-outcome")
+                                          :side :lhs
+                                          :caller-ns loan-app
+                                          :token outcome-record}
+                                         :consumer
+                                         0)))
+        query (first (filter #(= (str loan-app "/find-app-outcome") (:name %))
+                             (:children root)))]
+    (is (= :fact-type (:kind root)) "a token inside a defquery still roots a tree")
+    (is (some? query))
+    (is (= "query" (:type query)))
+    (is (= [] (:children query)))))
+
+(deftest test-fact-type-provenance-carries-var-source
+  (register! loan-app-session loan-app-annotations)
+  (let [root (:node (client/fact-type-provenance
+                     (->provenance-input {:token outcome-keyword} :producer 0)))
+        source (:source (first (:children root)))]
+    (is (true? (:var? source)))
+    (is (str/ends-with? (:file source) "loan_app_rules.clj"))))
+
+(deftest test-fact-type-provenance-errors
+  (let [input (->provenance-input {:token outcome-keyword} :producer 0)]
+    (testing "no registered system"
+      (with-redefs [client/get-current-system (constantly nil)]
+        (is (= {:error "no explorer system registered"}
+               (client/fact-type-provenance input)))))
+    (testing "an internal exception becomes an error map"
+      (register! loan-app-session loan-app-annotations)
+      (with-redefs [navigate/fact-type-provenance
+                    (fn [& _] (throw (ex-info "boom" {})))]
+        (is (str/starts-with? (:error (client/fact-type-provenance input))
+                              "internal error:"))))))
