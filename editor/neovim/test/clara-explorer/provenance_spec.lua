@@ -4,6 +4,7 @@
 -- error rows, the cache, stale rows, and a `defquery` cursor.
 
 local conjure = require("clara-explorer.conjure")
+local edn = require("clara-explorer.edn")
 local provenance = require("clara-explorer.provenance")
 
 local function with_restore(tbl, key, stub, fn)
@@ -93,6 +94,17 @@ end
 
 --- Move the cursor to the first row containing NEEDLE.
 local function cursor_on(needle) vim.api.nvim_win_set_cursor(0, { row_of(needle), 0 }) end
+
+--- The response and expected plain-text rows shared with the Emacs suite.
+local function read_shared_label_fixture()
+  local path = "../test-resources/fact-type-provenance/labels.edn"
+  local fh = assert(io.open(path, "r"), path)
+  local text = fh:read("*a")
+  fh:close()
+  local decoded, err = edn.decode(text)
+  assert(decoded, err)
+  return decoded
+end
 
 describe("provenance.node_key", function()
   it("uses the type, name, or text", function()
@@ -244,6 +256,17 @@ end)
 
 describe("provenance view", function()
   after_each(function() vim.cmd("silent! only") end)
+
+  it("P1 matches the shared cross-editor label fixture", function()
+    local fixture = read_shared_label_fixture()
+    open_with(fixture.response.node, {
+      node = { kind = "cursor", input = { token = "ignored" } },
+      direction = fixture.direction,
+      depth = 0,
+      ancestors = {},
+    })
+    assert.are.same(fixture.rows, lines())
+  end)
 
   it("P1 renders the contract's labels without deriving short names", function()
     open_with(fact_type("java.lang.Object", "Object", {

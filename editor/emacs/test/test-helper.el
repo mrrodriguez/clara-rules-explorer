@@ -161,7 +161,7 @@
          (tier (if real "Tier 2 \u2014 real cider/parseedn/clojure-mode (Eldev)"
                  "Tier 1 \u2014 stubbed cider/parseedn/clojure-mode (plain emacs -Q --batch)"))
          (skipped-msg (if real "0 skipped (all real-deps tests active)"
-                        "5 skipped (real-deps tests gated via skip-unless)")))
+                        "real-deps tests gated via skip-unless")))
     (message "clara-explorer tests: %s \u2014 %s" tier skipped-msg)
     (when (and (not real) noninteractive)
       (message "  hint: run `eldev test` or `make test-unit` with eldev on PATH to exercise Tier 2 (real parseedn hash-table + cider-symbol)"))))

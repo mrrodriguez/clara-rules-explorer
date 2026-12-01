@@ -751,8 +751,9 @@ Checkpoints, not a diary. Update in place as work lands.
 - [x] 20 Kimi review 2 follow-ups — see §7.5. Phase 0 of the REPL-free plan
       (tuple tokens on the existing connected/bb paths) landed as an
       independently useful correctness slice, together with the Neovim
-      stale-response guard and the jar-URL boundary tests/docs. The shared
-      cross-editor label fixture stays deferred (low priority).
+      stale-response guard and the jar-URL boundary tests/docs. The isolated
+      tuple-registry parity test and shared cross-editor label fixture close
+      the two remaining test gaps.
 
 ### 7.1 Review 1 disposition
 
@@ -1043,8 +1044,8 @@ Recorded as deferred (not this branch):
   rendered-response fixture spanning the Emacs and Neovim suites, plus a test
   for `zipfile_url`'s version gate, is follow-up test work. Neovim's zip plugin
   is present in supported versions and `zipfile_url` already selects the
-  supported URL syntax, so no runtime gap is open today. *(The jar/zipfile test
-  and doc landed in F4; the label fixture is still deferred — see §7.5.)*
+  supported URL syntax, so no runtime gap is open today. *(Both test items
+  were closed later in §7.5.)*
 
 ### 7.5 Kimi review 2 disposition
 
@@ -1054,7 +1055,7 @@ Accepted and fixed:
 
 - **F1 phase-0 tuple-token correctness.** Implemented as an independently
   releasable slice (no offline command entry, no static `ns`-form resolver, no
-  editor connection-gate changes), except for the Z7 parity case noted below:
+  editor connection-gate changes):
   - `server/tokens.clj` now carries the shared `contains-auto-keyword?` scanner
     (strings and character literals skipped, token boundaries respected);
     `tokens` is `:clara-rules-explorer/bb-loaded` and therefore part of
@@ -1073,12 +1074,11 @@ Accepted and fixed:
     form, an aliased-`::` test (`::laf/document-check` through the loaded ns),
     extended `test-editor-resolve-form` (`[:previous ::thing]` loaded/unloaded,
     `[:x "a::b"]`, maps, literal-keyword tuples), a direct `read-token` test,
-    and the bb raw-tuple test. Z7's
-    "already-resolved tuple parity" case is deferred: the checked-in
-    `rules-annos` fixtures contain no tuple fact type (the tuple-shaped LHS in
-    `loan-doc-rules` is a keyword-headed condition, not a tuple type), and adding
-    one would shift every artifact count; the tuple path itself is covered by
-    the template/client/bb scanner tests.
+    and the bb raw-tuple test. Z7 is pinned by
+    `editor-client-resolved-tuple-matches-jvm-test`: a one-unit temporary
+    registry under `explorer/target/`, written through the real artifact parts
+    and compose path, compares bb and JVM answers for navigate and provenance
+    in both directions without changing the checked-in `rules-annos` counts.
 - **F2 stale Neovim responses.** `provenance.lua` now carries an epoch per view
   (bumped by `open_root`, `refresh`, and `load`) and a per-path pending request
   id. Root/expansion/transport callbacks require the buffer's view, the epoch,
@@ -1089,14 +1089,12 @@ Accepted and fixed:
   older `zipfile:` syntax and a malformed `jar:` URL, and the Neovim doc records
   that jar sources go through the zip plugin while filesystem/source-root jumps
   do not.
-
-Deferred:
-
-- **F3 shared label fixture.** This remains a low-priority test-infrastructure
-  follow-up: it needs a new cross-language fixture directory plus a
-  `parseedn`-only (Tier 2) path on the Emacs side, while both editors already
-  have the label/row coverage in E2 and P1. It is recorded here rather than
-  expanding this branch's test harness.
+- **F3 shared label fixture.** `editor/test-resources/fact-type-provenance/labels.edn`
+  carries one consumer response and its expected plain-text rows. Emacs Tier 2
+  and the Neovim suite both render that response and compare the complete row
+  vector, covering bridge/unit/leaf/retract/cycle/seen markers and pre-expanded
+  fact-type children. The Emacs case uses the existing real-parseedn gate;
+  Tier 1 skips it, and the tier banner no longer hardcodes a skip count.
 
 ## 8. Verification
 

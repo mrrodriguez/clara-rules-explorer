@@ -1387,6 +1387,30 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
 (defun test--prov-ids (entries)
   (mapcar #'car entries))
 
+(defconst test--provenance-label-fixture
+  (expand-file-name
+   "../../test-resources/fact-type-provenance/labels.edn"
+   (file-name-directory (or load-file-name default-directory)))
+  "Response and expected rows shared with the Neovim provenance suite.")
+
+(defun test--read-provenance-label-fixture ()
+  "Read the shared label fixture with real parseedn (Tier 2)."
+  (with-temp-buffer
+    (insert-file-contents test--provenance-label-fixture)
+    (parseedn-read-str (buffer-string))))
+
+(ert-deftest provenance-labels-match-shared-cross-editor-fixture-test ()
+  (skip-unless (test-helper--parseedn-real-p))
+  (let* ((fixture (test--read-provenance-label-fixture))
+         (root (clara-explorer--edn-get
+                :node (clara-explorer--edn-get :response fixture)))
+         (direction (clara-explorer--edn-get :direction fixture))
+         (expected (clara-explorer--edn-get :rows fixture)))
+    (with-temp-buffer
+      (should (equal (append expected nil)
+                     (test--prov-labels
+                      (clara-explorer--provenance-load root direction nil nil)))))))
+
 (ert-deftest provenance-row-labels-render-the-contract-test ()
   (let* ((matches (vector (test--prov :name ":loan-app/application-outcome"
                                       :short ":loan-app/application-outcome")))

@@ -223,8 +223,10 @@ two identical fetches converge on the same cached state.
   must be refused before any side effect. The Neovim jump docs now say that jar
   sources use the zip plugin and that filesystem/source-root jumps do not.
 
-Not done here: the shared cross-editor label fixture (F3) is recorded as a
-low-priority test-infrastructure follow-up in the companion progress doc §7.5.
+- **Shared cross-editor label fixture (F3).** The Neovim suite reads
+  `editor/test-resources/fact-type-provenance/labels.edn` and asserts its full
+  plain-text row vector. Emacs Tier 2 renders the same response and expected
+  rows, so a label change on only one editor now fails that editor's suite.
 
 
 ## 4. Verification
