@@ -344,7 +344,7 @@ Kept separate so the main work starts without tuples.
 | S10 | Bad input | missing, unreadable, or non-`ns` text yields no static resolution and no exception |
 | S11 | `::` read safety | `::` tokens are expanded by the scanner, never passed to `read-string` |
 
-### N — backend wiring (`navigate_test.clj`, hand-built analyses)
+### N — backend wiring (`navigate_test.clj`, real generated analysis)
 
 | # | Case | Expected |
 | --- | --- | --- |

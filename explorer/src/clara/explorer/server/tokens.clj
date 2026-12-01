@@ -20,10 +20,11 @@
   character literals. The `::` must start a token, so a `::` embedded in a longer token is not
   reported.
 
-  This body is intentionally kept line-for-line with the copy inlined in the editor resolve-form
-  template that `editor-token-resolve-form` fills; that template cannot require this namespace
-  because it is evaled on a REPL with no explorer on the classpath. The two copies are pinned by a
-  shared parity corpus in the tests."
+  This body is intentionally kept line-for-line with the copy inlined in
+  `explorer/resources/clara/explorer/server/editor-resolve-form.clj`, the template
+  `clara.explorer.server.tokens/editor-token-resolve-form` fills. That template cannot require this
+  namespace because it is evaled on a REPL with no explorer on the classpath. The two copies are
+  pinned by a shared parity corpus in the tests."
   [s]
   (let [^String s (str s)
         n (.length s)

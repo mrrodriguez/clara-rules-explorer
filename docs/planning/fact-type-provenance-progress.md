@@ -327,19 +327,20 @@ both bridge types in `compose_test.clj`.
 | `explorer/src/clara/explorer/server/navigate.clj` | delete `lhs-producers`; add `fact-type-provenance`, `resolve-cursor-fact-type`, a `type-name->short-name` helper (class-like names only; keywords/strings/tuples/maps stay whole), and their direction-aware `->*` helpers; attach `:unit` in `dep->target` |
 | `explorer/src/clara/explorer/server/client.clj` | replace `lhs-producers` with `fact-type-provenance` (same system/cache/log shell as `navigate`) |
 | `explorer/bin/editor-client.bb` | replace `--lhs-producers` with `--provenance` |
-| `explorer/test/.../server/navigate_test.clj` | **new** — pure unit tests over hand-built rehydrated analyses (N1–N13) |
+| `explorer/test/.../server/navigate_test.clj` | **new** — pure unit tests over a real generated analysis (N1–N13) |
 | `explorer/test/.../server/registry_server_test.clj` | registry-mode composed tests (R1–R7) over the existing `->registry-config` two-unit fixture |
 | `explorer/test/.../server/client_test.clj` | live-session tests (L1–L5); the POC's `test-lhs-producers` is replaced |
 | `explorer/test/.../artifacts/compose_test.clj` | pin `:known true` on the cross-unit bridge types |
 | `explorer/test/.../artifacts/editor_client_bb_test.clj` | bb/JVM parity for `--provenance` (B1–B3) |
 
-`navigate_test.clj` is the seam for the hard cases: build tiny slim analyses by
-hand (a few `:rules`, `:fact-types` with `:ancestors`), push them through
-`clara.explorer.artifacts.shared.rehydrate/rehydrate-analysis` (the real closure
-code), and pass a stub `NavigateRuntime`. Fast, deterministic, and it runs under
-`st/validate-schemas`. Adding real fixture rules for diamonds, cross-type
-cycles, insert+retract, and unlinked outputs would bloat `rules-annos` and shift
-every existing count.
+`navigate_test.clj` is the seam for the hard cases. Its rules live in
+`clara.explorer.test.rules.navigate-provenance-rules`, and the test generates the
+analysis through `clara.explorer.artifacts.flow/generate` — the same kondo +
+fact-constructor pipeline the persistence example uses — then passes a stub
+`NavigateRuntime`. The graph shapes are real `defrule`/`defquery` forms, so the
+production summaries, hierarchy closures, leaf flags, and callsite linkage cannot
+drift from the analyzer. The fixture namespace is not a checked-in registry unit,
+so it does not shift any `rules-annos` count.
 
 Helpers stay small and follow repo naming conventions (`->` prefix for
 builders): `resolve-cursor-fact-type`, `type-name->short-name`,
@@ -513,7 +514,7 @@ the checked-in two-unit composition (`loan-app-ruleset` +
 vector of `{:name … :short …}` maps, and each fact-type node also carries
 `:type-short`.
 
-#### N — pure `navigate_test.clj` (hand-built analyses through `shared.rehydrate`)
+#### N — pure `navigate_test.clj` (real generated analysis)
 
 | # | Case | Input | Must assert |
 | --- | --- | --- | --- |
@@ -624,8 +625,8 @@ Checkpoints, not a diary. Update in place as work lands.
       dep `:unit`; registry-mode `navigate` carries `:unit`, live mode omits it
 - [x] 3 Shared `fact-type-provenance` (both directions, bridge, `:cycle?`, `:seen?`, depth) —
       `resolve-cursor-fact-type` + `type-name->short-name` + direction-aware builders in
-      `navigate.clj`; `navigate_test.clj` pins N1–N13 (hand-built analyses through the real
-      rehydrate closures)
+      `navigate.clj`; `navigate_test.clj` pins N1–N13 over an analysis generated from the real
+      `clara.explorer.test.rules.navigate-provenance-rules` rulebase
 - [x] 4 Provenance schemas — `FactTypeProvenanceInput` / recursive node / result+response in
       `schema.clj`, N1–N13 run under `st/validate-schemas`
 - [x] 5 JVM `client/fact-type-provenance` (live + registry tests) — same system/cache/log

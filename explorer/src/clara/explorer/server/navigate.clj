@@ -39,11 +39,11 @@
   (kind/ctor) resolution with the production's serialized dynamic-insert/retract callsite linkage."
   [runtime summary caller-ns-sym token]
   (let [{:keys [resolve-token token->fq-sym]} runtime
+        {:keys [dynamic-insert-types-detected dynamic-retract-types-detected]} summary
         direct (resolve-token caller-ns-sym token)
         fq-sym (token->fq-sym caller-ns-sym token)
         callsite-types
-        (->> [(get summary :dynamic-insert-types-detected)
-              (get summary :dynamic-retract-types-detected)]
+        (->> [dynamic-insert-types-detected dynamic-retract-types-detected]
              (keep :callsites)
              (apply concat)
              (filter #(when fq-sym (tokens/callsite-matches-token? (str fq-sym) %)))
@@ -98,11 +98,10 @@
   "Builds navigate targets from a fact type's `inserted-by-rules` / `retracted-by-rules` production
   refs (hierarchy-aware producers)."
   [runtime analysis type-name]
-  (let [fact-type (get-in analysis [:fact-types type-name])
-        inserted (:inserted-by-rules fact-type)
-        retracted (:retracted-by-rules fact-type)]
-    (->> (concat (map #(dep->target runtime % :insert) inserted)
-                 (map #(dep->target runtime % :retract) retracted))
+  (let [{:keys [inserted-by-rules retracted-by-rules]}
+        (get-in analysis [:fact-types type-name])]
+    (->> (concat (map #(dep->target runtime % :insert) inserted-by-rules)
+                 (map #(dep->target runtime % :retract) retracted-by-rules))
          (sort-by :name)
          vec)))
 
@@ -110,10 +109,9 @@
   "Builds navigate targets from a fact type's `used-by-rules` / `used-by-queries` production refs
   (hierarchy-aware consumers)."
   [runtime analysis type-name]
-  (let [fact-type (get-in analysis [:fact-types type-name])
-        refs (concat (:used-by-rules fact-type)
-                     (:used-by-queries fact-type))]
-    (->> refs
+  (let [{:keys [used-by-rules used-by-queries]}
+        (get-in analysis [:fact-types type-name])]
+    (->> (concat used-by-rules used-by-queries)
          (map #(dep->target runtime % :insert))
          (sort-by :name)
          vec)))
@@ -372,22 +370,24 @@
    production: `:via` is `:retract` when it also retracts, `:vias` keeps both, and `:matches`
    unions the insert- and retract-side bridge types."
   [analysis type-name]
-  (let [fact-type (get-in analysis [:fact-types type-name])
-        allowed (into #{type-name} (keep :name) (:descendants fact-type))
-        deps (concat (map #(assoc % :via :insert) (:inserted-by-rules fact-type))
-                     (map #(assoc % :via :retract) (:retracted-by-rules fact-type)))]
+  (let [{:keys [descendants inserted-by-rules retracted-by-rules]}
+        (get-in analysis [:fact-types type-name])
+        allowed (into #{type-name} (keep :name) descendants)
+        deps (concat (map #(assoc % :via :insert) inserted-by-rules)
+                     (map #(assoc % :via :retract) retracted-by-rules))]
     (->> deps
          (group-by :name)
          (sort-by key)
          (mapv (fn [[p-name rows]]
                  (let [vias (into #{} (map :via) rows)
-                       summary (get-production-summary analysis p-name)
+                       {:keys [insert-types retract-types]}
+                       (get-production-summary analysis p-name)
                        matches (->type-matches
                                 (cond-> []
                                   (contains? vias :insert)
-                                  (into (keep :name) (:insert-types summary))
+                                  (into (keep :name) insert-types)
                                   (contains? vias :retract)
-                                  (into (keep :name) (:retract-types summary)))
+                                  (into (keep :name) retract-types))
                                 allowed)]
                    {:name     p-name
                     :via      (if (contains? vias :retract) :retract :insert)
@@ -399,9 +399,10 @@
   "The productions that consume `type-name` (or an ancestor), one entry per production, with the
    `:matches` that made it reach the type."
   [analysis type-name]
-  (let [fact-type (get-in analysis [:fact-types type-name])
-        allowed (into #{type-name} (keep :name) (:ancestors fact-type))
-        deps (concat (:used-by-rules fact-type) (:used-by-queries fact-type))]
+  (let [{:keys [ancestors used-by-rules used-by-queries]}
+        (get-in analysis [:fact-types type-name])
+        allowed (into #{type-name} (keep :name) ancestors)
+        deps (concat used-by-rules used-by-queries)]
     (->> deps
          (group-by :name)
          (sort-by key)
@@ -427,12 +428,14 @@
 (defn- ->consumer-leaf
   "`{:children []}` (plus `:outputs :unknown` for an unlinked rule) when a consumer production
    resolves nothing downstream, else nil."
-  [analysis summary p-name]
+  [analysis
+   {:keys [no-output-types unlinked-rule insert-types retract-types]}
+   p-name]
   (cond
     (= "query" (get-production-type analysis p-name)) {:children []}
-    (:no-output-types summary) {:children []}
-    (:unlinked-rule summary) {:children [] :outputs :unknown}
-    (and (empty? (:insert-types summary)) (empty? (:retract-types summary))) {:children []}
+    no-output-types {:children []}
+    unlinked-rule {:children [] :outputs :unknown}
+    (and (empty? insert-types) (empty? retract-types)) {:children []}
     :else nil))
 
 (defn- ->production-leaf
@@ -447,20 +450,25 @@
   "Assemble one production node. `ctx` supplies the analysis and runtime; `dep` the edge's
    `:via` / `:vias` / `:matches` / `:bridge?` (all absent at a root); `extra` the `:cycle?` /
    `:seen?` and, when known, `:children` or `:outputs`."
-  [{:keys [analysis runtime]} dep extra]
-  (let [p-name (:name dep)
-        {:keys [via vias matches bridge?]} dep
-        summary (get-production-summary analysis p-name)]
+  [{:keys [analysis runtime]}
+   {dep-name :name
+    dep-via :via
+    dep-vias :vias
+    dep-matches :matches
+    dep-bridge? :bridge?}
+   extra]
+  (let [{summary-ns :ns summary-unit :unit}
+        (get-production-summary analysis dep-name)]
     (merge
      (cond-> {:kind   :production
-              :name   p-name
-              :ns     (:ns summary)
-              :type   (get-production-type analysis p-name)
-              :source ((:production-source runtime) p-name)}
-       (:unit summary) (assoc :unit (:unit summary))
-       via (assoc :via via)
-       (seq vias) (assoc :vias vias)
-       (some? matches) (assoc :matches matches :bridge? bridge?))
+              :name   dep-name
+              :ns     summary-ns
+              :type   (get-production-type analysis dep-name)
+              :source ((:production-source runtime) dep-name)}
+       summary-unit (assoc :unit summary-unit)
+       dep-via (assoc :via dep-via)
+       (seq dep-vias) (assoc :vias dep-vias)
+       (some? dep-matches) (assoc :matches dep-matches :bridge? dep-bridge?))
      extra)))
 
 (defn- ->production-node
@@ -469,9 +477,8 @@
    node is expanded (and marked seen) when the remaining depth allows and it is neither a true
    path cycle nor already expanded in this response; an expandable node at `:depth 0` omits
    `:children`."
-  [{:keys [analysis direction ancestors seen remaining] :as ctx} dep]
-  (let [p-name (:name dep)
-        summary (get-production-summary analysis p-name)
+  [{:keys [analysis direction ancestors seen remaining] :as ctx} {p-name :name :as dep}]
+  (let [summary (get-production-summary analysis p-name)
         cycle? (contains? ancestors p-name)
         leaf (when-not cycle?
                (->production-leaf analysis direction summary p-name))
@@ -495,11 +502,11 @@
       (->production-node* ctx dep (merge {:cycle? cycle? :seen? seen?} leaf)))))
 
 (defn- ->consumer-child-types
-  "A consumer production's children: `:insert-types` in declaration order, then the remaining
-   `:retract-types`, each with its `:vias`."
-  [summary]
-  (let [inserted (keep :name (:insert-types summary))
-        retracted (keep :name (:retract-types summary))
+  "A consumer production's children: `:insert-types` order, then the remaining `:retract-types`,
+   each with its `:vias`."
+  [{:keys [insert-types retract-types]}]
+  (let [inserted (keep :name insert-types)
+        retracted (keep :name retract-types)
         inserted? (set inserted)
         retracted? (set retracted)]
     (into []
@@ -615,6 +622,7 @@
    `clara.explorer.server.client/fact-type-provenance` is the validating, logging JVM entry point."
   [analysis :- s/Any runtime :- schema/NavigateRuntime input :- schema/FactTypeProvenanceInput]
   (let [{:keys [node direction depth ancestors]} input
+        {node-kind :kind node-name :name node-input :input} node
         missing-ancestor (first (remove #(get-production-summary analysis %) ancestors))]
     (cond
       (not (contains? provenance-directions direction))
@@ -633,15 +641,15 @@
                  :ancestors (set ancestors)
                  :seen      (volatile! #{})
                  :remaining depth}]
-        (case (:kind node)
+        (case node-kind
           :cursor
-          (if-let [type-name (resolve-cursor-fact-type runtime analysis (:input node))]
+          (if-let [type-name (resolve-cursor-fact-type runtime analysis node-input)]
             {:node (->fact-type-node ctx type-name nil)}
             {:error (format "no fact type found under cursor for token %s"
-                            (pr-str (get-in node [:input :token])))})
+                            (pr-str (:token node-input)))})
 
           :production
-          (let [root (->production-root-node ctx (:name node))]
+          (let [root (->production-root-node ctx node-name)]
             (if (:error root) root {:node root}))
 
-          {:error (format "unknown :node kind %s" (pr-str (:kind node)))})))))
+          {:error (format "unknown :node kind %s" (pr-str node-kind))})))))
