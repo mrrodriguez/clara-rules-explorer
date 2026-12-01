@@ -77,14 +77,18 @@
 (defn- dep->target
   "Builds a `schema/NavigateTarget` from a serialized production dep plus `via`, with the
   source location from the runtime. `:unit` rides along when the composition tagged the dep."
-  [runtime dep via]
-  (let [source (:production-source runtime)]
-    (cond-> {:name   (:name dep)
-             :ns     (:ns dep)
-             :type   (:type dep)
-             :via    via
-             :source (source (:name dep))}
-      (:unit dep) (assoc :unit (:unit dep)))))
+  [{:keys [production-source] :as _runtime}
+   {dep-name :name
+    dep-ns :ns
+    dep-type :type
+    dep-unit :unit :as _dep}
+   via]
+  (cond-> {:name   dep-name
+           :ns     dep-ns
+           :type   dep-type
+           :via    via
+           :source (production-source dep-name)}
+    dep-unit (assoc :unit dep-unit)))
 
 ;; ---------------------------------------------------------------------------
 ;; Global closures (hierarchy-aware production refs per fact type)
