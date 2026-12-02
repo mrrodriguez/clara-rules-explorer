@@ -157,10 +157,11 @@ describe("provenance.request", function()
     end)
   end)
 
-  it("P5 renders a message row instead of hanging when the REPL is gone", function()
+  it("P5 renders a message row instead of hanging when a pinned REPL is gone", function()
+    -- A view pins the transport it opened with; `auto` would fall back to bb.
     with_restore(conjure, "connected", function() return false end, function()
       local node
-      provenance.request(input, 0, function(n) node = n end)
+      provenance.request(input, 0, function(n) node = n end, { transport = "nrepl" })
       assert.are.same("message", node.kind)
       assert.truthy(node.text:find("not connected", 1, true))
     end)

@@ -263,12 +263,12 @@
   [clause-opts]
   (let [{:keys [excludes renames]}
         (reduce (fn [acc {:keys [exclude only rename]}]
-                  (let [kept (if (sequential? only)
-                               (->> (ns-publics 'clojure.core)
-                                    keys
-                                    (remove (set only)))
-                               [])]
-                    (cond-> (update acc :excludes into (concat kept exclude))
+                  (let [excluded (if (sequential? only)
+                                   (->> (ns-publics 'clojure.core)
+                                        keys
+                                        (remove (set only)))
+                                   [])]
+                    (cond-> (update acc :excludes into (concat excluded exclude))
                       (map? rename)
                       (update :renames merge
                               (into {}

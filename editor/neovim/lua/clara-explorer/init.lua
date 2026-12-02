@@ -22,12 +22,17 @@ end
 
 --- Gather navigation context at (row, col) in `bufnr` (0-indexed row/col).
 -- Returns `{production, kind, side, caller_ns, token}`.
+--
+-- The caller namespace is the buffer's own `ns` form even when Conjure is not
+-- loaded (`conjure.extract` absent, eg. a lazy-loaded Conjure or pure REPL-free
+-- usage), so an offline query still names its namespace and enclosing
+-- production instead of silently degrading to global navigation.
 function M.context(bufnr, row, col)
-  local enc = structural.enclosing_production(bufnr, row, col)
-  local caller_ns = conjure.current_ns()
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local src = table.concat(lines, "\n")
   local cursor = offset_of(lines, row, col)
+  local enc = structural.enclosing_production(bufnr, row, col)
+  local caller_ns = conjure.current_ns() or jump.ns_name_from_text(src)
 
   if enc then
     local form_start = offset_of(lines, enc.range[1], enc.range[2])

@@ -48,7 +48,7 @@
 (defn- ->generated-ns-sym
   "The name for a tmp-ns: `label` wrapped in double underscores under
   `generated-ns-prefix` — `clara.explorer.internal.generated.__default-imports__`. With
-  `distinct?`, a counter goes inside the underscores (`…__token-sentinel-3__`) so two tmp-ns
+  `distinct?`, a counter goes inside the underscores (`…__ns-form-sentinel-3__`) so two tmp-ns
   namespaces alive at the same time never share a name."
   [label distinct?]
   (let [suffix (if distinct?
@@ -109,7 +109,7 @@
               (map? x) (into (empty x) (map (fn [[k v]] [(walk k) (walk v)])) x)
               (vector? x) (mapv walk x)
               (set? x) (into #{} (map walk) x)
-              (seq? x) (map walk x)
+              (seq? x) (apply list (map walk x))
               :else x))]
     (walk form)))
 
@@ -131,29 +131,23 @@
 
   The grammar itself is `clara.explorer.ns-form-reader` (shared with the analyzer's `:ns-deps`
   path); this projection narrows it to what resolution needs: the namespace name (falling back to
-  the caller's), aliases as a lookup table, local refers, the refer-all namespaces to check
-  against the analysis, and imports by simple class name.
+  the caller's), aliases as a lookup table, local refers, the `:refer :all` / `:use` entries to
+  check against the analysis, and imports by simple class name.
 
-  A `:refer :all` / `:use` local rename is folded into `:refers` so a renamed constructor resolves
-  to its original name; an explicit refer still wins over it."
+  `:refer-all` entries keep their own `:exclude` and `:rename`: both apply per clause, and only
+  that clause can say whether a local name reaches it."
   [ns-form-text caller-ns]
   (when-let [model (ns-form-reader/->ns-form-model ns-form-text)]
-    (let [refer-all-refers (into {}
-                                 (mapcat (fn [{:keys [ns rename]}]
-                                           (map (fn [[original local]]
-                                                  [local {:ns ns :name original}])
-                                                rename)))
-                                 (:refer-all model))]
-      {:ns-name (or (:ns-name model)
-                    (some-> caller-ns symbol))
-       :aliases (merge (:as-aliases model) (:aliases model))
-       :refers (merge refer-all-refers (:refers model))
-       :refer-all (mapv :ns (:refer-all model))
-       :imports (into {}
-                      (map (fn [fq-class-sym]
-                             [(ns-form-reader/class-sym->simple-name fq-class-sym)
-                              fq-class-sym]))
-                      (:imports model))})))
+    {:ns-name (or (:ns-name model)
+                  (some-> caller-ns symbol))
+     :aliases (merge (:as-aliases model) (:aliases model))
+     :refers (:refers model)
+     :refer-all (:refer-all model)
+     :imports (into {}
+                    (map (fn [fq-class-sym]
+                           [(ns-form-reader/class-sym->simple-name fq-class-sym)
+                            fq-class-sym]))
+                    (:imports model))}))
 
 ;; ---------------------------------------------------------------------------
 ;; Resolution
@@ -191,9 +185,9 @@
             nsobj (or existing (create-ns ns-sym))]
         (try
           (into {}
-                (keep (fn [[simple-name cls]]
+                (keep (fn [[simple-name ^Class cls]]
                         (when (class? cls)
-                          [simple-name (.getName ^Class cls)])))
+                          [simple-name (.getName cls)])))
                 (ns-imports nsobj))
           (finally
             (when-not existing
@@ -213,14 +207,27 @@
                      imported (conj imported)
                      munged-ns (conj (format "%s.%s" munged-ns (name class-sym)))
                      default-class (conj default-class)
-                     :always (conj (str "java.lang." (name class-sym))))]
+                     :always (conj (format "java.lang.%s" (name class-sym))))]
     (when-let [token (first (filter known candidates))]
       {:token token :fq-sym (symbol token)})))
+
+(defn- ->refer-all-name
+  "The name `entry` — one `:refer :all` / `:use` clause — contributes for `local`, or nil when the
+  clause does not refer it: an `:exclude`d name is absent, and a `:rename`d one is reachable only
+  under its local name."
+  [{:keys [exclude rename]} local]
+  (let [renamed-to (into {} (map (fn [[original renamed]] [renamed original])) rename)]
+    (cond
+      (contains? exclude local) nil
+      (contains? renamed-to local) (get renamed-to local)
+      (contains? rename local) nil
+      :else local)))
 
 (defn- ->ctor-candidate-pairs
   "The `{:ns :name}` candidates for a constructor symbol, in precedence order: the alias target, an
   explicit refer (possibly renamed), the current namespace, then each `:refer :all` / `:use`
-  namespace. An alias-qualified symbol with an unknown alias yields no candidates."
+  clause. An alias-qualified symbol with an unknown alias yields no candidates. Each refer-all
+  clause applies its own `:exclude` and `:rename`."
   [model ctor-sym]
   (let [qualified (namespace ctor-sym)
         bare-name (symbol (name ctor-sym))]
@@ -231,7 +238,9 @@
         (cond-> []
           referred (conj referred)
           (:ns-name model) (conj {:ns (:ns-name model) :name bare-name})
-          :always (into (map (fn [target] {:ns target :name bare-name}))
+          :always (into (keep (fn [entry]
+                                (when-let [candidate-name (->refer-all-name entry bare-name)]
+                                  {:ns (:ns entry) :name candidate-name})))
                         (:refer-all model)))))))
 
 (defn- ->known-constructor-syms
@@ -247,50 +256,101 @@
         (concat (vals (:rules analysis)) (vals (:queries analysis)))))
 
 (defn- ->ctor-candidates
+  "The candidates for a record-constructor symbol (`->Foo`, `map->Foo`, `alias/->Foo`). A candidate
+  the analysis knows as a class carries its class-name `:token`; one the analysis knows only as a
+  callsite `:constructor-sym` carries just its fully-qualified `:fq-sym` — no class of that name
+  exists, so no `:token` is invented for it."
   [analysis model ctor-sym]
   (let [known (set (keys (:fact-types analysis)))
         known-ctors (->known-constructor-syms analysis)]
     (into []
-          (comp (keep (fn [{:keys [ns name]}]
-                        (let [fq-ctor (symbol (str ns) (str name))]
+          (comp (keep (fn [{target-ns :ns ctor-name :name}]
+                        (let [fq-ctor (symbol (str target-ns) (str ctor-name))]
                           (when-let [class-sym (tokens/record-ctor-class-symbol fq-ctor)]
-                            (when (or (contains? known (str class-sym))
-                                      (contains? known-ctors (str fq-ctor)))
-                              {:token (str class-sym) :fq-sym fq-ctor})))))
+                            (let [class-name (str class-sym)]
+                              (cond
+                                (contains? known class-name) {:token class-name :fq-sym fq-ctor}
+                                (contains? known-ctors (str fq-ctor)) {:fq-sym fq-ctor}))))))
                 (distinct))
           (->ctor-candidate-pairs model ctor-sym))))
+
+(defn- ->callsite-ctor-candidates
+  "The `{:fq-sym}` candidates for a symbol the analysis records as a dynamic insert/retract
+  constructor at a callsite (`:constructor-sym`) without reducing it to a record class — a custom
+  builder or a boundary helper such as a `->fact` wrapper. A qualified symbol is already fully
+  qualified; a bare one resolves through the same namespace candidates as a record constructor.
+  No `:token` is carried: only callsite matching (`:token->fq-sym`) can use such a symbol."
+  [analysis model form]
+  (let [known-ctors (->known-constructor-syms analysis)
+        qualified (namespace form)]
+    (cond
+      ;; Written fully qualified: the text itself is the symbol to match.
+      (and qualified (contains? known-ctors (str form))) [{:fq-sym form}]
+
+      ;; A real namespace qualifier leaves nothing to resolve.
+      (and qualified (not (contains? (:aliases model) (symbol qualified)))) []
+
+      :else
+      (into []
+            (keep (fn [{target-ns :ns var-name :name}]
+                    (let [fq-ctor (symbol (str target-ns) (str var-name))]
+                      (when (contains? known-ctors (str fq-ctor))
+                        {:fq-sym fq-ctor}))))
+            (->ctor-candidate-pairs model form)))))
+
+(defn- ->constructor-syntax-candidate
+  "The candidate for a symbol written in Java constructor syntax — `Foo.` or `Foo/new` —
+  normalized to the class it constructs (`tokens/normalize-ctor-target`) and resolved like a class
+  name: a fully qualified target is checked against the analysis as written, a simple one goes
+  through the import / same-namespace / default-import precedence. nil when the analysis does not
+  know the class."
+  [analysis model form]
+  (when-let [class-sym (tokens/normalize-ctor-target form)]
+    (let [class-name (str class-sym)]
+      (if (str/includes? class-name ".")
+        (when (contains? (:fact-types analysis) class-name)
+          {:token class-name :fq-sym class-sym})
+        (->class-candidate analysis model class-sym)))))
 
 (defn- ->symbol-candidates
   [analysis model form]
   (let [form-name (name form)
         ctor? (or (str/starts-with? form-name "->")
-                  (str/starts-with? form-name "map->"))]
+                  (str/starts-with? form-name "map->"))
+        java-ctor? (some? (tokens/normalize-ctor-target form))]
     (cond
       ctor? (->ctor-candidates analysis model form)
 
-      (namespace form) []                     ; already qualified, or an unknown alias
+      java-ctor? (or (some-> (->constructor-syntax-candidate analysis model form) vector) [])
+
+      (namespace form) (->callsite-ctor-candidates analysis model form)
 
       (str/includes? form-name ".") []        ; a dotted class name, already fully qualified
 
-      :else (when-let [candidate (->class-candidate analysis model form)]
-              [candidate]))))
+      :else (or (some-> (->class-candidate analysis model form) vector)
+                (->callsite-ctor-candidates analysis model form)))))
+
+(defn- ->model-candidates
+  "Every static candidate for `token` under `model` (`->resolution-model`), in precedence order,
+  as `{:token :fq-sym}` maps (possibly empty). A candidate the analysis knows only through a
+  callsite `:constructor-sym` carries its `:fq-sym` and no `:token`."
+  [analysis model token]
+  (cond
+    (nil? model) []
+
+    (tokens/contains-auto-keyword? token)
+    (->auto-keyword-candidates model token)
+
+    :else
+    (let [form (read-form token)]
+      (if (symbol? form)
+        (->symbol-candidates analysis model form)
+        []))))
 
 (defn- ->static-candidates
-  "Every static candidate for `token` in precedence order, as `{:token :fq-sym}` maps (possibly
-  empty)."
+  "`->model-candidates` for the `ns` form's text, or `[]` when it is missing or unreadable."
   [analysis ns-form-text caller-ns-sym token]
-  (let [model (->resolution-model ns-form-text caller-ns-sym)]
-    (cond
-      (nil? model) []
-
-      (tokens/contains-auto-keyword? token)
-      (->auto-keyword-candidates model token)
-
-      :else
-      (let [form (read-form token)]
-        (if (symbol? form)
-          (->symbol-candidates analysis model form)
-          [])))))
+  (->model-candidates analysis (->resolution-model ns-form-text caller-ns-sym) token))
 
 (defn resolve-token-candidates
   "The fact-type candidate token strings a static reading of `:token` yields under `:ns-form`,
@@ -300,10 +360,12 @@
   Only tokens that need resolution produce candidates: an auto-resolved keyword (`::kw`,
   `::alias/kw`) as a whole token or inside a tuple, and an unqualified or alias-qualified symbol
   (`Foo`, `->Foo`, `alias/->Foo`). Literal keywords, dotted class names, strings, symbols inside
-  tuples, and `::`-free tuples come back empty — the caller keeps the raw token."
+  tuples, and `::`-free tuples come back empty — the caller keeps the raw token. A symbol the
+  analysis records only as a callsite `:constructor-sym` yields no candidate token either; it is
+  reachable through `clara.explorer.server.navigate`'s callsite matching, not as a type name."
   [analysis {:keys [token ns-form caller-ns]}]
   (if (and analysis (string? token))
-    (into [] (map :token) (->static-candidates analysis ns-form caller-ns token))
+    (into [] (keep :token) (->static-candidates analysis ns-form caller-ns token))
     []))
 
 ;; ---------------------------------------------------------------------------
@@ -330,37 +392,83 @@
                               (str/includes? (name form) "."))
            :else true))))))
 
+(defn- alias-qualified-form?
+  "True when `form` is a symbol qualified by an alias the buffer's `ns` form declares."
+  [model form]
+  (and (symbol? form)
+       (some? (namespace form))
+       (contains? (:aliases model) (symbol (namespace form)))))
+
+(defn- untrusted-base-answer?
+  "True when `base` cannot be trusted even though it names a fact type. Two cases, both about a
+  symbol token: it is qualified by an alias the buffer's `ns` form declares (only this namespace
+  has that alias table; a base runtime without it reads the alias as a namespace and answers with a
+  class that cannot exist), or `base` is the symbol's own text (no runtime resolves a symbol to its
+  unqualified text, so the base did nothing — which is how a REPL-less transport echoes Java
+  constructor syntax such as `Foo.`)."
+  [model token base]
+  (let [form (when-not (tokens/contains-auto-keyword? token)
+               (read-form token))]
+    (and (symbol? form)
+         (or (alias-qualified-form? model form)
+             (= base token)))))
+
+(defn- ->token-state
+  "The base runtime's answers for `token`, plus the static candidates that may replace or fill them.
+
+  `:base-wins?` is true when the base answer already names a fact type (`resolved-answer?`) and is
+  not untrusted (`untrusted-base-answer?`) — then no static work is done and the base answer
+  stands. Otherwise `:candidates` holds the static candidates, possibly empty."
+  [base-runtime analysis ns-form-text caller-ns-sym token]
+  (let [base ((:resolve-token base-runtime) caller-ns-sym token)
+        model (->resolution-model ns-form-text caller-ns-sym)
+        base-wins? (and (resolved-answer? base)
+                        (not (untrusted-base-answer? model token base)))]
+    {:base base
+     :base-fq-sym ((:token->fq-sym base-runtime) caller-ns-sym token)
+     :base-wins? base-wins?
+     :candidates (if base-wins?
+                   []
+                   (->model-candidates analysis model token))}))
+
 (defn ->static-runtime
   "Decorates `base-runtime` (a `clara.explorer.server.schema/NavigateRuntime`) with static
   resolution over `ns-form`, the text of the buffer's `ns` form, against `analysis`.
 
-  Both token fns call the base first: when the base answer is already qualified (`resolved-answer?`)
-  it wins, so a connected REPL's answer is never second-guessed. Otherwise `:resolve-token` returns
-  the first static candidate and `:token->fq-sym` its fully-qualified symbol, and an empty candidate
-  set leaves the base answer alone. `:resolve-token-candidates` exposes the whole set, which RHS
-  resolution unions over an ambiguous `:refer :all` constructor."
+  Every token fn consults the base runtime first: when its answer already names a fact type
+  (`resolved-answer?`) it wins and nothing static is computed, so a connected REPL's answer is
+  never second-guessed. Two symbol shapes are set aside because the base cannot have resolved
+  them — an alias-qualified token (`untrusted-base-answer?`; only this namespace holds the alias
+  table) and one echoed unchanged by the base. Otherwise `:resolve-token` returns the first static
+  candidate token and `:token->fq-sym` the first static fully-qualified symbol, falling back to the
+  base answer when there is no candidate. `:resolve-token-candidates` exposes the whole static
+  set, which RHS resolution unions over an ambiguous `:refer :all` constructor."
   [base-runtime analysis ns-form]
-  (let [candidates (fn [caller-ns-sym token]
-                     (->static-candidates analysis ns-form caller-ns-sym token))]
+  (let [token-state (fn [caller-ns-sym token]
+                      (->token-state base-runtime analysis ns-form caller-ns-sym token))]
     {:resolve-token
      (fn [caller-ns-sym token]
-       (let [base ((:resolve-token base-runtime) caller-ns-sym token)]
-         (if (resolved-answer? base)
+       (let [{:keys [base base-wins? candidates]} (token-state caller-ns-sym token)]
+         (if base-wins?
            base
-           (or (some-> (candidates caller-ns-sym token) first :token)
+           (or (some->> candidates (keep :token) first)
                base))))
 
      :resolve-token-candidates
      (fn [caller-ns-sym token]
-       (let [base ((:resolve-token base-runtime) caller-ns-sym token)
-             static (into [] (map :token) (candidates caller-ns-sym token))]
-         (if (resolved-answer? base)
-           (into [base] static)
-           static)))
+       (let [{:keys [base base-wins? candidates]} (token-state caller-ns-sym token)]
+         (cond
+           base-wins? [base]
+           (seq candidates) (into [] (keep :token) candidates)
+           (resolved-answer? base) [base]
+           :else [])))
 
      :token->fq-sym
      (fn [caller-ns-sym token]
-       (or ((:token->fq-sym base-runtime) caller-ns-sym token)
-           (some-> (candidates caller-ns-sym token) first :fq-sym)))
+       (let [{:keys [base-fq-sym base-wins? candidates]} (token-state caller-ns-sym token)]
+         (if base-wins?
+           base-fq-sym
+           (or (some->> candidates (keep :fq-sym) first)
+               base-fq-sym))))
 
      :production-source (:production-source base-runtime)}))

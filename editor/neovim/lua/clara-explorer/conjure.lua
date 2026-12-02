@@ -500,11 +500,14 @@ function M.require_transport(transport)
   return true
 end
 
---- Synchronous best-effort effective transport: explicit modes, or the last
--- probe result for `"auto"` (default `"bb"` before any probe).
+--- Synchronous best-effort effective transport: explicit modes, or the last probe
+-- result for `"auto"` while a session is still connected (default `"bb"`).
+-- The probe cache outlives a disconnect, so it only counts with a live session;
+-- otherwise a view opened before the connection dropped would refuse to fall
+-- back to bb.
 function M.effective_transport()
   local t = M.transport()
-  if t == "auto" then return M.server_available_cache == true and "nrepl" or "bb" end
+  if t == "auto" then return (M.connected() and M.server_available_cache == true) and "nrepl" or "bb" end
   return t
 end
 

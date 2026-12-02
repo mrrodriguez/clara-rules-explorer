@@ -12,8 +12,8 @@
   symbol table.
 
    The 'grammar' of the parsed form is therefore parsed here once. This namespace is pure form
-  reading. It does not load a namespace, interact with the filesystem, or expands a refer-all; those
-  policies belong to the projections."
+  reading. It does not load a namespace, interact with the filesystem, or expand a refer-all;
+  those policies belong to the projections."
   (:require [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------------------
@@ -47,10 +47,11 @@
   "The clause seqs of an `ns` form (`(:require …)`, `(:import …)`, …), skipping the name, an
   optional docstring, and an optional attr-map."
   [ns-form]
-  (let [args (rest ns-form)
-        args (if (string? (first args)) (rest args) args)
-        args (if (map? (first args)) (rest args) args)]
-    (filter #(and (sequential? %) (keyword? (first %))) args)))
+  (let [forms (rest ns-form)
+        forms (if (symbol? (first forms)) (rest forms) forms)
+        forms (if (string? (first forms)) (rest forms) forms)
+        forms (if (map? (first forms)) (rest forms) forms)]
+    (filterv #(and (sequential? %) (keyword? (first %))) forms)))
 
 ;; ---------------------------------------------------------------------------
 ;; Libspecs
@@ -80,10 +81,10 @@
   vector, or a nested prefix list."
   [prefix sub]
   (cond
-    (symbol? sub) [[(symbol (str prefix "." (name sub))) nil]]
+    (symbol? sub) [[(symbol (format "%s.%s" prefix (name sub))) nil]]
 
     (and (sequential? sub) (symbol? (first sub)))
-    (let [head (symbol (str prefix "." (name (first sub))))
+    (let [head (symbol (format "%s.%s" prefix (name (first sub))))
           tail (rest sub)]
       (if (libspec-tail? tail)
         (into [] (mapcat #(->prefixed-libspec head %)) tail)
@@ -163,7 +164,8 @@
       (when (symbol? package)
         (into []
               (comp (filter symbol?)
-                    (map (fn [class-sym] (symbol (str (name package) "." (name class-sym))))))
+                    (map (fn [class-sym] (symbol (format "%s.%s" (name package)
+                                                         (name class-sym))))))
               classes)))
 
     :else nil))

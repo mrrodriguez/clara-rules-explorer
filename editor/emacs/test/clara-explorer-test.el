@@ -469,6 +469,24 @@ Tier-1 stub path fast."
         (should-not (string-match-p "fontified" (plist-get ctx :production)))
         (should-not (string-match-p "#(" (plist-get ctx :production)))))))
 
+(ert-deftest context-offline-uses-the-buffer-ns-and-keeps-a-tuple-token ()
+  "Offline the caller namespace comes from the buffer's own `ns' form, not the
+REPL, and a tuple token is extracted whole, so a REPL-free query still names
+its namespace and enclosing production."
+  (with-clara-buffer
+      "(ns my.ns) (r/defrule my-rule [?x <- [:previous ::thing]] => 1)"
+    (search-forward "::thing")
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+              ((symbol-function 'cider-current-ns)
+               (lambda (&rest _) (error "offline must not ask the REPL for the namespace")))
+              ((symbol-function 'cider-get-ns-name) (lambda () "my.ns")))
+      (let ((ctx (clara-explorer--context)))
+        (should (equal (plist-get ctx :caller-ns) "my.ns"))
+        (should (equal (plist-get ctx :token) "[:previous ::thing]"))
+        (should (equal (plist-get ctx :production) "my.ns/my-rule"))
+        (should (eq (plist-get ctx :kind) 'rule))
+        (should (eq (plist-get ctx :side) :lhs))))))
+
 ;; ---------------------------------------------------------------------------
 ;; navigate dispatch — producer outside a rule/query uses the global path
 ;; ---------------------------------------------------------------------------
@@ -2205,7 +2223,7 @@ files come first, so a checkout's source sorts ahead of a nested copy."
 ;; ---------------------------------------------------------------------------
 
 (defmacro with-offline-repl (ns-form &rest body)
-  "Run BODY as if no Conjure session were connected.
+  "Run BODY as if no CIDER session were connected.
 The buffer supplies NS-FORM as its `ns' form text; every nREPL entry point is
 stubbed to an error, so a body that reaches for the REPL fails loudly."
   (declare (indent 1))

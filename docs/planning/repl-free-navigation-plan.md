@@ -3,13 +3,7 @@
 Status: **implemented** — see its log,
 [`repl-free-navigation-progress.md`](./repl-free-navigation-progress.md), for the decisions taken,
 what landed per step, the deviations, and the verification. Phase 0 (tuple-token correctness on the
-existing paths) landed earlier on the `fact-type-provenance` branch, including Z7's
-isolated-registry parity test. Builds on the `fact-type-provenance` branch:
-[`fact-type-provenance-progress.md`](./fact-type-provenance-progress.md) (backend
-and Emacs semantics) and
-[`fact-type-provenance-nvim-progress.md`](./fact-type-provenance-nvim-progress.md)
-(Neovim). This is the "REPL-free bb token resolution" item deferred in §10 of
-the first.
+existing paths) landed earlier, including the isolated-registry parity test for a resolved tuple.
 
 ## 1. Goal
 
@@ -30,10 +24,9 @@ static resolution only fills in what the REPL could not resolve.
   created outside the `ns` form.
 
 Phase 0 first fixes existing tuple-token bugs on the REPL path (§3.1), so the
-primary path is correct before the fallback is built. **Phase 0 has landed** on
-the `fact-type-provenance` branch as an independently useful correctness slice.
-Z7 uses a temporary one-unit registry to compare bb and JVM answers for navigate
-and provenance in both directions; the remaining phases are still to do.
+primary path is correct before the fallback is built. **Phase 0 has landed** as
+an independently useful correctness slice. A temporary one-unit registry
+compares bb and JVM answers for navigate and provenance in both directions.
 
 ## 2. Where things stand
 
@@ -332,7 +325,7 @@ Kept separate so the main work starts without tuples.
 | 5 | Neovim offline mode | `editor/neovim/lua/clara-explorer/{init,provenance,conjure,jump}.lua` | V-matrix green, `make check` |
 | 6 | bb/JVM parity | `explorer/test/.../artifacts/editor_client_bb_test.clj` | B-matrix green |
 | 7 | Tuple tokens in static resolution (§3.7) | `server/ns_form.clj`, tests in every layer | T-matrix green |
-| 8 | Docs | `docs/explorer-editor-navigation*.md`, `editor/AGENTS.md`, progress §10, both editors' settings docs | "REPL optional over bb" documented, with the §1 support levels |
+| 8 | Docs | `docs/explorer-editor-navigation*.md`, `editor/AGENTS.md`, both editors' settings docs | "REPL optional over bb" documented, with the §1 support levels |
 | 9 | Verification | §7 | green, plus a manual offline smoke in each editor |
 
 ## 5. Test matrix
@@ -364,7 +357,7 @@ Kept separate so the main work starts without tuples.
 | S8 | Unknown name | a candidate the analysis does not know is dropped; no match yields `[]` |
 | S9 | Pass-through | literal `:ns/kw`, `a.b.Foo`, strings, and tuples without `::` come back unchanged |
 | S10 | Bad input | missing, unreadable, or non-`ns` text yields no static resolution and no exception |
-| S11 | `::` read safety | `::` tokens are expanded by the scanner, never passed to `read-string` |
+| S11 | `::` read safety | the token and `ns` form text are read under a generated sentinel namespace, so `::` expands without touching the ambient `*ns*`; every generated namespace is removed again |
 
 ### N — backend wiring (`navigate_test.clj`, real generated analysis)
 

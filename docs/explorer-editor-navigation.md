@@ -94,16 +94,24 @@ Resolution order, the same in both editors:
 3. **Static** (either runtime) — the buffer's `ns` form, when the steps above
    produced nothing qualified. This also covers a namespace from another repo
    that the JVM never loaded: no `find-ns`, but the `ns` form is right there.
+   A base answer is trusted only when it resolved something: a token qualified
+   by an alias from the `ns` form, or an answer that merely echoes the token
+   (babashka does that for syntax it cannot place), is resolved statically.
 
 What static resolution supports:
 
 - **Supported** — literal qualified keywords; `::kw` and `::alias/kw`, as a
   whole token and inside a tuple token; imported, auto-imported (`java.lang.*`,
-  `BigDecimal`, …), or same-namespace record classes; explicitly referred or
-  alias-qualified record constructors.
+  `BigDecimal`, …), or same-namespace record classes, and Java constructor
+  syntax for them (`Foo.`, `Foo/new`); explicitly referred, alias-qualified, or
+  same-namespace record constructors; and a builder the analysis recorded as a
+  callsite constructor (`:constructor-sym`), such as a `->fact` boundary helper.
 - **Best effort** — a constructor reachable only through `:refer :all` /
-  `:use`: every candidate the analysis knows is checked, navigation shows all
-  of them, and a provenance root takes the first by precedence.
+  `:use`, honoring that clause's `:exclude` and `:rename`: every candidate the
+  analysis knows is checked, navigation shows all of them, and a provenance root
+  takes the first by precedence. One case stays single-candidate: a
+  callsite-only constructor reachable under the same name from two
+  `:refer :all` namespaces is matched under the first candidate only.
 - **REPL-only** — exact jump lines (static jumps search the file for the
   production form), and aliases created outside the `ns` form.
 

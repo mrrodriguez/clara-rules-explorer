@@ -16,7 +16,7 @@ the verification. Branch: `repl-free-nav`.
 | 5 — Neovim offline mode | **done** — V-matrix green (`make check`) |
 | 6 — bb/JVM parity | **done** — B-matrix green |
 | 7 — tuple tokens in static resolution | **done with step 2** — the keyword path reads the whole token, so T1–T4 are covered; T5/T6 green with B1 and E2/V1 |
-| 8 — docs | **done** — shared doc, both editor docs, `editor/AGENTS.md`, both progress docs |
+| 8 — docs | **done** — shared doc, both editor docs, `editor/AGENTS.md`, this progress doc |
 | 9 — verification | **green** (§4), manual offline smoke per editor left to the reviewer |
 
 ## 1. Decisions (§6 of the plan)
@@ -66,7 +66,7 @@ Fixed by extracting the grammar into a policy-free leaf, `clara.explorer.ns-form
 | | `ns-deps/parse-ns-source` | `server/ns-form` |
 | --- | --- | --- |
 | purpose | analysis `:ns-deps`, synth reconstruction | offline token resolution |
-| `:refer :all` | expanded from the target's live `ns-publics` (minus `:exclude`, `:rename` applied) | kept as namespace names, checked against the analysis |
+| `:refer :all` | expanded from the target's live `ns-publics` (minus `:exclude`, `:rename` applied) | kept as `{:ns :exclude :rename}` entries, applied per clause against the analysis |
 | output | `NsDepEntry` (sorted vectors, flat imports, `:refer-clojure` resolved) | resolution model (alias table, local → `{:ns :name}`, imports by simple name) |
 
 The reader's model is `{:ns-name :aliases :as-aliases :refers :refer-all :imports :refer-clojure}`;
@@ -91,25 +91,31 @@ analysis, and never touches the filesystem or loads anything. Three layers:
   named `clara.explorer.internal.generated.__…__` and all removed in a `finally`.
 - **Projection** — `->resolution-model` reads the shared model
   (`ns-form-reader/->ns-form-model`) into `{:ns-name :aliases :refers :refer-all :imports}`, merging
-  `:as` and `:as-alias`, folding a refer-all `:rename` into `:refers` (explicit refers win), and
-  keying imports by simple class name. Missing, unreadable, or non-`ns` text yields nil, and then
-  nothing is resolved.
-- **Resolution** — `->static-candidates` / `resolve-token-candidates` return `{:token :fq-sym}`
-  maps in precedence order, possibly empty:
+  `:as` and `:as-alias`, keying imports by simple class name, and keeping each `:refer :all` /
+  `:use` entry with its own `:exclude` and `:rename` — both apply to that clause alone. Missing,
+  unreadable, or non-`ns` text yields nil, and then nothing is resolved.
+- **Resolution** — `->model-candidates` / `->static-candidates` / `resolve-token-candidates` return
+  `{:token :fq-sym}` maps in precedence order, possibly empty:
   - auto-resolved keywords (`::kw`, `::alias/kw`) — a whole token or anywhere inside a tuple or
     map — read under the sentinel and printed with `pr-str` so it matches
     `clara.explorer.serialize/resolve-type`;
   - class symbols: `:import` first, then the same-namespace record (`<munged-ns>.Foo`), then a
     class the namespace has **by default** without an `:import` clause (`java.lang.*` plus
     `java.math.BigDecimal` / `BigInteger` etc.), with a literal `java.lang.Foo` last — the first
-    candidate the analysis knows as a fact type. The default set comes from `ns-imports` of a
-    tmp-ns, because `clojure.lang.RT/DEFAULT_IMPORTS` is a JVM static field babashka does not
-    expose; that keeps the static path in step with `ns-resolve` on the REPL path, which already
-    resolved auto-imported classes such as `BigDecimal`;
+    candidate the analysis knows as a fact type. Java constructor syntax (`Foo.`, `Foo/new`)
+    normalizes to the class it constructs (`tokens/normalize-ctor-target`) and resolves the same
+    way. The default set comes from `ns-imports` of a tmp-ns, because
+    `clojure.lang.RT/DEFAULT_IMPORTS` is a JVM static field babashka does not expose; that keeps
+    the static path in step with `ns-resolve` on the REPL path, which already resolved
+    auto-imported classes such as `BigDecimal`;
   - constructor symbols (`->Foo`, `map->Foo`, `alias/->Foo`): alias, explicit `:refer` (honoring
-    `:rename`), the current namespace, then each `:refer :all` / `:use` namespace, each mapped
-    through `tokens/record-ctor-class-symbol` and kept when the analysis knows the class or records
-    that `:constructor-sym` at a callsite.
+    `:rename`), the current namespace, then each `:refer :all` / `:use` clause (honoring its
+    `:exclude` / `:rename`, and after the current namespace). Each is mapped through
+    `tokens/record-ctor-class-symbol`; a class the analysis knows yields a `:token`, one only a
+    callsite `:constructor-sym` knows yields just its `:fq-sym` (no class of that name exists).
+  - any other symbol the analysis records as a callsite constructor (a custom builder, a
+    `->fact`-style boundary helper) yields its `:fq-sym` only, so callsite matching resolves it the
+    way the REPL does.
   Everything else — literal `:ns/kw`, dotted class names, strings, `::`-free tuples, symbols inside
   tuples — returns `[]` and passes through untouched.
 
@@ -128,7 +134,11 @@ serializer's form.
 - `->static-runtime` consults the base first: a base answer that already names a fact type (a
   namespaced keyword, a qualified or dotted symbol, a string literal, a printed tuple/map) wins, so
   a connected REPL is never second-guessed. `symbol[…]`, a bare keyword, an unqualified symbol, and
-  anything still carrying `::` fall through to the static candidates.
+  anything still carrying `::` fall through to the static candidates. Two answers are not trusted:
+  one that merely echoes the token (the base did nothing), and one for a token qualified by an
+  `ns`-form alias — a runtime without the alias table reads the alias as a namespace, and only the
+  static resolver can place it. Neither case computes static candidates when the base did resolve
+  something.
 - **`NavigateRuntime` gained an optional `:resolve-token-candidates`.** §3.5 wants an RHS to union
   *every* candidate (an ambiguous `:refer :all` constructor); a single `resolve-token` answer cannot
   express that. `resolve-rhs-types` consumes the set when the runtime offers one and otherwise
@@ -188,20 +198,20 @@ below, including an unloaded caller namespace on the JVM (B2).
 
 | Check | Result |
 | --- | --- |
-| `ns-form-reader-test` (the shared grammar) | 7 tests / 35 assertions green |
-| `ns-form-test` (S1–S11) | 15 tests / 52 assertions green |
-| `static-resolution-test` (N1–N6) | 7 tests / 15 assertions green |
+| `ns-form-reader-test` (the shared grammar) | 7 tests / 36 assertions green |
+| `ns-form-test` (the S-matrix) | 22 tests / 78 assertions green |
+| `static-resolution-test` (the N-matrix) | 7 tests / 16 assertions green |
 | `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
-| `editor-client-bb-test` (B1: class, constructor, `::alias/kw`; B2 unloaded JVM) | green |
-| `cd explorer && make test` | **599 tests / 3967 assertions, 0 failures** |
+| `editor-client-bb-test` (class, constructor, `::alias/kw`, alias-qualified constructor, static `::` tuple) | green |
+| `cd explorer && make test` | **607 tests / 4012 assertions, 0 failures** |
 | `make lint` | 0 errors, 0 warnings |
 | `make reflection-check` | passed |
 | `make format-check` | passed |
 | `CLJ_CONFIG=… make bb-smoke-test` | passed; `clara.explorer.ns-form-reader` and `clara.explorer.server.ns-form` both load under bb |
-| `cd editor/emacs && make test` (Tier 2, real deps) | 151 / 151 |
-| `make test-tier1` | 145 expected, 6 skipped (real-deps only) |
+| `cd editor/emacs && make test` (Tier 2, real deps) | 152 / 152 |
+| `make test-tier1` | 146 expected, 6 skipped (real-deps only) |
 | `make check-elisp` | passed |
-| `cd editor/neovim && mise exec -- make check` | format-check + lint (0 errors, 0 warnings) + 6 spec files green |
+| `cd editor/neovim && mise exec -- make check` | format-check + lint (0 errors, 0 warnings) + 7 spec files green |
 
 Still to do by a human (cannot be done here): the plan's manual smoke — no REPL started, bb
 transport over a composed registry, then the same commands with a REPL connected to confirm the
@@ -217,20 +227,31 @@ REPL resolution still wins.
   auto-imported `BigDecimal` with no `:import` clause), S6 (alias, `:refer` + `:rename`, current
   ns, `:refer :all`, `:use`), S7 (two refer-all namespaces, form order), S8 (unknown class and
   unknown constructor), S9 (pass-through shapes), S10 (missing/unreadable/non-`ns` text), S11 (`::`
-  never read in the ambient ns; every temporary namespace removed).
+  never read in the ambient ns; every temporary namespace removed). Added by review 1: refer-all
+  `:exclude` / `:rename` per clause and the rename's precedence behind the current namespace;
+  callsite-only constructors expose their `:fq-sym` and invent no class token; custom callsite
+  builders resolve; Java constructor syntax (`Foo.`, `Foo/new`); an echoed base answer does not
+  block static resolution.
 - **T** — same file: T1–T4 (positions, mixed alias and literal keywords, whitespace normalization);
-  T3's string-with-`::` case is in the pass-through test.
-- **N** — `static_resolution_test.clj`: N1 (both operations), N2, N3, N4 (RHS union without and
-  with `:ns-form`), N5 (first candidate), N6 (schema optional/rejected). Plus the runtime-level
-  cases in `ns_form_test.clj` (base answer wins, unknown tokens pass through).
-- **B** — `editor_client_bb_test.clj`: imported class, same-ns record constructor, and
-  `::alias/kw`, each compared three ways (bb static = JVM registry mode = qualified-token answer);
-  provenance for the keyword case; the JVM unloaded-namespace path in `client_test.clj`.
+  T3's string-with-`::` case is in the pass-through test. T5 (a static `::` tuple through both
+  operations, bb = JVM) and T6 (offline tuple extraction in both editors) are in
+  `editor_client_bb_test.clj`, `clara-explorer-test.el`, and `bb_transport_spec.lua`.
+- **N** — `static_resolution_test.clj`: N1 (both operations), N2, N3 (global and scoped RHS: the base
+  answer wins and the static set is not unioned in), N4 (RHS union without and with `:ns-form`), N5
+  (first candidate), N6 (schema optional/rejected). Plus the runtime-level cases in
+  `ns_form_test.clj` (base answer wins, no static work when it does, unknown tokens pass through).
+- **B** — `editor_client_bb_test.clj`: imported class, same-ns record constructor, `::alias/kw`,
+  an alias-qualified constructor, and a static `::` tuple, each compared against the
+  qualified-token answer in both runtimes; provenance for the keyword, tuple, and
+  alias-constructor cases; the JVM
+  unloaded-namespace path in `client_test.clj`.
 - **E** — `clara-explorer-test.el`: E1, E2 (navigate + both provenance commands over a stubbed bb,
-  `:ns-form` present, no nREPL call), E3, E4, E5, plus the `ns-form-text` extraction test.
+  `:ns-form` present, no nREPL call), E3, E4, E5, plus the `ns-form-text` extraction test and an
+  offline `clara-explorer--context` case (buffer `ns` form + whole tuple token).
 - **V** — `bb_transport_spec.lua` (V1 navigate and provenance offline, V2 no probe offline, V3 raw
-  token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases) and
-  `jump_spec.lua` (V5: metadata, docstring, reader conditionals, and a commented-out form).
+  token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases, a stale probe result
+  no longer outliving the session, offline `init.context` namespace fallback) and `jump_spec.lua`
+  (V5: metadata, docstring, reader conditionals, and a commented-out form).
 - **Grammar** — `ns_form_reader_test.clj` pins the shared reader directly (libspec shapes incl.
   symbol subs and nesting, refer forms, both `:import` shapes, `:refer-clojure` clauses,
   docstring/attr-map, `:clj` reader conditionals, bad input, class-name helpers). Both projections
@@ -242,3 +263,39 @@ REPL resolution still wins.
 As the plan says: exact jump lines (a static jump searches the file for the production form), and
 aliases created outside the `ns` form (`require` / `alias` / `refer` / `in-ns` at the top level of
 the file). Both are documented in the shared doc so nobody is surprised by them.
+
+One narrower limitation, also documented there: a callsite-only constructor reachable under the
+same name from two `:refer :all` namespaces is matched through the first candidate's `:fq-sym`
+only. A record *class* in that position already unions every candidate through
+`:resolve-token-candidates`; doing the same for callsite-only helpers would need a second
+multi-answer runtime capability, which this pass did not add.
+
+## 7. Review 1 fixes
+
+[`repl-free-navigation-rev-1.md`](./repl-free-navigation-rev-1.md) was reviewed and its findings
+were vetted before any change. What landed:
+
+- **Alias-qualified constructors** (`alias/->Foo`, `alias/map->Foo`) now beat a base answer that
+  read the alias as a namespace, in `:resolve-token` and `:token->fq-sym` alike. This was the
+  bb/JVM parity break: bb fabricated `alias.Class` and `resolved-answer?` accepted it.
+- **`:resolve-token-candidates`** no longer computes or unions static candidates when the base
+  answer is trusted; N3 is now tested on a scoped RHS too, which is where the union was visible.
+- **`:refer :all` / `:use`** keep each clause's `:exclude` and `:rename`; a renamed local is
+  consulted after the current namespace, and the renamed-away original no longer resolves.
+- **Callsite constructors**: any symbol the analysis records as a `:constructor-sym` (a custom
+  builder or boundary helper, not only `->`/`map->`) now yields its `:fq-sym` for callsite matching;
+  a constructor known only from a callsite no longer invents a class-name `:token`.
+- **Java constructor syntax** (`Foo.`, `Foo/new`) resolves offline like the REPL path, and an
+  answer that merely echoes the token is no longer treated as resolved.
+- **Neovim**: `effective_transport` reads the probe cache only while a session is connected (a
+  stale `"nrepl"` no longer outlives a disconnect), and `init.context` falls back to the buffer's
+  own `ns` form when Conjure is unloaded.
+- **Standards and docs**: bare-noun test helpers renamed; lazy sequences and a lazy `filter`
+  returned as concrete collections; dead `ns`-clause guards removed; core-var shadowing, an inverted
+  binding, `str` vs `format`, and a type-hint placement fixed; plan matrix labels and cross-file
+  references removed from tests; stale docstrings corrected; the planning docs made standalone.
+
+Deliberately not changed: the single-`:fq-sym` limitation recorded in §6 (needs a new runtime
+capability for an obscure ambiguity, so it is documented instead), and `resolved-answer?` keeps its
+shape-based contract — the untrusted shapes are decided one level up, in
+`untrusted-base-answer?` / `->token-state`.
