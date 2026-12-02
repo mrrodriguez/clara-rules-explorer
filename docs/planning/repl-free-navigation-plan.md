@@ -1,9 +1,10 @@
 # Plan: REPL-free navigation (static token resolution)
 
-Status: **phase 0 (tuple-token correctness on the existing paths) is complete
-on the `fact-type-provenance` branch, including Z7's isolated-registry parity
-test. The offline feature itself is planned, not started.** Builds on the
-`fact-type-provenance` branch:
+Status: **implemented** — see its log,
+[`repl-free-navigation-progress.md`](./repl-free-navigation-progress.md), for the decisions taken,
+what landed per step, the deviations, and the verification. Phase 0 (tuple-token correctness on the
+existing paths) landed earlier on the `fact-type-provenance` branch, including Z7's
+isolated-registry parity test. Builds on the `fact-type-provenance` branch:
 [`fact-type-provenance-progress.md`](./fact-type-provenance-progress.md) (backend
 and Emacs semantics) and
 [`fact-type-provenance-nvim-progress.md`](./fact-type-provenance-nvim-progress.md)
@@ -393,7 +394,10 @@ Kept separate so the main work starts without tuples.
 | T5 | Navigate and provenance from a tuple token | same targets as the resolved tuple, bb `=` JVM |
 | T6 | Both editors offline | a tuple at point resolves through `:ns-form` over a stubbed bb |
 
-## 6. Open decisions (step 1)
+## 6. Open decisions (step 1) — settled, see the progress doc
+
+Each number below was decided as its recommendation; the rationale is in
+`repl-free-navigation-progress.md` §1.
 
 1. **Field name**: `:ns-form` (recommended; it is literally the form's text) or
    `:caller-ns-form`, to pair with `:caller-ns`.

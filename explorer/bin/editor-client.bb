@@ -31,9 +31,12 @@
 ;; `clara.explorer.server.navigate/navigate` (or `.../fact-type-provenance`). This mirrors the
 ;; server's `:registry` mode, so the bb answer and the nREPL answer over the same selection agree.
 ;;
-;; The editor resolves aliased/:: tokens to fq over its repl before calling, so this script assumes
-;; fq-in and does only pure normalization + callsite string matching. Source locations are always
-;; `:var? false` — bb loads no rule namespaces.
+;; Tokens need not arrive fully qualified: `clara.explorer.server.navigate` decorates the bb
+;; runtime with static resolution when the input carries `:ns-form` (the buffer's `ns` form
+;; text), so `::kw`, `::alias/kw`, class, and record-constructor tokens resolve from that form
+;; here exactly as they do in the JVM client. A token the form cannot place still passes through
+;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
+;; bb loads no rule namespaces.
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn])
 

@@ -51,13 +51,14 @@ local NAVIGATE_FORM = [[(do (require 'clara.explorer.server.client)
 local NAVIGATE_INPUT_TEMPLATE = "{%s}"
 
 --- Space-joined EDN entries for a navigate payload
--- `{production, side, caller_ns, token}` (mirrors `editor/emacs/clara-explorer.el`'s
+-- `{production, side, caller_ns, token, ns_form}` (mirrors `editor/emacs/clara-explorer.el`'s
 -- `clara-explorer--navigate-code`).
 local function navigate_entries(payload)
   local parts = {}
   if payload.production then parts[#parts + 1] = (":production %s"):format(M.edn_string(payload.production)) end
   if payload.side then parts[#parts + 1] = (":side :%s"):format(payload.side) end
   if payload.caller_ns then parts[#parts + 1] = (":caller-ns %s"):format(M.edn_string(payload.caller_ns)) end
+  if payload.ns_form then parts[#parts + 1] = (":ns-form %s"):format(M.edn_string(payload.ns_form)) end
   parts[#parts + 1] = (":token %s"):format(M.edn_string(payload.token))
   return table.concat(parts, " ")
 end
@@ -115,6 +116,7 @@ local function cursor_input_entry(input)
       kv("production", input.production and M.edn_string(input.production)),
       kv("side", input.side and (":" .. input.side)),
       kv("caller-ns", input.caller_ns and M.edn_string(input.caller_ns)),
+      kv("ns-form", input.ns_form and M.edn_string(input.ns_form)),
       kv("token", input.token and M.edn_string(input.token))
     )
     .. "}"
@@ -465,13 +467,37 @@ end
 --- Resolve the effective transport for this call and invoke `cb(transport)`.
 -- Explicit modes resolve synchronously; `"auto"` probes the connected session,
 -- passing `opts.origin_bufnr` on so the probe can run from any buffer.
+--
+-- With no session, `"auto"` resolves to bb without probing: Conjure silently
+-- drops an eval when nothing is connected, so the probe callback would never
+-- fire and the command would hang. An explicit `"nrepl"` still resolves to
+-- `"nrepl"`; `require_transport` is what refuses it.
 function M.with_transport(cb, opts)
   local t = M.transport()
+  if not M.connected() then
+    cb(t == "auto" and "bb" or t)
+    return
+  end
   if t ~= "auto" then
     cb(t)
     return
   end
   M.server_available(function(available) cb(available and "nrepl" or "bb") end, opts)
+end
+
+--- Whether a command can run over TRANSPORT right now, notifying when it cannot.
+-- The bb transport reads persisted artifacts and needs no session; nREPL needs a
+-- connected one. Every command entry point gates on this, so the offline rule
+-- lives in one place.
+function M.require_transport(transport)
+  if transport == "nrepl" and not M.connected() then
+    vim.notify(
+      "Not connected to a Conjure Clojure REPL (transport is nrepl; use auto or bb to navigate without one)",
+      vim.log.levels.WARN
+    )
+    return false
+  end
+  return true
 end
 
 --- Synchronous best-effort effective transport: explicit modes, or the last

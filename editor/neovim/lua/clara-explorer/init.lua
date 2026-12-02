@@ -45,7 +45,6 @@ function M.context(bufnr, row, col)
     token = token.token_at_point(src, nil, nil, cursor),
   }
 end
-
 --- Handle a decoded navigate result: relay `error`, else choose/jump to targets.
 function M.handle_result(result, caller_ns)
   conjure.debug_log("handle-result", result)
@@ -62,15 +61,16 @@ function M.handle_result(result, caller_ns)
 end
 
 --- Shared dispatcher for producer (`"lhs"`) / consumer (`"rhs"`) navigation.
+-- With no session, `auto` runs over bb: the raw token is sent with `:ns-form`
+-- for the backend to resolve, and no token resolution or transport probe is
+-- attempted (both would hang on a missing Conjure connection).
 function M.navigate(side)
-  if not conjure.connected() then
-    vim.notify("Not connected to a Conjure Clojure REPL", vim.log.levels.WARN)
-    return
-  end
+  if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
   local ctx = M.context(bufnr, crow - 1, ccol)
+  local ns_form = jump.ns_form_of_buffer(bufnr)
   conjure.debug_log("navigate side=" .. tostring(side) .. " ctx=" .. vim.inspect(ctx))
 
   if not ctx.token then
@@ -86,74 +86,80 @@ function M.navigate(side)
     return
   end
 
-  -- Resolve the token to fully-qualified form first (the repl is always
-  -- connected — bb mode just has no explorer JVM on it), then choose the
-  -- transport: nREPL when the connected session has a running explorer system,
-  -- bb otherwise.
+  -- Resolve the token to fully-qualified form first when a REPL is connected
+  -- (bb mode just has no explorer JVM on it), then choose the transport: nREPL
+  -- when the connected session has a running explorer system, bb otherwise.
+  local function send(resolved_token)
+    conjure.debug_log("navigate resolved-token=" .. tostring(resolved_token))
+    -- `origin_bufnr` routes the transport probe through the source buffer, so
+    -- the probe still finds a client when navigate is invoked from a command
+    -- line or a picker.
+    conjure.with_transport(function(transport)
+      conjure.debug_log("navigate transport=" .. tostring(transport))
+      if transport == "bb" then
+        conjure.bb_selection(function(selection)
+          if not selection then return end
+          local input = conjure.navigate_input({
+            production = ctx.production,
+            side = side,
+            caller_ns = ctx.caller_ns,
+            token = resolved_token,
+            ns_form = ns_form,
+          })
+          conjure.bb_eval(selection, input, function(result, err)
+            if vim.api.nvim_win_is_valid(win) then vim.api.nvim_set_current_win(win) end
+            if err then
+              vim.notify(err, vim.log.levels.ERROR)
+              return
+            end
+            if not result then
+              vim.notify("clara-explorer: no result from navigate", vim.log.levels.ERROR)
+              return
+            end
+            M.handle_result(result, ctx.caller_ns)
+          end)
+        end)
+        return
+      end
+
+      local code = conjure.navigate_code({
+        production = ctx.production,
+        side = side,
+        caller_ns = ctx.caller_ns,
+        token = resolved_token,
+        ns_form = ns_form,
+      })
+
+      conjure.eval_edn({
+        code = code,
+        bufnr = bufnr,
+        win = win,
+        origin_bufnr = bufnr,
+        passive = true,
+        on_value = function(value, _, cb_win)
+          if vim.api.nvim_win_is_valid(cb_win) then vim.api.nvim_set_current_win(cb_win) end
+          local result, err = edn.decode(value)
+          if err then
+            vim.notify(err, vim.log.levels.ERROR)
+            return
+          end
+          M.handle_result(result, ctx.caller_ns)
+        end,
+        on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
+      })
+    end, { origin_bufnr = bufnr })
+  end
+
+  if not conjure.connected() then
+    send(ctx.token)
+    return
+  end
   conjure.resolve_token({
     caller_ns = ctx.caller_ns,
     token = ctx.token,
     bufnr = bufnr,
     win = win,
-    on_resolved = function(fq)
-      local resolved_token = fq or ctx.token
-      conjure.debug_log("navigate resolved-token=" .. tostring(resolved_token) .. " (fq=" .. tostring(fq) .. ")")
-      -- `origin_bufnr` routes the transport probe through the source buffer, so
-      -- the probe still finds a client when navigate is invoked from a command
-      -- line or a picker.
-      conjure.with_transport(function(transport)
-        conjure.debug_log("navigate transport=" .. tostring(transport))
-        if transport == "bb" then
-          conjure.bb_selection(function(selection)
-            if not selection then return end
-            local input = conjure.navigate_input({
-              production = ctx.production,
-              side = side,
-              caller_ns = ctx.caller_ns,
-              token = resolved_token,
-            })
-            conjure.bb_eval(selection, input, function(result, err)
-              if vim.api.nvim_win_is_valid(win) then vim.api.nvim_set_current_win(win) end
-              if err then
-                vim.notify(err, vim.log.levels.ERROR)
-                return
-              end
-              if not result then
-                vim.notify("clara-explorer: no result from navigate", vim.log.levels.ERROR)
-                return
-              end
-              M.handle_result(result, ctx.caller_ns)
-            end)
-          end)
-          return
-        end
-
-        local code = conjure.navigate_code({
-          production = ctx.production,
-          side = side,
-          caller_ns = ctx.caller_ns,
-          token = resolved_token,
-        })
-
-        conjure.eval_edn({
-          code = code,
-          bufnr = bufnr,
-          win = win,
-          origin_bufnr = bufnr,
-          passive = true,
-          on_value = function(value, _, cb_win)
-            if vim.api.nvim_win_is_valid(cb_win) then vim.api.nvim_set_current_win(cb_win) end
-            local result, err = edn.decode(value)
-            if err then
-              vim.notify(err, vim.log.levels.ERROR)
-              return
-            end
-            M.handle_result(result, ctx.caller_ns)
-          end,
-          on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
-        })
-      end, { origin_bufnr = bufnr })
-    end,
+    on_resolved = function(fq) send(fq or ctx.token) end,
   })
 end
 

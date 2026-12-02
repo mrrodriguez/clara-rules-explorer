@@ -12,8 +12,18 @@ authoritative source for its quality commands.
 
 The shared Clojure-side contract lives in
 `explorer/src/clara/explorer/server/navigate.clj` (the pure bodies) and
-`explorer/src/clara/explorer/server/schema.clj` (the shapes). The editor
-resolve-form template is a single source of truth at
+`explorer/src/clara/explorer/server/schema.clj` (the shapes). Neither client
+needs a REPL when the transport is babashka: both shell out to
+`bin/editor-client.bb` over the persisted artifacts and send the buffer's `ns`
+form text as `:ns-form` for token resolution
+(`clara.explorer.server.ns-form`). A connected REPL stays primary — the editor
+resolves the token first and the backend ignores `:ns-form` when it is already
+qualified — and a transport forced to `nrepl` refuses offline instead of
+silently switching. See
+[`docs/explorer-editor-navigation.md`](../docs/explorer-editor-navigation.md#offline-navigation-no-repl)
+for the resolution order and its support levels.
+
+The editor resolve-form template is a single source of truth at
 `explorer/resources/clara/explorer/server/editor-resolve-form.clj`, symlinked beside
 each editor transport. Never hand-edit a symlinked copy; edit the resource and
 keep every copy byte-identical (a JVM sync test enforces this).

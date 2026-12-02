@@ -5,6 +5,8 @@
 
 local conjure = require("clara-explorer.conjure")
 local init = require("clara-explorer.init")
+local jump = require("clara-explorer.jump")
+local provenance = require("clara-explorer.provenance")
 
 local function with_restore(tbl, key, stub, fn)
   local orig = tbl[key]
@@ -106,10 +108,12 @@ describe("conjure.with_transport", function()
 
   it("auto probes the server", function()
     with_restore(vim.g, "clara_explorer_transport", nil, function()
-      with_restore(conjure, "server_available", function(cb) cb(true) end, function()
-        local got
-        conjure.with_transport(function(t) got = t end)
-        assert.are.same("nrepl", got)
+      with_restore(conjure, "connected", function() return true end, function()
+        with_restore(conjure, "server_available", function(cb) cb(true) end, function()
+          local got
+          conjure.with_transport(function(t) got = t end)
+          assert.are.same("nrepl", got)
+        end)
       end)
     end)
   end)
@@ -117,16 +121,74 @@ describe("conjure.with_transport", function()
   it("forwards the origin buffer to the availability probe", function()
     local seen
     with_restore(vim.g, "clara_explorer_transport", nil, function()
-      with_restore(conjure, "eval_edn", function(opts)
-        seen = opts.origin_bufnr
-        opts.on_value("true")
-      end, function()
-        local got
-        conjure.with_transport(function(t) got = t end, { origin_bufnr = 7 })
-        assert.are.same("nrepl", got)
+      with_restore(conjure, "connected", function() return true end, function()
+        with_restore(conjure, "eval_edn", function(opts)
+          seen = opts.origin_bufnr
+          opts.on_value("true")
+        end, function()
+          local got
+          conjure.with_transport(function(t) got = t end, { origin_bufnr = 7 })
+          assert.are.same("nrepl", got)
+        end)
       end)
     end)
     assert.are.same(7, seen)
+  end)
+
+  it("V2 — auto resolves to bb with no session, without probing", function()
+    with_restore(vim.g, "clara_explorer_transport", nil, function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(conjure, "server_available", function() error("must not probe offline") end, function()
+          local got
+          conjure.with_transport(function(t) got = t end)
+          assert.are.same("bb", got)
+        end)
+      end)
+    end)
+  end)
+
+  it("an explicit nrepl resolves offline so require_transport can refuse it", function()
+    with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
+      with_restore(conjure, "connected", function() return false end, function()
+        local got
+        conjure.with_transport(function(t) got = t end)
+        assert.are.same("nrepl", got)
+      end)
+    end)
+  end)
+end)
+
+describe("conjure.require_transport", function()
+  it("refuses nrepl with no session", function()
+    local notified
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(
+        vim,
+        "notify",
+        function(msg) notified = msg end,
+        function() assert.is_false(conjure.require_transport("nrepl")) end
+      )
+    end)
+    assert.truthy(notified:find("Not connected", 1, true))
+    assert.truthy(notified:find("nrepl", 1, true))
+  end)
+
+  it("allows bb with no session", function()
+    with_restore(
+      conjure,
+      "connected",
+      function() return false end,
+      function() assert.is_true(conjure.require_transport("bb")) end
+    )
+  end)
+
+  it("allows nrepl when a session is connected", function()
+    with_restore(
+      conjure,
+      "connected",
+      function() return true end,
+      function() assert.is_true(conjure.require_transport("nrepl")) end
+    )
   end)
 end)
 
@@ -607,6 +669,102 @@ describe("init.navigate bb dispatch", function()
       with_restore(vim, "notify", function(msg) notified = msg end, function() init.navigate("lhs") end)
     end)
     assert.are.same("no fact type found under cursor", notified)
+  end)
+end)
+
+describe("init.navigate offline (no Conjure session)", function()
+  local ctx = { production = "ns/rule", kind = "rule", side = "lhs", caller_ns = "ns", token = "::thing" }
+
+  local function with_offline_nav_env(bb_eval, fn)
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(conjure, "with_transport", function(cb) cb("bb") end, function()
+        with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
+          with_restore(vim.api, "nvim_get_current_win", function() return 1 end, function()
+            with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
+              with_restore(init, "context", function() return ctx end, function()
+                with_restore(jump, "ns_form_of_buffer", function() return "(ns ns)" end, function()
+                  with_restore(
+                    conjure,
+                    "resolve_token",
+                    function() error("offline must not resolve the token") end,
+                    function()
+                      with_restore(conjure, "eval_edn", function() error("offline must not use nREPL") end, function()
+                        with_restore(
+                          conjure,
+                          "bb_selection",
+                          function(cb) cb("{sel}") end,
+                          function() with_restore(conjure, "bb_eval", bb_eval, fn) end
+                        )
+                      end)
+                    end
+                  )
+                end)
+              end)
+            end)
+          end)
+        end)
+      end)
+    end)
+  end
+
+  it("V1/V3 — sends the raw token and :ns-form over bb, never touching the REPL", function()
+    local input
+    with_offline_nav_env(function(_sel, i, cb)
+      input = i
+      cb({ error = "done" }, nil)
+    end, function() init.navigate("lhs") end)
+    assert.truthy(input:find(':token "::thing"', 1, true))
+    assert.truthy(input:find(':ns-form "(ns ns)"', 1, true))
+  end)
+
+  it("V4 — a forced nrepl transport refuses with a clear message", function()
+    local notified
+    with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(vim, "notify", function(msg) notified = msg end, function() init.navigate("lhs") end)
+      end)
+    end)
+    assert.truthy(notified:find("Not connected", 1, true))
+  end)
+end)
+
+describe("provenance.open offline (no Conjure session)", function()
+  local ctx = { production = "ns/rule", kind = "rule", side = "lhs", caller_ns = "ns", token = "::thing" }
+  -- `provenance.open` gathers context through `require("clara-explorer")`, which
+  -- is a second load of `init.lua` (Lua caches per module name), so the stub goes
+  -- on that table, not on the `clara-explorer.init` one this spec holds.
+  local init_mod = require("clara-explorer")
+
+  it("V1 — opens the view over bb with the raw token and :ns-form", function()
+    local seen
+    with_restore(vim.g, "clara_explorer_transport", nil, function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
+          with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
+            with_restore(init_mod, "context", function() return ctx end, function()
+              with_restore(jump, "ns_form_of_buffer", function() return "(ns ns)" end, function()
+                with_restore(
+                  conjure,
+                  "resolve_token",
+                  function() error("offline must not resolve the token") end,
+                  function()
+                    with_restore(
+                      provenance,
+                      "open_root",
+                      function(input) seen = input end,
+                      function() provenance.open("producer") end
+                    )
+                  end
+                )
+              end)
+            end)
+          end)
+        end)
+      end)
+    end)
+    assert.are.same("::thing", seen.node.input.token)
+    assert.are.same("(ns ns)", seen.node.input.ns_form)
+    assert.are.same("ns/rule", seen.node.input.production)
   end)
 end)
 

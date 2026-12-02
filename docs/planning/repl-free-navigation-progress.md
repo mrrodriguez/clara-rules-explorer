@@ -1,0 +1,193 @@
+# Progress: REPL-free navigation (static token resolution)
+
+Tracks [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) step by step. The plan is
+authoritative for design; this doc records the decisions taken, what landed, the deviations, and
+the verification. Branch: `repl-free-nav`.
+
+## Status
+
+| Plan step | State |
+| --- | --- |
+| 0 — phase 0 tuple-token fixes | **done before this branch** (merged with `fact-type-provenance`, #42) |
+| 1 — settle §6 open decisions | **done** — recorded below |
+| 2 — static resolver `server/ns_form.clj` | **done** — S-matrix green |
+| 3 — contract `:ns-form` + runtime wiring | **done** — N-matrix green |
+| 4 — Emacs offline mode | **done** — E-matrix green (Tier 1 + Tier 2 + `check-elisp`) |
+| 5 — Neovim offline mode | **done** — V-matrix green (`make check`) |
+| 6 — bb/JVM parity | **done** — B-matrix green |
+| 7 — tuple tokens in static resolution | **done with step 2** — the keyword path reads the whole token, so T1–T4 are covered; T5/T6 green with B1 and E2/V1 |
+| 8 — docs | **done** — shared doc, both editor docs, `editor/AGENTS.md`, both progress docs |
+| 9 — verification | **green** (§4), manual offline smoke per editor left to the reviewer |
+
+## 1. Decisions (§6 of the plan)
+
+1. **Field name** — `:ns-form`. It is literally the form's text, and it sits beside `:caller-ns`
+   without pretending to be a namespace.
+2. **Several candidates at a single-type root** — the first candidate by precedence order (alias,
+   explicit `:refer`, current ns, then each `:refer :all` in form order). It is deterministic, it
+   matches the serializer's "resolve in the production's namespace" posture, and it keeps a
+   provenance root a single type. Ambiguity is still visible on an RHS, where every candidate is
+   unioned.
+3. **Offline with a forced `nrepl` transport** — refuse, with a message naming the fix. Silently
+   switching transports would hide a misconfiguration.
+4. **Where the editors' offline check lives** — one shared helper per editor:
+   `conjure.require_transport` in Neovim, and the transport resolution at the top of
+   `clara-explorer--prepare-query` in Emacs. Every command gates through it.
+5. **`::` expansion** — the sentinel namespace. `server/ns_form.clj` creates a uniquely named
+   namespace, registers the parsed `:as` / `:as-alias` aliases on it (creating, then removing, an
+   empty namespace where `alias` needs a target), reads the token with `*ns*` bound to it, and
+   replaces the sentinel qualifier with the buffer's real namespace name. The reader's own string,
+   character, number, and alias handling does the rest, so there is no tokenizer.
+
+## 2. What landed
+
+### Step 2 — `clara.explorer.server.ns_form`
+
+New bb-loadable namespace (`^{:clara-rules-explorer/bb-loaded true}`), pure: it takes text and the
+analysis, and never touches the filesystem or loads anything. Three layers:
+
+- **Reading** — `read-form` (one form, `*read-eval*` off, `:read-cond :allow` with `:clj`) and
+  `call-with-sentinel-ns` (decision 5). Temporary namespaces are removed in a `finally`; an alias
+  target that already existed is left alone.
+- **Parsing** — `->ns-form-model` turns the `ns` text into
+  `{:ns-name :aliases :refers :refer-all :imports}`. It handles prefix lists (including nested),
+  `:as`, `:as-alias`, `:refer`, `:refer :all`, `:rename`, `:use` (a refer-all unless `:only`
+  narrows it), `:import` in both `(pkg Class …)` and dotted-symbol form, metadata and docstrings,
+  and reader conditionals on the `:clj` branch. Missing, unreadable, or non-`ns` text yields nil,
+  and then nothing is resolved.
+- **Resolution** — `->static-candidates` / `resolve-token-candidates` return `{:token :fq-sym}`
+  maps in precedence order, possibly empty:
+  - auto-resolved keywords (`::kw`, `::alias/kw`) — a whole token or anywhere inside a tuple or
+    map — read under the sentinel and printed with `pr-str` so it matches
+    `clara.explorer.serialize/resolve-type`;
+  - class symbols: `:import` first, then the same-namespace record (`<munged-ns>.Foo`), then
+    `java.lang.Foo` — the first candidate the analysis knows as a fact type;
+  - constructor symbols (`->Foo`, `map->Foo`, `alias/->Foo`): alias, explicit `:refer` (honoring
+    `:rename`), the current namespace, then each `:refer :all` / `:use` namespace, each mapped
+    through `tokens/record-ctor-class-symbol` and kept when the analysis knows the class or records
+    that `:constructor-sym` at a callsite.
+  Everything else — literal `:ns/kw`, dotted class names, strings, `::`-free tuples, symbols inside
+  tuples — returns `[]` and passes through untouched.
+
+Tuple tokens (plan step 7) came with step 2: the keyword path reads the whole token, not just the
+leading keyword, so `[:previous ::thing]` expands at any position and whitespace normalizes to the
+serializer's form.
+
+### Step 3 — contract and wiring
+
+- `schema/NavigateInput` gains `(s/optional-key :ns-form) s/Str`; `FactTypeProvenanceInput`'s cursor
+  `:input` inherits it. Optional and additive — no response shape changes.
+- `navigate.clj` builds its runtime through one `->effective-runtime`, which decorates with
+  `ns_form/->static-runtime` when the input carries `:ns-form`. `navigate` reads it from the input,
+  `fact-type-provenance` from `[:node :input]`. Because the decoration happens there, bb and the JVM
+  share it and cannot drift.
+- `->static-runtime` consults the base first: a base answer that already names a fact type (a
+  namespaced keyword, a qualified or dotted symbol, a string literal, a printed tuple/map) wins, so
+  a connected REPL is never second-guessed. `symbol[…]`, a bare keyword, an unqualified symbol, and
+  anything still carrying `::` fall through to the static candidates.
+- **`NavigateRuntime` gained an optional `:resolve-token-candidates`.** §3.5 wants an RHS to union
+  *every* candidate (an ambiguous `:refer :all` constructor); a single `resolve-token` answer cannot
+  express that. `resolve-rhs-types` consumes the set when the runtime offers one and otherwise
+  behaves exactly as before, so the JVM and bb base runtimes are untouched.
+
+### Steps 4–5 — editors
+
+Emacs:
+
+- `clara-explorer--prepare-query` resolves the transport before requiring a connection. `auto` with
+  no connection resolves to bb without probing (`clara-explorer--server-available-p` returns nil
+  without one), `bb` runs the command with `:conn` nil, and a forced `nrepl` raises a `user-error`.
+  Token resolution runs only when connected.
+- `clara-explorer--ns-form-text` sends the buffer's first top-level `(ns …)` form (via
+  `forward-sexp`, so strings and comments inside it survive) as `:ns-form` on every query.
+- `clara-explorer--context` falls back to `cider-get-ns-name` (the buffer's own `ns` form) when no
+  REPL is connected, so an offline query still names its namespace and enclosing production.
+- The query carries `:origin` (the buffer). `clara-explorer--origin-buffer` is bound around result
+  handling in `clara-explorer--navigate`, around `clara-explorer--show-provenance`, and in
+  `clara-explorer--goto-production`; `clara-explorer--source-root-dirs` falls back to
+  `clara-explorer--project-dir`, whose offline answer is the origin buffer's project root
+  (`project-current`, else `clojure-project-dir`).
+
+Neovim:
+
+- `conjure.require_transport` is the one offline gate (`init.navigate`, `provenance.open`).
+  `conjure.with_transport` returns `"bb"` for `auto` with no session instead of probing — Conjure
+  never calls back without a connection, which is the hang §2 recorded. An explicit `"nrepl"`
+  resolves as `"nrepl"` so `require_transport` can refuse it.
+- `init.navigate` and `provenance.open` skip `resolve_token` offline and send the raw token with
+  `:ns-form`; `provenance.request` allows bb offline per request, so a view opened before the
+  connection dropped still renders.
+- `jump.ns_form_from_text` / `jump.ns_form_of_buffer` extract the form with `skip_form` (now
+  comment- and character-literal-aware, since an `ns` form may carry both).
+- `conjure.navigate_entries` and `cursor_input_entry` serialize `:ns-form`.
+
+### Step 6 — bb/JVM parity
+
+`bin/editor-client.bb` needed no runtime change (the decoration lives in `navigate`); its header
+now says tokens need not arrive fully qualified. `editor_client_bb_test.clj` adds the parity cases
+below, including an unloaded caller namespace on the JVM (B2).
+
+## 3. Deviations from the plan
+
+- **N-matrix file.** The plan puts the wiring matrix in `navigate_test.clj` over the real generated
+  analysis. It lives in a new `server/static_resolution_test.clj` over a hand-built analysis
+  instead: the subject is the decoration and how it meets `navigate`'s global, scoped-RHS, and
+  cursor-root paths, not the analyzer, and `navigate_test.clj`'s docstring commits it to a single
+  real analysis. The JVM shell over a real analysis (unloaded namespace, both operations) is in
+  `client_test.clj`, and the real-analysis parity cases are in `editor_client_bb_test.clj`.
+- **`:resolve-token-candidates`** (see step 3) is a small addition to `NavigateRuntime` the plan
+  implies but does not name.
+- **`skip_form` hardening.** Adding `;` comment and character-literal skipping touched a helper
+  `ns_name_from_text` shares; it only makes that more correct, and its existing tests still pass.
+
+## 4. Verification
+
+| Check | Result |
+| --- | --- |
+| `ns-form-test` (S1–S11) | 15 tests / 50 assertions green |
+| `static-resolution-test` (N1–N6) | 7 tests / 15 assertions green |
+| `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
+| `editor-client-bb-test` (B1: class, constructor, `::alias/kw`; B2 unloaded JVM) | green |
+| `cd explorer && make test` | **591 tests / 3923 assertions, 0 failures** |
+| `make lint` | 0 errors, 0 warnings |
+| `make reflection-check` | passed |
+| `make format-check` | passed |
+| `CLJ_CONFIG=… make bb-smoke-test` | passed; `clara.explorer.server.ns-form` loads under bb |
+| `cd editor/emacs && make test` (Tier 2, real deps) | 151 / 151 |
+| `make test-tier1` | 145 expected, 6 skipped (real-deps only) |
+| `make check-elisp` | passed |
+| `cd editor/neovim && mise exec -- make check` | format-check + lint (0 errors, 0 warnings) + 6 spec files green |
+
+Still to do by a human (cannot be done here): the plan's manual smoke — no REPL started, bb
+transport over a composed registry, then the same commands with a REPL connected to confirm the
+REPL resolution still wins.
+
+## 5. Test matrix coverage
+
+- **Z (phase 0)** — landed earlier on the merged branch; `client_test`'s resolve-form/unreadable
+  cases and `tokens_test`'s scanner corpus still pin it.
+- **S** — `ns_form_test.clj`: S1 (name, `caller-ns` fallback), S2 (`:as`, `:as-alias`, unknown
+  alias), S3 (prefix lists for aliases and refers), S4 (`:clj` branch), S5 (import list, dotted
+  import, same-ns record, `java.lang`, import precedence), S6 (alias, `:refer` + `:rename`, current
+  ns, `:refer :all`, `:use`), S7 (two refer-all namespaces, form order), S8 (unknown class and
+  unknown constructor), S9 (pass-through shapes), S10 (missing/unreadable/non-`ns` text), S11 (`::`
+  never read in the ambient ns; every temporary namespace removed).
+- **T** — same file: T1–T4 (positions, mixed alias and literal keywords, whitespace normalization);
+  T3's string-with-`::` case is in the pass-through test.
+- **N** — `static_resolution_test.clj`: N1 (both operations), N2, N3, N4 (RHS union without and
+  with `:ns-form`), N5 (first candidate), N6 (schema optional/rejected). Plus the runtime-level
+  cases in `ns_form_test.clj` (base answer wins, unknown tokens pass through).
+- **B** — `editor_client_bb_test.clj`: imported class, same-ns record constructor, and
+  `::alias/kw`, each compared three ways (bb static = JVM registry mode = qualified-token answer);
+  provenance for the keyword case; the JVM unloaded-namespace path in `client_test.clj`.
+- **E** — `clara-explorer-test.el`: E1, E2 (navigate + both provenance commands over a stubbed bb,
+  `:ns-form` present, no nREPL call), E3, E4, E5, plus the `ns-form-text` extraction test.
+- **V** — `bb_transport_spec.lua` (V1 navigate and provenance offline, V2 no probe offline, V3 raw
+  token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases) and
+  `jump_spec.lua` (V5: metadata, docstring, reader conditionals, and a commented-out form).
+
+## 6. What is still REPL-only
+
+As the plan says: exact jump lines (a static jump searches the file for the production form), and
+aliases created outside the `ns` form (`require` / `alias` / `refer` / `in-ns` at the top level of
+the file). Both are documented in the shared doc so nobody is surprised by them.

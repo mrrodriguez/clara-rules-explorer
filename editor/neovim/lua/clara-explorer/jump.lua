@@ -160,6 +160,8 @@ end
 -- Namespace names
 
 --- Skip the Clojure form starting at byte `i`; returns the byte after it.
+-- Inside a collection, string literals, character literals, and `;` comments are
+-- skipped whole, so a paren in any of them does not close the form early.
 local function skip_form(text, i)
   local c = text:sub(i, i)
   local closer = ({ ["("] = ")", ["["] = "]", ["{"] = "}" })[c]
@@ -171,6 +173,11 @@ local function skip_form(text, i)
       if ch == '"' then
         i = skip_form(text, i) -- a string, via the branch below
         if not i then return nil end
+      elseif ch == "\\" then
+        i = i + 2 -- a character literal such as `\)`
+      elseif ch == ";" then
+        local nl = text:find("\n", i, true)
+        i = nl and (nl + 1) or (n + 1)
       elseif ch == c then
         depth = depth + 1
         i = i + 1
@@ -231,6 +238,38 @@ function M.ns_name_of_file(path)
   local lines = read_head(path, 200)
   if not lines then return nil end
   return M.ns_name_from_text(table.concat(lines, "\n"))
+end
+
+--- The text of the first top-level `(ns …)` form in TEXT, or nil.
+-- The form is handed to the backend as `:ns-form`, so an offline query resolves
+-- its raw token against the buffer's own requires and aliases
+-- (`clara.explorer.server.ns-form`).  The scan reuses `skip_form`, so strings,
+-- characters, reader conditionals, and comments inside the form survive as text.
+function M.ns_form_from_text(text)
+  if type(text) ~= "string" then return nil end
+  local i = 1
+  local start
+  while true do
+    local s = text:find("(ns", i, true)
+    if not s then return nil end
+    local line_start = s == 1 or text:sub(s - 1, s - 1) == "\n"
+    local after = text:sub(s + 3, s + 3)
+    if line_start and (after == " " or after == "\t" or after == "\n" or after == "\r") then
+      start = s
+      break
+    end
+    i = s + 1
+  end
+  local stop = skip_form(text, start)
+  if not stop then return nil end
+  return text:sub(start, stop - 1)
+end
+
+--- The `ns` form text of BUFNR (default: the current buffer), or nil.
+function M.ns_form_of_buffer(bufnr)
+  local ok, lines = pcall(vim.api.nvim_buf_get_lines, bufnr or 0, 0, -1, false)
+  if not ok then return nil end
+  return M.ns_form_from_text(table.concat(lines, "\n"))
 end
 
 --- NS's source path relative to a source directory, without an extension.

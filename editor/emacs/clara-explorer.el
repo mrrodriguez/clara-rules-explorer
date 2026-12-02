@@ -35,6 +35,11 @@
 (require 'cl-lib)
 (require 'xref)
 
+;; `clojure-mode' is a soft dependency: the default source root falls back to
+;; `clojure-project-dir' only when `project-current' has no answer, and the
+;; Tier-1 test tier stubs the feature.
+(declare-function clojure-project-dir "clojure-mode" (&optional dir))
+
 (unless (or (featurep 'cider) (ignore-errors (require 'cider nil t)))
   (user-error "clara-explorer requires cider"))
 (unless (or (featurep 'parseedn) (ignore-errors (require 'parseedn nil t)))
@@ -793,18 +798,39 @@ Used for RHS and global cases where LHS-structure is not applicable."
    (t (let ((tok (cider-symbol-at-point 'look-back)))
         (when tok (substring-no-properties tok))))))
 
+(defun clara-explorer--ns-form-text ()
+  "The text of the buffer's first top-level `(ns …)' form, or nil.
+
+Sent with every query as `:ns-form', connected or not: the backend resolves a
+raw token from it when the REPL could not, and ignores it when the token is
+already qualified (see `clara.explorer.server.ns-form').  The text is taken
+from the buffer, so an unsaved `ns' form counts."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (re-search-forward "^(ns\\_>" nil t)
+        (goto-char (match-beginning 0))
+        (when-let* ((end (ignore-errors (progn (forward-sexp 1) (point)))))
+          (buffer-substring-no-properties (match-beginning 0) end))))))
+
 (defun clara-explorer--context ()
   "Gather navigation context at point.
    Returns a plist (:production FQ-OR-NIL :kind RULE|QUERY|NIL :side LHS|RHS|NIL
-                    :caller-ns \"...\" :token \"...\")."
+                    :caller-ns \"...\" :token \"...\").
+
+   The caller namespace comes from the buffer's own `ns' form even with no
+   connection (`cider-get-ns-name'), so an offline query still names its
+   namespace and its enclosing production."
   (let* ((enclosing (clara-explorer--enclosing-production))
          (name (nth 0 enclosing))
          (kind (nth 1 enclosing))
          (form-start (nth 2 enclosing))
-         (caller-ns (when (cider-connected-p)
-                      (let ((ns (cider-current-ns)))
-                        (when ns
-                          (substring-no-properties ns)))))
+         (caller-ns (when-let* ((ns (ignore-errors
+                                     (if (cider-connected-p)
+                                         (cider-current-ns)
+                                       (cider-get-ns-name)))))
+                      (substring-no-properties ns)))
          (production (and name caller-ns
                           (substring-no-properties (format "%s/%s" caller-ns name))))
          (side (and form-start (clara-explorer--side-at-point form-start)))
@@ -1003,13 +1029,36 @@ Dots become directory separators and dashes underscores, as Clojure munges a
 namespace into a resource name."
   (string-replace "-" "_" (string-replace "." "/" ns)))
 
+(defvar clara-explorer--origin-buffer nil
+  "The source buffer the running command was invoked from, or nil.
+Bound while a command handles its result, so the default source root has a
+project root when no REPL is connected (`clara-explorer--source-root-dirs').")
+
+(defun clara-explorer--buffer-project-root (&optional buffer)
+  "The project root of BUFFER (default: the current buffer), or nil.
+`project-current' first, then `clojure-project-dir' — the pair Neovim's
+`vim.fs.root' fallback approximates."
+  (with-current-buffer (or buffer (current-buffer))
+    (or (when-let* ((project (ignore-errors (project-current))))
+          (ignore-errors (project-root project)))
+        (ignore-errors (clojure-project-dir)))))
+
+(defun clara-explorer--project-dir (repl)
+  "The project directory source-root resolution starts from.
+REPL's `nrepl-project-dir' first; with no live REPL, the project root of
+`clara-explorer--origin-buffer', else of the current buffer."
+  (let ((repl (if (buffer-live-p repl) repl (ignore-errors (cider-current-repl)))))
+    (or (and (buffer-live-p repl)
+             (ignore-errors (buffer-local-value 'nrepl-project-dir repl)))
+        (clara-explorer--buffer-project-root
+         (or clara-explorer--origin-buffer (current-buffer))))))
+
 (defun clara-explorer--source-root-dirs (repl)
   "The directories `clara-explorer-source-roots' names, resolving its default.
-The default is the parent of REPL's project directory; with no live REPL, the
-current buffer's session supplies the REPL."
+The default is the parent of `clara-explorer--project-dir's directory, so it is
+the REPL's project when connected and the origin buffer's when not."
   (or clara-explorer-source-roots
-      (when-let* ((repl (if (buffer-live-p repl) repl (ignore-errors (cider-current-repl))))
-                  (project-dir (ignore-errors (buffer-local-value 'nrepl-project-dir repl))))
+      (when-let* ((project-dir (clara-explorer--project-dir repl)))
         (list (file-name-directory (directory-file-name project-dir))))))
 
 (defun clara-explorer--source-root-descend-p (dir)
@@ -1220,26 +1269,35 @@ pushed once its source is found, so a failed jump leaves no jump entry."
 
 (defun clara-explorer--prepare-query ()
   "Gather the navigation context at point and resolve the token, without
-sending an operation.  Returns a plist (:input :ctx :transport :conn), or nil
-after messaging why not.  `:input' carries the *structural* side at point; an
-operation that needs a traversal direction sets its own (see
+sending an operation.  Returns a plist (:input :ctx :transport :conn :origin),
+or nil after messaging why not.  `:input' carries the *structural* side at
+point; an operation that needs a traversal direction sets its own (see
 `clara-explorer--navigate-input').  The transport is resolved at call time:
 `auto' picks nREPL when the connected CIDER session has a running explorer
-system, otherwise bb."
-  (unless (cider-connected-p) (user-error "Not connected to a CIDER REPL"))
-  (let* ((conn (cider-current-repl 'infer 'ensure))
-         (transport (clara-explorer--effective-transport conn))
-         (ctx (clara-explorer--context))
-         (caller-ns (plist-get ctx :caller-ns))
-         (token (plist-get ctx :token)))
-    (if (null token)
-        (progn (message "not on a fact type") nil)
-      (let* ((resolved (clara-explorer--resolve-token token caller-ns conn))
-             (input (list :production (plist-get ctx :production)
-                          :side (plist-get ctx :side)
-                          :caller-ns caller-ns
-                          :token (or resolved token))))
-        (list :input input :ctx ctx :transport transport :conn conn)))))
+system, otherwise bb.
+
+With no connection, `auto' resolves to bb without probing, the command runs
+over the persisted artifacts, and the raw token is sent with `:ns-form' for the
+backend to resolve.  A transport forced to `nrepl' has nothing to talk to, so
+the command refuses instead of silently switching."
+  (let* ((connected (cider-connected-p))
+         (conn (and connected (ignore-errors (cider-current-repl 'infer 'ensure))))
+         (transport (clara-explorer--effective-transport conn)))
+    (when (and (eq transport 'nrepl) (not connected))
+      (user-error "Not connected to a CIDER REPL (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+    (let* ((ctx (clara-explorer--context))
+           (caller-ns (plist-get ctx :caller-ns))
+           (token (plist-get ctx :token)))
+      (if (null token)
+          (progn (message "not on a fact type") nil)
+        (let* ((resolved (when connected (clara-explorer--resolve-token token caller-ns conn)))
+               (input (list :production (plist-get ctx :production)
+                            :side (plist-get ctx :side)
+                            :caller-ns caller-ns
+                            :ns-form (clara-explorer--ns-form-text)
+                            :token (or resolved token))))
+          (list :input input :ctx ctx :transport transport :conn conn
+                :origin (current-buffer)))))))
 
 (defun clara-explorer--navigate-input (query direction)
   "QUERY's prepared input with `:side' set to DIRECTION's navigate side
@@ -1281,13 +1339,14 @@ evals the matching call in `client`."
 has no RHS, so only the consumer direction rejects one; provenance accepts any
 token."
   (when-let* ((query (clara-explorer--prepare-query)))
-    (if (and (eq direction :rhs)
-             (eq (plist-get (plist-get query :ctx) :kind) 'query))
-        (message "queries have no RHS")
-      (when-let* ((result (clara-explorer--op-result
-                           query 'navigate
-                           (clara-explorer--navigate-input query direction))))
-        (clara-explorer--handle-result result)))))
+    (let ((clara-explorer--origin-buffer (plist-get query :origin)))
+      (if (and (eq direction :rhs)
+               (eq (plist-get (plist-get query :ctx) :kind) 'query))
+          (message "queries have no RHS")
+        (when-let* ((result (clara-explorer--op-result
+                             query 'navigate
+                             (clara-explorer--navigate-input query direction))))
+          (clara-explorer--handle-result result))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Public commands
@@ -1717,16 +1776,19 @@ The REPL is the one stored with the view's query, never the session of
 whichever buffer the target window happens to show (see
 `clara-explorer--call-with-repl').  That REPL's var metadata locates a
 production whether or not NODE carries `:var? true', so registry/bb trees jump
-to any loaded namespace too.  The jump is pushed from the view before the
-window changes, so `C-o' returns here; a production that cannot be located
-changes no window and pushes nothing."
-  (clara-explorer--jump-to-production
-   node
-   (plist-get clara-explorer--provenance-query :conn)
-   (lambda (buffer)
-     (clara-explorer--push-jump)
-     (when-let* ((window (clara-explorer--navigation-window buffer)))
-       (select-window window)))))
+to any loaded namespace too.  Offline the view's origin buffer supplies the
+default source root (`clara-explorer--source-root-dirs').  The jump is pushed
+from the view before the window changes, so `C-o' returns here; a production
+that cannot be located changes no window and pushes nothing."
+  (let ((clara-explorer--origin-buffer
+         (plist-get clara-explorer--provenance-query :origin)))
+    (clara-explorer--jump-to-production
+     node
+     (plist-get clara-explorer--provenance-query :conn)
+     (lambda (buffer)
+       (clara-explorer--push-jump)
+       (when-let* ((window (clara-explorer--navigation-window buffer)))
+         (select-window window))))))
 
 (defun clara-explorer-provenance-visit ()
   "Jump to the production on the current row.
@@ -1819,8 +1881,9 @@ A root-call error renders as a message row rather than failing the command."
 (defun clara-explorer--show-provenance (direction)
   "Open a provenance view for the fact type at point, walking DIRECTION."
   (when-let* ((query (clara-explorer--prepare-query)))
-    (clara-explorer--provenance-display
-     query direction (clara-explorer--provenance-root-input query direction))))
+    (let ((clara-explorer--origin-buffer (plist-get query :origin)))
+      (clara-explorer--provenance-display
+       query direction (clara-explorer--provenance-root-input query direction)))))
 
 ;;;###autoload
 (defun clara-explorer-show-producer-provenance ()

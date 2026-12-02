@@ -2200,5 +2200,107 @@ files come first, so a checkout's source sorts ahead of a nested copy."
       (should (eq 'nrepl seen))
       (should (eq 'nrepl (plist-get clara-explorer--provenance-query :transport))))))
 
+;; ---------------------------------------------------------------------------
+;; Offline mode (`:ns-form' + bb without a connection)
+;; ---------------------------------------------------------------------------
+
+(defmacro with-offline-repl (ns-form &rest body)
+  "Run BODY as if no Conjure session were connected.
+The buffer supplies NS-FORM as its `ns' form text; every nREPL entry point is
+stubbed to an error, so a body that reaches for the REPL fails loudly."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+             ((symbol-function 'cider-current-repl) (lambda (&rest _) (error "no REPL offline")))
+             ((symbol-function 'cider-nrepl-sync-request:eval)
+              (lambda (&rest _) (error "no eval offline")))
+             ((symbol-function 'clara-explorer--context)
+              (lambda () (list :production "my.ns/r" :kind 'rule :side :lhs
+                               :caller-ns "my.ns" :token "::thing")))
+             ((symbol-function 'clara-explorer--resolve-token)
+              (lambda (&rest _) (error "offline must not resolve over the REPL")))
+             ((symbol-function 'clara-explorer--ns-form-text) (lambda () ,ns-form)))
+     ,@body))
+
+(ert-deftest prepare-query-offline-sends-the-raw-token-and-ns-form ()
+  "E1 — no connection plus bb: the raw token and `:ns-form', and no REPL call."
+  (let ((clara-explorer-transport 'auto))
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing"))
+          (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))
+          (should (eq (plist-get query :origin) (current-buffer))))))))
+
+(ert-deftest offline-commands-run-over-bb ()
+  "E2 — navigate and both provenance commands over a stubbed bb, no nREPL."
+  (let ((clara-explorer-transport 'auto) sent provenance-inputs)
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (cl-letf (((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
+                  ((symbol-function 'clara-explorer--bb-eval)
+                   (lambda (_sel input)
+                     (setq sent input)
+                     (let ((h (make-hash-table :test 'equal)))
+                       (puthash :error "done" h)
+                       h)))
+                  ((symbol-function 'clara-explorer--provenance-display)
+                   (lambda (_query direction input)
+                     (push (list direction input) provenance-inputs)))
+                  ((symbol-function 'message) (lambda (&rest _) nil)))
+          (clara-explorer-navigate-producer)
+          (should sent)
+          (should (string-match-p (regexp-quote ":token \"::thing\"") sent))
+          (should (string-match-p (regexp-quote ":ns-form \"(ns my.ns)\"") sent))
+          (clara-explorer-show-producer-provenance)
+          (clara-explorer-show-consumer-provenance)
+          (should (= 2 (length provenance-inputs)))
+          (should (equal (mapcar #'car provenance-inputs) '(:consumer :producer)))
+          (let* ((root-input (cadr (car provenance-inputs)))
+                 (cursor-input (plist-get (plist-get root-input :node) :input)))
+            (should (equal (plist-get cursor-input :token) "::thing"))
+            (should (equal (plist-get cursor-input :ns-form) "(ns my.ns)"))))))))
+
+(ert-deftest prepare-query-refuses-a-forced-nrepl-with-no-connection ()
+  "E3 — a forced nREPL transport offline refuses with a clear message."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil)))
+      (should-error (clara-explorer--prepare-query) :type 'user-error))))
+
+(ert-deftest prepare-query-connected-resolves-and-keeps-ns-form ()
+  "E4 — a connected REPL resolves the token and `:ns-form' rides along."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'clara-explorer--context)
+               (lambda () (list :production "my.ns/r" :kind 'rule :side :lhs
+                                :caller-ns "my.ns" :token "Doc")))
+              ((symbol-function 'clara-explorer--resolve-token)
+               (lambda (_token _ns _conn) "fq.Doc"))
+              ((symbol-function 'clara-explorer--ns-form-text) (lambda () "(ns my.ns)")))
+      (let ((query (clara-explorer--prepare-query)))
+        (should (eq (plist-get query :transport) 'nrepl))
+        (should (eq (plist-get query :conn) 'conn))
+        (should (equal (plist-get (plist-get query :input) :token) "fq.Doc"))
+        (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))))))
+
+(ert-deftest ns-form-text-reads-the-first-top-level-ns-form ()
+  (with-clara-buffer ";; header\n(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))\n\n(defn f [])\n"
+    (should (equal (clara-explorer--ns-form-text)
+                   "(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))"))))
+
+(ert-deftest source-root-dirs-offline-uses-the-origin-project-root ()
+  "E5 — the default root is the parent of the origin buffer's project root."
+  (let ((clara-explorer-source-roots nil))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'clara-explorer--buffer-project-root)
+                 (lambda (&optional buffer)
+                   (when (eq buffer (current-buffer)) "/checkouts/a-repo/"))))
+        (let ((clara-explorer--origin-buffer (current-buffer)))
+          (should (equal (clara-explorer--source-root-dirs nil) '("/checkouts/"))))))))
+
 (provide 'clara-explorer-test)
 ;;; clara-explorer-test.el ends here

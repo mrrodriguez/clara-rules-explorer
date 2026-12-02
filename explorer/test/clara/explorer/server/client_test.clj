@@ -120,6 +120,29 @@
     (is (= ["clara.explorer.test.rules.loan-hierarchy-rules/insert-income-document"]
            (mapv :name (:targets result))))))
 
+(deftest test-unloaded-caller-namespace-resolves-from-the-ns-form
+  (register! hierarchy-session hierarchy-annotations)
+  (let [hierarchy-ns "clara.explorer.test.rules.loan-hierarchy-rules"
+        loaded {:production (str hierarchy-ns "/review-supporting-document")
+                :side :lhs
+                :caller-ns hierarchy-ns
+                :token "::supporting-document"}
+        static (assoc loaded
+                      :caller-ns "not.loaded.anywhere"
+                      :ns-form (format "(ns %s)" hierarchy-ns))]
+    (testing "a namespace the JVM never loaded still resolves, from the ns form text"
+      (is (= (client/navigate loaded) (client/navigate static))))
+    (testing "without the ns form the same query cannot resolve, so the fallback is what answered"
+      (is (contains? (client/navigate (dissoc static :ns-form)) :error)))
+    (testing "provenance takes the same path"
+      (let [provenance (fn [input]
+                         (client/fact-type-provenance
+                          {:node {:kind :cursor :input input}
+                           :direction :producer
+                           :depth 0
+                           :ancestors []}))]
+        (is (= (provenance loaded) (provenance static)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Consumer path (RHS)
 ;; ---------------------------------------------------------------------------

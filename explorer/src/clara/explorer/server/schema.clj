@@ -11,6 +11,7 @@
   {(s/optional-key :production) (s/maybe s/Str)   ; fq "ns/rule"; nil = global path
    (s/optional-key :side)       (s/enum :lhs :rhs)
    (s/optional-key :caller-ns)  s/Str             ; buffer ns, for global path + ctor resolution
+   (s/optional-key :ns-form)    s/Str             ; buffer's `(ns …)` text, for static resolution
    :token                       s/Str})
 
 (s/defschema SourceLoc
@@ -48,8 +49,15 @@
   "Runtime-provided capabilities for `clara.explorer.server.navigate`: resolution and source location, which differ
    per runtime. The JVM resolves aliased and bare symbols over the editor's live namespaces and
    reads var metadata; the babashka client assumes editor-resolved fully-qualified tokens and
-   reports every source as absent."
+   reports every source as absent.
+
+   `clara.explorer.server.ns-form/->static-runtime` decorates either one when the input carries
+   `:ns-form`, filling the tokens the base could not resolve from the buffer's `ns` form text.
+   `:resolve-token-candidates` is optional: a runtime that can answer with several candidates
+   (an ambiguous `:refer :all` constructor) provides it, and RHS resolution then shows every
+   match instead of the first."
   {:resolve-token      (s/=> (s/maybe s/Str) (s/maybe s/Symbol) s/Str)
+   (s/optional-key :resolve-token-candidates) (s/=> [s/Str] (s/maybe s/Symbol) s/Str)
    :token->fq-sym      (s/=> (s/maybe s/Symbol) (s/maybe s/Symbol) s/Str)
    :production-source  (s/=> SourceLoc s/Str)})
 

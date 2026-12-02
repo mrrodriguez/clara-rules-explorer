@@ -151,6 +151,48 @@ describe("jump.ns_name_from_text", function()
   end)
 end)
 
+describe("jump.ns_form_from_text", function()
+  it("V5 — keeps metadata, docstring, requires, and reader conditionals as written", function()
+    local text = table.concat({
+      ";; header",
+      "(ns ^:no-doc my.ns",
+      '  "A docstring with a ; semi and a ( paren."',
+      "  (:require [a.b :as ab]",
+      "            #?(:clj [c.d :as cd] :cljs [e.f :as cd]))",
+      "  (:import (java.util Date)))",
+      "",
+      "(defn f [] 1)",
+    }, "\n")
+    assert.are.same(
+      table.concat({
+        "(ns ^:no-doc my.ns",
+        '  "A docstring with a ; semi and a ( paren."',
+        "  (:require [a.b :as ab]",
+        "            #?(:clj [c.d :as cd] :cljs [e.f :as cd]))",
+        "  (:import (java.util Date)))",
+      }, "\n"),
+      jump.ns_form_from_text(text)
+    )
+  end)
+
+  it(
+    "skips a commented-out ns form",
+    function() assert.are.same("(ns my.ns)", jump.ns_form_from_text(";; (ns old.ns)\n(ns my.ns)\n(def x 1)")) end
+  )
+
+  it("returns nil when there is no ns form", function()
+    assert.is_nil(jump.ns_form_from_text("(+ 1 2)"))
+    assert.is_nil(jump.ns_form_from_text(nil))
+  end)
+
+  it("returns the full form text of a buffer", function()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "(ns my.ns)", "(defn f [] 1)" })
+    assert.are.same("(ns my.ns)", jump.ns_form_of_buffer(buf))
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+end)
+
 describe("jump.locate", function()
   it("J1 trusts the loaded var's file and line off the classpath", function()
     local dir = scratch("j1")

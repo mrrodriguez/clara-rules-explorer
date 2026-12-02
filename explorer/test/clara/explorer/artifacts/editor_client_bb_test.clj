@@ -432,3 +432,73 @@
         (is (not (contains? bb-answer :error)) bb-answer)
         (is (< 1 nodes 50) (format "the checked-in selection answers %s nodes" nodes))
         (is (= jvm-answer bb-answer))))))
+
+;; ---------------------------------------------------------------------------
+;; Static token resolution (REPL-free navigation)
+;; ---------------------------------------------------------------------------
+
+(def ^:private static-ns-form
+  "(ns clara.explorer.test.rules.loan-app-rules
+     (:require [clara.explorer.test.rules.loan-doc-rules])
+     (:import (clara.explorer.test.rules.loan_app_facts DocumentCheck)))")
+
+(def ^:private unloaded-caller
+  "A caller namespace that is not loaded in either runtime, so only `:ns-form`
+  can answer."
+  "not.loaded.on.the.jvm")
+
+(deftest editor-client-static-resolution-b1-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (doseq [{:keys [label token qualified-token]}
+            [{:label "an imported class"
+              :token "DocumentCheck"
+              :qualified-token document-check-type}
+             {:label "a same-namespace record constructor"
+              :token "map->ApplicationOutcome"
+              :qualified-token outcome-record}]]
+      (testing label
+        (let [qualified {:production nil :side :lhs
+                         :token qualified-token
+                         :caller-ns caller-ns}
+              static {:production nil :side :lhs
+                      :token token
+                      :caller-ns unloaded-caller
+                      :ns-form static-ns-form}]
+          (is (= (jvm-navigate selection qualified)
+                 (strip-sources (bb-navigate selection static)))
+              "B1: bb over the composed registry answers like JVM registry mode")
+          (is (= (jvm-navigate selection qualified)
+                 (jvm-navigate selection static))
+              "B2: the JVM's unloaded-namespace fallback answers like the loaded path")
+          (is (= (strip-sources (bb-navigate selection qualified))
+                 (strip-sources (bb-navigate selection static)))
+              "B1: bb itself resolves the raw token to the same type"))))))
+
+(deftest editor-client-static-resolution-b1-auto-keyword-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [alias-ns-form
+          "(ns clara.explorer.test.rules.loan-doc-rules
+             (:require [loan-doc-rules :as ld]))"
+          qualified {:production nil :side :lhs
+                     :token ":loan-doc-rules/document-check-input"}
+          static {:production nil :side :lhs
+                  :token "::ld/document-check-input"
+                  :caller-ns unloaded-caller
+                  :ns-form alias-ns-form}
+          provenance (fn [input]
+                       {:node {:kind :cursor :input input}
+                        :direction :producer
+                        :depth 0
+                        :ancestors []})]
+      (testing "B1: `::alias/kw` expands through the ns form's alias, identically in bb and on the JVM"
+        (is (= (jvm-navigate selection qualified)
+               (strip-sources (bb-navigate selection static))))
+        (is (= (jvm-navigate selection qualified) (jvm-navigate selection static))))
+      (testing "B1: provenance takes the same path"
+        (is (= (jvm-provenance selection (provenance qualified))
+               (strip-sources (bb-provenance selection (provenance static))))
+            "the bb answer is not from a REPL: the token needed static resolution")
+        (is (= (jvm-provenance selection (provenance qualified))
+               (jvm-provenance selection (provenance static))))))))

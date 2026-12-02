@@ -1,7 +1,9 @@
 # Editor Navigation (shared)
 
-Jump between Clara productions from a `.clj` buffer connected to a live REPL
-running the explorer server. Point at a fact type in a `defrule`/`defquery`:
+Jump between Clara productions from a `.clj` buffer — with a live REPL running
+the explorer server, or with no REPL at all over the persisted artifacts (see
+[Offline navigation](#offline-navigation-no-repl)). Point at a fact type in a
+`defrule`/`defquery`:
 
 - **navigate to producer** — jump from an **LHS** fact type to the production
   that inserts (or retracts) a fact satisfying it.
@@ -69,6 +71,50 @@ Both editors send the raw token text; the server resolves it against the
 production's declared types and the serialized dynamic-insert/retract callsite
 linkage.
 
+## Offline navigation (no REPL)
+
+Both operations run with **no REPL at all** when the effective transport is
+babashka: the editor shells out to `bb editor-client.bb` over the persisted
+artifacts and sends, besides the raw token, the text of the buffer's first
+top-level `(ns …)` form as `:ns-form`. The backend resolves the token from
+that text (`clara.explorer.server.ns-form`).
+
+| No connection, transport … | Behaviour |
+| --- | --- |
+| `auto` (default), or `bb` | the command runs over babashka; no token resolution and no transport probe is attempted |
+| `nrepl` (forced) | refused with a clear message — silently switching transports would hide a misconfiguration |
+
+Resolution order, the same in both editors:
+
+1. **Connected REPL** — the editor resolves the token over the REPL
+   (`editor-resolve-form.clj`) and sends it already qualified. This stays
+   primary: static resolution only fills what it could not.
+2. **Live JVM runtime** (nREPL transport only) — `ns-resolve` over the loaded
+   namespaces.
+3. **Static** (either runtime) — the buffer's `ns` form, when the steps above
+   produced nothing qualified. This also covers a namespace from another repo
+   that the JVM never loaded: no `find-ns`, but the `ns` form is right there.
+
+What static resolution supports:
+
+- **Supported** — literal qualified keywords; `::kw` and `::alias/kw`, as a
+  whole token and inside a tuple token; imported or same-namespace record
+  classes; explicitly referred or alias-qualified record constructors.
+- **Best effort** — a constructor reachable only through `:refer :all` /
+  `:use`: every candidate the analysis knows is checked, navigation shows all
+  of them, and a provenance root takes the first by precedence.
+- **REPL-only** — exact jump lines (static jumps search the file for the
+  production form), and aliases created outside the `ns` form.
+
+`:ns-form` is optional and additive (`NavigateInput`), so an older editor keeps
+working without it. The editor sends the **text**, so an unsaved `ns` form
+counts. Ordinary navigate queries accept it too; the backend ignores it when
+the token is already qualified.
+
+Not read: `require` / `alias` / `refer` / `in-ns` calls outside the `ns` form,
+and symbols inside a tuple (the serializer prints those as written, so
+resolving them would break the match).
+
 ## Jump semantics (shared)
 
 Targets are productions. Jump to a target means opening the file at the
@@ -116,9 +162,10 @@ The contract is one pure operation,
 `bb bin/editor-client.bb --provenance '<selection>' '<input>'` offline. The
 editor asks for one node's expansion; the backend does all graph work.
 
-The babashka answer needs no Clara session and no Jetty server, but both
-editors still require a connected REPL today: it resolves aliased/`::` tokens
-before the query. Running without a REPL at all is a separate follow-up.
+The babashka answer needs no Clara session and no Jetty server. With a
+connected REPL, the editor resolves the token first; with none, the token is
+sent raw with `:ns-form` and resolved from the buffer's own `ns` form (see
+[Offline navigation](#offline-navigation-no-repl)).
 
 ### Input
 
@@ -127,6 +174,7 @@ before the query. Running without a REPL at all is a separate follow-up.
         :input {:production "ns/rule"   ; enclosing production, or absent
                 :side :lhs              ; structural side at point
                 :caller-ns "ns"
+                :ns-form "(ns ns (:require [other :as o]))" ; optional, for offline resolution
                 :token "DocumentCheck"}}
  :direction :producer                   ; :producer | :consumer
  :depth 0                               ; non-negative integer, or :full
@@ -188,7 +236,8 @@ Neovim `R`) is the one place a transport change is picked up.
 
 ### The editor stays thin
 
-The editor may gather structural context, resolve aliases, choose the
+The editor may gather structural context, resolve aliases over a connected REPL
+(offline it sends `:ns-form` and the backend resolves them), choose the
 transport, build the input, cache returned children, render labels from the
 contract's fields, and dispatch expand/jump. It may **not** read analysis
 maps, compute closures, decide which productions match, detect cycles, compute

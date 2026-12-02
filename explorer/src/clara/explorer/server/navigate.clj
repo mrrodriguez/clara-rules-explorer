@@ -10,7 +10,8 @@
   supply the JVM implementations (live `ns-resolve` over the editor's namespaces, source locations
   from var metadata); the babashka client supplies fully-qualified-assuming ones with an
   always-absent source."
-  (:require [clara.explorer.server.schema :as schema]
+  (:require [clara.explorer.server.ns-form :as ns-form]
+            [clara.explorer.server.schema :as schema]
             [clara.explorer.server.tokens :as tokens]
             [clojure.set :as set]
             [schema.core :as s]))
@@ -36,11 +37,19 @@
 
 (defn- resolve-rhs-types
   "Resolves the RHS token to a set of candidate kind-explicit type names, combining direct
-  (kind/ctor) resolution with the production's serialized dynamic-insert/retract callsite linkage."
+  (kind/ctor) resolution with the production's serialized dynamic-insert/retract callsite linkage.
+
+  A runtime that can answer with several candidates (`:resolve-token-candidates`, the static
+  resolver under an ambiguous `:refer :all`) contributes all of them, so navigation shows every
+  match rather than the first."
   [runtime summary caller-ns-sym token]
-  (let [{:keys [resolve-token token->fq-sym]} runtime
+  (let [{:keys [resolve-token token->fq-sym resolve-token-candidates]} runtime
         {:keys [dynamic-insert-types-detected dynamic-retract-types-detected]} summary
-        direct (resolve-token caller-ns-sym token)
+        direct (if resolve-token-candidates
+                 (into #{} (filter tokens/real-type-name?)
+                       (resolve-token-candidates caller-ns-sym token))
+                 (let [name (resolve-token caller-ns-sym token)]
+                   (if (tokens/real-type-name? name) #{name} #{})))
         fq-sym (token->fq-sym caller-ns-sym token)
         callsite-types
         (->> [dynamic-insert-types-detected dynamic-retract-types-detected]
@@ -50,8 +59,7 @@
              (mapcat :resolved-types)
              (keep :name)
              set)]
-    (cond-> callsite-types
-      (tokens/real-type-name? direct) (conj direct))))
+    (into callsite-types direct)))
 
 (defn- exclude-querying-production
   "Transducer dropping navigate targets that name `production` itself. The dep-graph carries no
@@ -306,6 +314,15 @@
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
+(defn- ->effective-runtime
+  "`runtime` decorated with static token resolution when `input` carries the buffer's `:ns-form`
+  text, otherwise `runtime` itself. Both operations build their runtime here, so the transports
+  cannot drift on where the fallback lives."
+  [runtime analysis input]
+  (if-let [ns-form-text (:ns-form input)]
+    (ns-form/->static-runtime runtime analysis ns-form-text)
+    runtime))
+
 (s/defn navigate :- schema/NavigateResponse
   "Resolves editor navigation for a fact-type token over `analysis`, answering a
    `schema/NavigateResponse`. `input` is a `schema/NavigateInput` (`:production` nil
@@ -313,7 +330,8 @@
    `clara.explorer.server.client/navigate` is the validating, logging JVM entry point."
   [analysis :- s/Any runtime :- schema/NavigateRuntime input :- schema/NavigateInput]
   (let [{:keys [production side caller-ns token]} input
-        caller-ns-sym (some-> caller-ns symbol)]
+        caller-ns-sym (some-> caller-ns symbol)
+        runtime (->effective-runtime runtime analysis input)]
     (if (nil? production)
       (navigate-global runtime analysis caller-ns-sym token side)
       (navigate-scoped runtime analysis production side caller-ns-sym token))))
@@ -623,6 +641,7 @@
   [analysis :- s/Any runtime :- schema/NavigateRuntime input :- schema/FactTypeProvenanceInput]
   (let [{:keys [node direction depth ancestors]} input
         {node-kind :kind node-name :name node-input :input} node
+        runtime (->effective-runtime runtime analysis node-input)
         missing-ancestor (first (remove #(get-production-summary analysis %) ancestors))]
     (cond
       (not (contains? provenance-directions direction))
