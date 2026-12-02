@@ -63,6 +63,13 @@
   (testing "S3 — `[a.b [c :as c]]` registers alias `c` for `a.b.c`"
     (is (= [":a.b.c/thing"]
            (static-candidates {:token "::c/thing" :ns-form "(ns my-ns (:require [a.b [c :as c]]))"}))))
+  (testing "S3 — the list form and a nested prefix list read the same way"
+    (is (= [":clojure.set/thing"]
+           (static-candidates {:token "::set2/thing"
+                               :ns-form "(ns my-ns (:require (clojure [set :as set2])))"})))
+    (is (= [":a.b.c.d/thing"]
+           (static-candidates {:token "::d/thing"
+                               :ns-form "(ns my-ns (:require [a.b [c [d :as d]]]))"}))))
   (testing "S3 — prefix lists also carry refers"
     (is (= ["a.b.d.Document"]
            (static-candidates {:token "->Document"

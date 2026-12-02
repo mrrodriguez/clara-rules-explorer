@@ -118,14 +118,19 @@ cannot answer it, but the `ns` form can.
 
 ### 3.3 Static resolver
 
-A new bb-loaded namespace, `clara.explorer.server.ns-form`, kept in `server.*`
-with the other editor-facing namespaces and carrying the
-`:clara-rules-explorer/bb-loaded` marker that `navigate` uses. Its docstring
-opens with the contrast to `clara.explorer.ns-deps`: this one reads the static
-`(ns …)` **text** an editor sends, while `ns-deps` reads dependencies from a live
-`Namespace` object. (The phase-0 `::` scanner already lives in
-`clara.explorer.server.tokens`; this namespace adds the `ns`-form parsing and
-expansion on top.)
+Two namespaces, both bb-loaded (`:clara-rules-explorer/bb-loaded`), both pure:
+
+- `clara.explorer.ns-form-reader` — the `(ns …)` **grammar**, parsed once. It is shared with the
+  analyzer's static `:ns-deps` path (`clara.explorer.ns-deps/parse-ns-source`), which had already
+  grown its own source-text parser for the same grammar; two copies would have drifted (they
+  already had: the older one read symbol sub-specs in a prefix list, the new one did not). The
+  reader is policy-free — text in, data out; it never loads a namespace or expands a refer-all.
+- `clara.explorer.server.ns-form`, kept in `server.*` with the other editor-facing namespaces —
+  the **resolution projection** of that model, plus `::` expansion and runtime decoration. Its
+  docstring contrasts it with `clara.explorer.ns-deps`: same grammar, different projection and
+  policy — this one keeps `:refer :all` as namespace names (offline there is no live namespace to
+  expand, and the analysis is the symbol table), while `ns-deps` expands it against the required
+  namespace's publics. (The phase-0 `::` scanner lives in `clara.explorer.server.tokens`.)
 
 It is pure: it takes text and the analysis, never touches the filesystem, and
 loads nothing.
@@ -305,7 +310,7 @@ Kept separate so the main work starts without tuples.
 | --- | --- | --- | --- |
 | 0 | Phase 0: tuple-token fixes on the existing paths (§3.1), plus the shared `::` scanner they use | `editor-resolve-form.clj`, `client.clj`, `bin/editor-client.bb`, `server/tokens.clj` (scanner) | Z-matrix green; JVM sync test green; both editors' suites unchanged |
 | 1 | Settle §6's open decisions | this doc | answers recorded here |
-| 2 | Static resolver: `ns` form parsing, whole-token keywords, classes, constructors | `server/ns_form.clj` + test | S-matrix green on the JVM; the namespace loads under bb |
+| 2 | Static resolver: `ns` form parsing, whole-token keywords, classes, constructors | `ns_form_reader.clj` (shared grammar, also used by `ns_deps.clj`) + `server/ns_form.clj` + tests | S-matrix green on the JVM; both namespaces load under bb |
 | 3 | Contract and runtime wiring | `schema.clj` (`:ns-form`), `navigate.clj` (decorated runtime), `client.clj`, `bin/editor-client.bb` | N-matrix green; `client_test` covers an unloaded namespace on the JVM |
 | 4 | Emacs offline mode | `editor/emacs/clara-explorer.el` | E-matrix green, both tiers + `make check-elisp` |
 | 5 | Neovim offline mode | `editor/neovim/lua/clara-explorer/{init,provenance,conjure,jump}.lua` | V-matrix green, `make check` |

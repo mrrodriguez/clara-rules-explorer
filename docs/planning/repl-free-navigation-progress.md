@@ -43,18 +43,47 @@ the verification. Branch: `repl-free-nav`.
 
 ### Step 2 — `clara.explorer.server.ns_form`
 
+**Post-implementation review changed the layout: the grammar is shared.** The first version of
+`server/ns_form.clj` carried its own `ns`-form parser. `clara.explorer.ns-deps` had already grown
+one for the same grammar (its classpath-source path: `parse-ns-source`, prefix lists, `:refer
+:all`, both `:import` shapes, `:refer-clojure`), so there were two readers that had already
+drifted — the older one read a symbol sub-spec in a prefix list, the new one did not. The plan's
+premise ("`ns-deps` reads dependencies from a live `Namespace` object") was only half true.
+
+Fixed by extracting the grammar into a policy-free leaf, `clara.explorer.ns-form-reader`
+(bb-loaded, pure, no live-namespace lookups), with two projections on top:
+
+| | `ns-deps/parse-ns-source` | `server/ns-form` |
+| --- | --- | --- |
+| purpose | analysis `:ns-deps`, synth reconstruction | offline token resolution |
+| `:refer :all` | expanded from the target's live `ns-publics` (minus `:exclude`, `:rename` applied) | kept as namespace names, checked against the analysis |
+| output | `NsDepEntry` (sorted vectors, flat imports, `:refer-clojure` resolved) | resolution model (alias table, local → `{:ns :name}`, imports by simple name) |
+
+The reader's model is `{:ns-name :aliases :as-aliases :refers :refer-all :imports :refer-clojure}`;
+`:as-alias` is kept separate from `:as` because it requires nothing, so a dependency projection
+must not record it as one. `analyze.synth` now uses the reader's `class-sym->package` /
+`class-sym->simple-name` instead of its own private copies.
+
+Behavior was diffed against a pre-refactor baseline (`ns-deps/parse-ns-source` over every `(ns …)`
+form in `src/` and `test/` plus ~30 hand-written edge cases, in a fixed loaded-namespace set):
+identical except two grammar fixes the unification inherited — a **vector** prefix list
+(`[clojure [string :as st]]`) and a **nested** prefix list (`[a.b [c [d :as d]]]`) now read, where
+the old `ns-deps` parser only handled the list form one level deep. Both are legal enough to
+want, and both projections now agree on them by construction.
+
+`server/ns_form.clj` itself:
+
 New bb-loadable namespace (`^{:clara-rules-explorer/bb-loaded true}`), pure: it takes text and the
 analysis, and never touches the filesystem or loads anything. Three layers:
 
 - **Reading** — `read-form` (one form, `*read-eval*` off, `:read-cond :allow` with `:clj`) and
   `call-with-sentinel-ns` (decision 5). Temporary namespaces are removed in a `finally`; an alias
   target that already existed is left alone.
-- **Parsing** — `->ns-form-model` turns the `ns` text into
-  `{:ns-name :aliases :refers :refer-all :imports}`. It handles prefix lists (including nested),
-  `:as`, `:as-alias`, `:refer`, `:refer :all`, `:rename`, `:use` (a refer-all unless `:only`
-  narrows it), `:import` in both `(pkg Class …)` and dotted-symbol form, metadata and docstrings,
-  and reader conditionals on the `:clj` branch. Missing, unreadable, or non-`ns` text yields nil,
-  and then nothing is resolved.
+- **Projection** — `->resolution-model` reads the shared model
+  (`ns-form-reader/->ns-form-model`) into `{:ns-name :aliases :refers :refer-all :imports}`, merging
+  `:as` and `:as-alias`, folding a refer-all `:rename` into `:refers` (explicit refers win), and
+  keying imports by simple class name. Missing, unreadable, or non-`ns` text yields nil, and then
+  nothing is resolved.
 - **Resolution** — `->static-candidates` / `resolve-token-candidates` return `{:token :fq-sym}`
   maps in precedence order, possibly empty:
   - auto-resolved keywords (`::kw`, `::alias/kw`) — a whole token or anywhere inside a tuple or
@@ -144,15 +173,16 @@ below, including an unloaded caller namespace on the JVM (B2).
 
 | Check | Result |
 | --- | --- |
-| `ns-form-test` (S1–S11) | 15 tests / 50 assertions green |
+| `ns-form-reader-test` (the shared grammar) | 7 tests / 35 assertions green |
+| `ns-form-test` (S1–S11) | 15 tests / 52 assertions green |
 | `static-resolution-test` (N1–N6) | 7 tests / 15 assertions green |
 | `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
 | `editor-client-bb-test` (B1: class, constructor, `::alias/kw`; B2 unloaded JVM) | green |
-| `cd explorer && make test` | **591 tests / 3923 assertions, 0 failures** |
+| `cd explorer && make test` | **598 tests / 3960 assertions, 0 failures** |
 | `make lint` | 0 errors, 0 warnings |
 | `make reflection-check` | passed |
 | `make format-check` | passed |
-| `CLJ_CONFIG=… make bb-smoke-test` | passed; `clara.explorer.server.ns-form` loads under bb |
+| `CLJ_CONFIG=… make bb-smoke-test` | passed; `clara.explorer.ns-form-reader` and `clara.explorer.server.ns-form` both load under bb |
 | `cd editor/emacs && make test` (Tier 2, real deps) | 151 / 151 |
 | `make test-tier1` | 145 expected, 6 skipped (real-deps only) |
 | `make check-elisp` | passed |
@@ -167,7 +197,8 @@ REPL resolution still wins.
 - **Z (phase 0)** — landed earlier on the merged branch; `client_test`'s resolve-form/unreadable
   cases and `tokens_test`'s scanner corpus still pin it.
 - **S** — `ns_form_test.clj`: S1 (name, `caller-ns` fallback), S2 (`:as`, `:as-alias`, unknown
-  alias), S3 (prefix lists for aliases and refers), S4 (`:clj` branch), S5 (import list, dotted
+  alias), S3 (prefix lists for aliases and refers, in list, vector, and nested form), S4 (`:clj`
+  branch), S5 (import list, dotted
   import, same-ns record, `java.lang`, import precedence), S6 (alias, `:refer` + `:rename`, current
   ns, `:refer :all`, `:use`), S7 (two refer-all namespaces, form order), S8 (unknown class and
   unknown constructor), S9 (pass-through shapes), S10 (missing/unreadable/non-`ns` text), S11 (`::`
@@ -185,6 +216,11 @@ REPL resolution still wins.
 - **V** — `bb_transport_spec.lua` (V1 navigate and provenance offline, V2 no probe offline, V3 raw
   token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases) and
   `jump_spec.lua` (V5: metadata, docstring, reader conditionals, and a commented-out form).
+- **Grammar** — `ns_form_reader_test.clj` pins the shared reader directly (libspec shapes incl.
+  symbol subs and nesting, refer forms, both `:import` shapes, `:refer-clojure` clauses,
+  docstring/attr-map, `:clj` reader conditionals, bad input, class-name helpers). Both projections
+  are then tested over the same grammar from their own side, so a re-duplicated parser would fail
+  the reader's cases first.
 
 ## 6. What is still REPL-only
 

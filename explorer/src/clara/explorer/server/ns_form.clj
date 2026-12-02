@@ -1,16 +1,19 @@
 (ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.ns-form
   "Static resolution of a raw fact-type token against the *text* of a buffer's `(ns …)` form.
 
-   Contrast with `clara.explorer.ns-deps`: that namespace reads dependencies off a live
-   `Namespace` object, while this one reads a static `ns` form an editor sends — the buffer's own
-   text, which still counts when the namespace was never loaded (a sibling repo in a composed
-   registry, or an editor with no REPL at all). Nothing here touches the filesystem, loads a
-   namespace, or resolves a var: the analysis is the symbol table.
+   The grammar — prefix lists, `:as` / `:as-alias`, `:refer`, `:rename`, `:use`, `:import`,
+   reader conditionals — is `clara.explorer.ns-form-reader`, shared with the analyzer's static
+   `:ns-deps` path (`clara.explorer.ns-deps/parse-ns-source`), so the two cannot drift on how an
+   `ns` form reads. What differs is the projection and the policy: this namespace resolves tokens
+   for an editor with no REPL, keeps `:refer :all` as namespace names (there is no live namespace
+   to expand, and the analysis is the symbol table), and expands `::` keywords. Nothing here
+   touches the filesystem, loads a namespace, or resolves a var.
 
    `clara.explorer.server.navigate` decorates a `clara.explorer.server.schema/NavigateRuntime`
    with `->static-runtime` when a query carries `:ns-form`, so a connected REPL's answer stays
    primary and this namespace only fills the tokens it could not resolve."
-  (:require [clara.explorer.server.tokens :as tokens]
+  (:require [clara.explorer.ns-form-reader :as ns-form-reader]
+            [clara.explorer.server.tokens :as tokens]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------------------
@@ -84,123 +87,38 @@
     (pr-str form)))
 
 ;; ---------------------------------------------------------------------------
-;; Parsing the ns form
+;; Projecting the shared ns-form model
 ;; ---------------------------------------------------------------------------
 
-(defn- ->libspec-options
-  "The options of one `:require` / `:use` libspec tail: `:as` / `:as-alias` as `:alias`, `:refer` /
-  `:only` as `:refer` (`:all` or a vector of symbols), and `:rename` as a local → original map."
-  [opts]
-  (reduce (fn [acc [k v]]
-            (case k
-              (:as :as-alias) (assoc acc :alias v)
-              (:refer :only) (assoc acc :refer v)
-              :rename (assoc acc :rename v)
-              acc))
-          {}
-          (partition 2 opts)))
+(defn- ->resolution-model
+  "The `ns` form model projected onto token resolution, or nil when the text is missing,
+  unreadable, or not an `ns` form.
 
-(defn- ->libspecs
-  "Expands one `:require` / `:use` libspec into `{:ns :alias :refer :rename}` maps. Handles a bare
-  symbol, `[lib …opts]`, and prefix lists (`[a.b [c :as c] [d :refer [x]]]`), including a nested
-  prefix list."
-  ([spec] (->libspecs nil spec))
-  ([prefix spec]
-   (cond
-     (symbol? spec) [{:ns (if prefix (symbol (str prefix "." spec)) spec)}]
+  The grammar itself is `clara.explorer.ns-form-reader` (shared with the analyzer's `:ns-deps`
+  path); this projection narrows it to what resolution needs: the namespace name (falling back to
+  the caller's), aliases as a lookup table, local refers, the refer-all namespaces to check
+  against the analysis, and imports by simple class name.
 
-     (not (and (sequential? spec) (symbol? (first spec)))) []
-
-     :else
-     (let [[head & tail] spec
-           lib (if prefix (symbol (str prefix "." head)) head)]
-       (if (and (seq tail) (every? sequential? tail))
-         (into [] (mapcat #(->libspecs lib %)) tail)
-         [(assoc (->libspec-options tail) :ns lib)])))))
-
-(defn- ->model-with-libspec
-  "Adds one parsed libspec to `model`: its alias, its explicit refers (honoring `:rename`), and
-  either a `:refer :all` namespace or the rename-only refers of a `:use`."
-  [model {:keys [ns alias refer rename]}]
-  (let [rename (or rename {})
-        refer-all? (= :all refer)
-        explicit (if (or refer-all? (not (sequential? refer))) [] refer)
-        explicit-refers (into {}
-                              (map (fn [original]
-                                     [(get rename original original)
-                                      {:ns ns :name original}]))
-                              explicit)
-        all-refers (when refer-all?
-                     (into {}
-                           (map (fn [[original local]]
-                                  [local {:ns ns :name original}]))
-                           rename))]
-    (cond-> model
-      alias (assoc-in [:aliases alias] ns)
-      (seq explicit-refers) (update :refers merge explicit-refers)
-      refer-all? (update :refer-all (fnil conj []) ns)
-      (seq all-refers) (update :refers merge all-refers))))
-
-(defn- ->import-pairs
-  "The `[simple-name fq-class-symbol]` pairs of one `:import` spec: a dotted class symbol, or a
-  `(pkg Class …)` list."
-  [spec]
-  (cond
-    (symbol? spec)
-    (let [segments (str/split (name spec) #"\.")]
-      [[(symbol (last segments)) spec]])
-
-    (and (sequential? spec) (seq spec) (every? symbol? spec))
-    (let [[package & classes] spec]
-      (mapv (fn [class-sym] [class-sym (symbol (str package "." class-sym))]) classes))
-
-    :else []))
-
-(defn- ->model-with-clause
-  [model clause]
-  (let [[kind & specs] clause]
-    (case kind
-      :require (reduce (fn [m spec] (reduce ->model-with-libspec m (->libspecs spec)))
-                       model specs)
-
-      :use (reduce (fn [m spec]
-                     (reduce (fn [m libspec]
-                               (->model-with-libspec m (update libspec :refer #(or % :all))))
-                             m
-                             (->libspecs spec)))
-                   model specs)
-
-      :import (reduce (fn [m spec]
-                        (update m :imports merge (into {} (->import-pairs spec))))
-                      model specs)
-
-      model)))
-
-(defn- ->ns-form-model
-  "The parsed shape of `ns-form-text`, or nil when the text is missing, unreadable, or not an `ns`
-  form.
-
-  `:ns-name` falls back to `caller-ns` when the form names no namespace. `:aliases` maps an alias
-  symbol to its target namespace symbol, `:refers` maps a local name to `{:ns :name}`, `:refer-all`
-  lists referred namespaces in form order, and `:imports` maps a simple class name to its
-  fully-qualified symbol."
+  A `:refer :all` / `:use` local rename is folded into `:refers` so a renamed constructor resolves
+  to its original name; an explicit refer still wins over it."
   [ns-form-text caller-ns]
-  (let [form (when (and (string? ns-form-text) (not (str/blank? ns-form-text)))
-               (read-form ns-form-text))]
-    (when (and (seq? form) (= 'ns (first form)))
-      (let [ns-name (let [candidate (second form)]
-                      (if (symbol? candidate)
-                        candidate
-                        (some-> caller-ns symbol)))]
-        (reduce ->model-with-clause
-                {:ns-name ns-name
-                 :aliases {}
-                 :refers {}
-                 :refer-all []
-                 :imports {}}
-                (->> (rest form)
-                     (filter seq?)
-                     (filter #(keyword? (first %)))))))))
+  (when-let [model (ns-form-reader/->ns-form-model ns-form-text)]
+    (let [refer-all-refers (into {}
+                                 (mapcat (fn [{:keys [ns rename]}]
+                                           (map (fn [[original local]]
+                                                  [local {:ns ns :name original}])
+                                                rename)))
+                                 (:refer-all model))]
+      {:ns-name (or (:ns-name model)
+                    (some-> caller-ns symbol))
+       :aliases (merge (:as-aliases model) (:aliases model))
+       :refers (merge refer-all-refers (:refers model))
+       :refer-all (mapv :ns (:refer-all model))
+       :imports (into {}
+                      (map (fn [fq-class-sym]
+                             [(ns-form-reader/class-sym->simple-name fq-class-sym)
+                              fq-class-sym]))
+                      (:imports model))})))
 
 ;; ---------------------------------------------------------------------------
 ;; Resolution
@@ -299,7 +217,7 @@
   "Every static candidate for `token` in precedence order, as `{:token :fq-sym}` maps (possibly
   empty)."
   [analysis ns-form-text caller-ns-sym token]
-  (let [model (->ns-form-model ns-form-text caller-ns-sym)]
+  (let [model (->resolution-model ns-form-text caller-ns-sym)]
     (cond
       (nil? model) []
 
