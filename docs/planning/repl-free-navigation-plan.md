@@ -151,15 +151,21 @@ The post-phase-0 direction is to let the real reader do the work:
 
 - Parse the `ns` form first (below), including `:as` / `:as-alias` aliases.
 - Create a uniquely named sentinel namespace and, because `alias` requires its
-  target to exist, create empty namespaces for each alias target; register the
-  aliases.
+  target to exist, one empty **placeholder** namespace per alias target — not a
+  namespace named after the buffer's text, which could be a real namespace (and
+  creating or removing it would reach outside the call). Register the aliases
+  against the placeholders.
 - Read the token with `*ns*` bound to the sentinel namespace. `::alias/kw`
-  resolves through the alias to its target directly; `::kw` resolves to
+  resolves through the alias to its placeholder; `::kw` resolves to
   `:<sentinel>/kw`.
-- Walk the read form and replace the sentinel namespace qualifier with the
-  buffer's real namespace (the sentinel name is unique, so the replacement is
-  unambiguous), then print with `pr-str` to match the serializer.
-- Remove the temporary namespaces.
+- Walk the read form and replace each sentinel/placeholder qualifier with the
+  name it stands for — the buffer's real namespace, or the alias's real target
+  (each generated name is unique, so the replacement is unambiguous) — then
+  print with `pr-str` to match the serializer.
+- Remove the tmp-ns namespaces. Every one is named
+  `clara.explorer.internal.generated.__…__` (e.g. `…__ns-form-sentinel-3__`,
+  `…__alias-target-4__`, `…__default-imports__`), so a tmp-ns can never collide
+  with a real namespace, including one this project adds later.
 
 This uses the reader's own string/character/number handling and its alias
 resolution, so no tokenizer is needed and `::alias/thing` works whenever the
@@ -196,7 +202,17 @@ through as today.
 
 1. `:import`;
 2. a record in the same namespace, `<munged-ns>.Foo`;
-3. `java.lang.Foo`.
+3. a class the namespace has **by default**, i.e. without an `:import` clause —
+   `java.lang.*` plus the handful the runtime adds (`java.math.BigDecimal` /
+   `BigInteger`, `clojure.lang.Compiler`) — then a literal `java.lang.Foo` as the
+   last resort.
+
+The default set is derived from a tmp-ns (`ns-imports` of a freshly
+created one) rather than from `clojure.lang.RT/DEFAULT_IMPORTS`, which is a JVM
+static field babashka does not expose; each runtime then uses exactly the
+defaults its own namespaces resolve. That matters: the REPL path resolves these
+through `ns-resolve`, so a static path that only knew `java.lang` would silently
+lose `BigDecimal`.
 
 `refer` never brings in classes, so `:refer :all` plays no part here.
 
@@ -415,9 +431,12 @@ Each number below was decided as its recommendation; the rationale is in
 4. **Where the editors' offline check lives**: one shared helper per editor
    (recommended), or inline in each command.
 5. **`::` expansion**: a uniquely named sentinel namespace modeled from the
-   parsed `ns` form (preferred, post-phase-0): create empty namespaces for the
-   alias targets, register `:as` / `:as-alias`, read with `*ns*` bound to the
-   sentinel, then replace the sentinel qualifier with the real namespace name.
+   parsed `ns` form (preferred, post-phase-0): register `:as` / `:as-alias` on
+   it, read with `*ns*` bound to the sentinel, then rewrite each sentinel /
+   placeholder qualifier back to the name the form means. `alias` needs a target
+   to exist, so each alias target gets an empty placeholder of our own — never a
+   namespace named after the buffer's text, which could be real. Every tmp-ns
+   is named `clara.explorer.internal.generated.__…__` and removed afterwards.
    This uses the real reader, so strings/characters and aliases are handled for
    free. Fallbacks: the phase-0 lexical scanner (no reader, but needs its own
    string/char handling and alias expansion), or `edamame`'s `:auto-resolve`

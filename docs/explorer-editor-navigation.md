@@ -98,8 +98,9 @@ Resolution order, the same in both editors:
 What static resolution supports:
 
 - **Supported** — literal qualified keywords; `::kw` and `::alias/kw`, as a
-  whole token and inside a tuple token; imported or same-namespace record
-  classes; explicitly referred or alias-qualified record constructors.
+  whole token and inside a tuple token; imported, auto-imported (`java.lang.*`,
+  `BigDecimal`, …), or same-namespace record classes; explicitly referred or
+  alias-qualified record constructors.
 - **Best effort** — a constructor reachable only through `:refer :all` /
   `:use`: every candidate the analysis knows is checked, navigation shows all
   of them, and a provenance root takes the first by precedence.

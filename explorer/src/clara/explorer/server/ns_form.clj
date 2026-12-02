@@ -35,40 +35,75 @@
       (read-string {:read-cond :allow :features #{:clj}} text)
       (catch Throwable _ unreadable))))
 
-(def ^:private sentinel-ns-prefix "clara.explorer.static-ns-form")
+(def ^:private generated-ns-prefix
+  "Prefix of every tmp-ns — a temporary namespace this namespace creates. The names are
+  unmistakably internal (`clara.explorer.internal.generated.__default-imports__`), so one can never
+  be mistaken for — or collide with — a real namespace, including one this project adds later."
+  "clara.explorer.internal.generated.")
+
+(defonce ^:private generated-ns-counter
+  ;; Distinguishes tmp-ns namespaces that must exist at the same time (concurrent resolutions).
+  (atom 0))
+
+(defn- ->generated-ns-sym
+  "The name for a tmp-ns: `label` wrapped in double underscores under
+  `generated-ns-prefix` — `clara.explorer.internal.generated.__default-imports__`. With
+  `distinct?`, a counter goes inside the underscores (`…__token-sentinel-3__`) so two tmp-ns
+  namespaces alive at the same time never share a name."
+  [label distinct?]
+  (let [suffix (if distinct?
+                 (format "-%d" (swap! generated-ns-counter inc))
+                 "")]
+    (symbol (format "%s__%s%s__" generated-ns-prefix label suffix))))
+
+(defn- ->tmp-ns
+  "A new, empty namespace with a generated name that no namespace holds yet. The `find-ns` loop is
+  a guard, not a race fix: these names are ours, so a hit means a real namespace took the name."
+  [label]
+  (loop []
+    (let [ns-sym (->generated-ns-sym label true)]
+      (if (find-ns ns-sym)
+        (recur)
+        (create-ns ns-sym)))))
 
 (defn- call-with-sentinel-ns
-  "Calls `f` with `*ns*` bound to a uniquely named throwaway namespace carrying `aliases` (a map of
-  alias symbol to target namespace symbol), so the reader expands `::kw` and `::alias/kw` exactly
-  as it would in the buffer's own namespace.
+  "Calls `f` with `*ns*` bound to a tmp-ns carrying `aliases` (alias symbol → the namespace it
+  names), so the reader expands `::kw` and `::alias/kw` exactly as it would in the buffer's own
+  namespace. `f` receives the substitutions that turn what the reader produced back
+  into the names the form means: the sentinel's name → `real-ns-name`, and each alias target's
+  placeholder name → that target.
 
-  `alias` requires its target to exist, so an empty namespace is created for a target that is not
-  loaded; every namespace this function created — the sentinel and any such target — is removed
-  afterwards. An alias target that was already loaded is left untouched."
-  [aliases f]
-  (let [sentinel (create-ns (gensym (str sentinel-ns-prefix ".")))
-        created (volatile! [])]
+  `alias` needs its target to exist, so every alias target is represented by a placeholder of our
+  own — never by a namespace named after the buffer's text: that name can be a real namespace, and
+  creating or removing it would reach outside this call. Every tmp-ns here is under
+  `generated-ns-prefix` and is removed afterwards."
+  [real-ns-name aliases f]
+  (let [sentinel (->tmp-ns "ns-form-sentinel")
+        placeholders (into {}
+                           (map (fn [alias-sym] [alias-sym (->tmp-ns "alias-target")]))
+                           (keys aliases))]
     (try
       (binding [*ns* sentinel]
-        (doseq [[alias-sym target] aliases]
-          (when-not (find-ns target)
-            (create-ns target)
-            (vswap! created conj target))
-          (alias alias-sym target))
-        (f sentinel))
+        (doseq [[alias-sym placeholder] placeholders]
+          (alias alias-sym (ns-name placeholder)))
+        (f (into {(str (ns-name sentinel)) (str real-ns-name)}
+                 (map (fn [[alias-sym placeholder]]
+                        [(str (ns-name placeholder))
+                         (str (get aliases alias-sym))]))
+                 placeholders)))
       (finally
         (remove-ns (ns-name sentinel))
-        (doseq [target @created]
-          (remove-ns target))))))
+        (doseq [placeholder (vals placeholders)]
+          (remove-ns (ns-name placeholder)))))))
 
 (defn- replace-ns-qualifier
-  "Replaces the sentinel namespace qualifier on every keyword in `form` with `real-ns-name`. The
-  sentinel name is unique, so the replacement is unambiguous; strings, characters, and symbols are
-  left as written."
-  [form sentinel-name real-ns-name]
+  "Rewrites every keyword whose namespace is a tmp-ns name in `substitutions` to the name it
+  stands for. Each generated name is unique, so the rewrite is unambiguous; strings, characters,
+  and symbols are left as written."
+  [form substitutions]
   (letfn [(walk [x]
             (cond
-              (keyword? x) (if (= sentinel-name (namespace x))
+              (keyword? x) (if-let [real-ns-name (get substitutions (namespace x))]
                              (keyword real-ns-name (name x))
                              x)
               (map? x) (into (empty x) (map (fn [[k v]] [(walk k) (walk v)])) x)
@@ -125,32 +160,59 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- ->expanded-form
-  "Reads `token` under the model's sentinel namespace and returns the form with the sentinel
-  qualifier replaced by the buffer's real namespace name, or nil when the token does not read."
+  "Reads `token` under a tmp-ns and returns the form with every tmp-ns qualifier
+  replaced by the name it stands for, or nil when the token does not read."
   [model token]
   (when-let [model-ns-name (:ns-name model)]
     (call-with-sentinel-ns
+     model-ns-name
      (:aliases model)
-     (fn [sentinel]
+     (fn [substitutions]
        (let [form (read-form token)]
          (when-not (= unreadable form)
-           (replace-ns-qualifier form (str (ns-name sentinel)) (str model-ns-name))))))))
+           (replace-ns-qualifier form substitutions)))))))
 
 (defn- ->auto-keyword-candidates
   [model token]
   (when-let [form (->expanded-form model token)]
     [{:token (->printed-token form)}]))
 
+(def ^:private default-imports
+  "The classes every namespace gets without an `:import` clause, keyed by the simple name a buffer
+  would write: `java.lang.*` plus a few others (`java.math.BigDecimal` / `BigInteger`,
+  `clojure.lang.Compiler`). Derived from the tmp-ns
+  `clara.explorer.internal.generated.__default-imports__` rather than from
+  `clojure.lang.RT/DEFAULT_IMPORTS`: that is a JVM static field the babashka runtime does not
+  expose, and each runtime's own default-import set is exactly what its own namespaces resolve."
+  (delay
+    (try
+      (let [ns-sym (->generated-ns-sym "default-imports" false)
+            existing (find-ns ns-sym)
+            nsobj (or existing (create-ns ns-sym))]
+        (try
+          (into {}
+                (keep (fn [[simple-name cls]]
+                        (when (class? cls)
+                          [simple-name (.getName ^Class cls)])))
+                (ns-imports nsobj))
+          (finally
+            (when-not existing
+              (remove-ns ns-sym)))))
+      (catch Throwable _ {}))))
+
 (defn- ->class-candidate
   "The first class-name candidate the analysis knows as a fact type: the `:import`ed class, the
-  same-namespace record, then `java.lang`."
+  same-namespace record, then a class the namespace has by default (see `default-imports`), with a
+  literal `java.lang` candidate as the last resort."
   [analysis model class-sym]
   (let [known (set (keys (:fact-types analysis)))
         munged-ns (some-> (:ns-name model) str (str/replace "-" "_"))
         imported (some-> (get (:imports model) class-sym) str)
+        default-class (get @default-imports class-sym)
         candidates (cond-> []
                      imported (conj imported)
                      munged-ns (conj (format "%s.%s" munged-ns (name class-sym)))
+                     default-class (conj default-class)
                      :always (conj (str "java.lang." (name class-sym))))]
     (when-let [token (first (filter known candidates))]
       {:token token :fq-sym (symbol token)})))

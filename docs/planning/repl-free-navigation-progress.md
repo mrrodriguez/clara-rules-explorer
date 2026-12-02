@@ -34,10 +34,20 @@ the verification. Branch: `repl-free-nav`.
    `conjure.require_transport` in Neovim, and the transport resolution at the top of
    `clara-explorer--prepare-query` in Emacs. Every command gates through it.
 5. **`::` expansion** — the sentinel namespace. `server/ns_form.clj` creates a uniquely named
-   namespace, registers the parsed `:as` / `:as-alias` aliases on it (creating, then removing, an
-   empty namespace where `alias` needs a target), reads the token with `*ns*` bound to it, and
-   replaces the sentinel qualifier with the buffer's real namespace name. The reader's own string,
-   character, number, and alias handling does the rest, so there is no tokenizer.
+   namespace, registers the parsed `:as` / `:as-alias` aliases on it, reads the token with `*ns*`
+   bound to it, and rewrites what the reader produced back to the names the form means (the
+   sentinel's name → the buffer's namespace, each placeholder's name → its target). `alias` needs
+   its target to exist, so every alias target is represented by a **placeholder of our own**,
+   never by a namespace named after the buffer's text — that name can be a real namespace, and
+   creating or removing it would reach outside the call. The reader's own string, character,
+   number, and alias handling does the rest, so there is no tokenizer.
+
+   **tmp-ns names are generated, never derived:** every namespace this creates is
+   `clara.explorer.internal.generated.__<label>[-<n>]__` (e.g.
+   `…__default-imports__`, `…__ns-form-sentinel-7__`, `…__alias-target-3__`), under a prefix no real
+   namespace would occupy, and each is removed in a `finally`. `server/ns_form_test` pins that
+   every name `create-ns` sees carries the prefix (so no buffer text ever becomes a namespace) and
+   that every created name is removed again.
 
 ## 2. What landed
 
@@ -77,8 +87,8 @@ New bb-loadable namespace (`^{:clara-rules-explorer/bb-loaded true}`), pure: it 
 analysis, and never touches the filesystem or loads anything. Three layers:
 
 - **Reading** — `read-form` (one form, `*read-eval*` off, `:read-cond :allow` with `:clj`) and
-  `call-with-sentinel-ns` (decision 5). Temporary namespaces are removed in a `finally`; an alias
-  target that already existed is left alone.
+  `call-with-sentinel-ns` (decision 5): the sentinel plus one placeholder per alias target, all
+  named `clara.explorer.internal.generated.__…__` and all removed in a `finally`.
 - **Projection** — `->resolution-model` reads the shared model
   (`ns-form-reader/->ns-form-model`) into `{:ns-name :aliases :refers :refer-all :imports}`, merging
   `:as` and `:as-alias`, folding a refer-all `:rename` into `:refers` (explicit refers win), and
@@ -89,8 +99,13 @@ analysis, and never touches the filesystem or loads anything. Three layers:
   - auto-resolved keywords (`::kw`, `::alias/kw`) — a whole token or anywhere inside a tuple or
     map — read under the sentinel and printed with `pr-str` so it matches
     `clara.explorer.serialize/resolve-type`;
-  - class symbols: `:import` first, then the same-namespace record (`<munged-ns>.Foo`), then
-    `java.lang.Foo` — the first candidate the analysis knows as a fact type;
+  - class symbols: `:import` first, then the same-namespace record (`<munged-ns>.Foo`), then a
+    class the namespace has **by default** without an `:import` clause (`java.lang.*` plus
+    `java.math.BigDecimal` / `BigInteger` etc.), with a literal `java.lang.Foo` last — the first
+    candidate the analysis knows as a fact type. The default set comes from `ns-imports` of a
+    tmp-ns, because `clojure.lang.RT/DEFAULT_IMPORTS` is a JVM static field babashka does not
+    expose; that keeps the static path in step with `ns-resolve` on the REPL path, which already
+    resolved auto-imported classes such as `BigDecimal`;
   - constructor symbols (`->Foo`, `map->Foo`, `alias/->Foo`): alias, explicit `:refer` (honoring
     `:rename`), the current namespace, then each `:refer :all` / `:use` namespace, each mapped
     through `tokens/record-ctor-class-symbol` and kept when the analysis knows the class or records
@@ -178,7 +193,7 @@ below, including an unloaded caller namespace on the JVM (B2).
 | `static-resolution-test` (N1–N6) | 7 tests / 15 assertions green |
 | `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
 | `editor-client-bb-test` (B1: class, constructor, `::alias/kw`; B2 unloaded JVM) | green |
-| `cd explorer && make test` | **598 tests / 3960 assertions, 0 failures** |
+| `cd explorer && make test` | **599 tests / 3967 assertions, 0 failures** |
 | `make lint` | 0 errors, 0 warnings |
 | `make reflection-check` | passed |
 | `make format-check` | passed |
@@ -198,8 +213,8 @@ REPL resolution still wins.
   cases and `tokens_test`'s scanner corpus still pin it.
 - **S** — `ns_form_test.clj`: S1 (name, `caller-ns` fallback), S2 (`:as`, `:as-alias`, unknown
   alias), S3 (prefix lists for aliases and refers, in list, vector, and nested form), S4 (`:clj`
-  branch), S5 (import list, dotted
-  import, same-ns record, `java.lang`, import precedence), S6 (alias, `:refer` + `:rename`, current
+  branch), S5 (import list, dotted import, same-ns record, `java.lang`, import precedence, an
+  auto-imported `BigDecimal` with no `:import` clause), S6 (alias, `:refer` + `:rename`, current
   ns, `:refer :all`, `:use`), S7 (two refer-all namespaces, form order), S8 (unknown class and
   unknown constructor), S9 (pass-through shapes), S10 (missing/unreadable/non-`ns` text), S11 (`::`
   never read in the ambient ns; every temporary namespace removed).

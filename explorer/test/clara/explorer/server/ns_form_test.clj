@@ -7,6 +7,7 @@
   path over a real analysis is covered by `clara.explorer.server.static-resolution-test`."
   (:require
    [clara.explorer.server.ns-form :as ns-form]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [schema.test :as st]))
 
@@ -26,6 +27,7 @@
                 "ref.two.Widget" {}
                 "java.time.Instant" {}
                 "java.lang.String" {}
+                "java.math.BigDecimal" {}
                 ":loan/status" {}}
    :rules {"my-ns/r1"
            {:dynamic-insert-types-detected
@@ -81,16 +83,35 @@
            (static-candidates {:token "::ab/thing"
                                :ns-form "(ns my-ns (:require #?(:clj [a.b :as ab] :cljs [c.d :as ab])))"})))))
 
+(deftest generated-tmp-ns-names-test
+  (testing "tmp-ns names are `clara.explorer.internal.generated.__<label>__`, never after the buffer"
+    (is (= 'clara.explorer.internal.generated.__default-imports__
+           (#'ns-form/->generated-ns-sym "default-imports" false)))
+    (is (re-matches #"clara\.explorer\.internal\.generated\.__token-sentinel-\d+__"
+                    (str (#'ns-form/->generated-ns-sym "token-sentinel" true)))
+        "a name that must be distinct carries a counter inside the underscores")))
+
 (deftest auto-keyword-expansion-leaves-the-ambient-ns-alone-test
-  (testing "S11 — `::` is expanded under a throwaway namespace, never the caller's `*ns*`, and
-            every namespace the expansion created is removed again"
+  (testing "S11 — `::` is expanded under a tmp-ns, never the caller's `*ns*`, and
+            every tmp-ns the expansion created is removed again"
     (let [ambient (clojure.core/ns-name *ns*)
-          before (count (all-ns))]
-      (is (= [":never.loaded/thing"]
-             (static-candidates {:token "::nl/thing"
-                                 :ns-form "(ns my-ns (:require [never.loaded :as nl]))"})))
+          before (count (all-ns))
+          prefix @#'ns-form/generated-ns-prefix
+          created (atom [])
+          removed (atom [])
+          core-create clojure.core/create-ns
+          core-remove clojure.core/remove-ns]
+      (with-redefs [clojure.core/create-ns (fn [ns-sym] (swap! created conj ns-sym) (core-create ns-sym))
+                    clojure.core/remove-ns (fn [ns-sym] (swap! removed conj ns-sym) (core-remove ns-sym))]
+        (is (= [":never.loaded/thing"]
+               (static-candidates {:token "::nl/thing"
+                                   :ns-form "(ns my-ns (:require [never.loaded :as nl]))"}))))
       (is (= ambient (clojure.core/ns-name *ns*)))
-      (is (nil? (find-ns 'never.loaded)) "the alias target placeholder was removed")
+      (is (seq @created) "the expansion created its own namespaces")
+      (is (every? #(str/starts-with? (str %) prefix) @created)
+          "every tmp-ns is under the generated prefix — no namespace named from the buffer")
+      (is (= (set @created) (set @removed)) "and every one of them was removed")
+      (is (nil? (find-ns 'never.loaded)) "notably, no `never.loaded` namespace was created")
       (is (= before (count (all-ns)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -105,8 +126,13 @@
            (static-candidates {:token "Instant" :ns-form "(ns my-ns (:import java.time.Instant))"}))))
   (testing "S5 — a record in the same namespace"
     (is (= ["my_ns.Foo"] (static-candidates {:token "Foo" :ns-form "(ns my-ns)"}))))
-  (testing "S5 — `java.lang` last"
-    (is (= ["java.lang.String"] (static-candidates {:token "String" :ns-form "(ns my-ns)"}))))
+  (testing "S5 — a class every namespace auto-imports, with no `:import` clause"
+    (is (= ["java.lang.String"] (static-candidates {:token "String" :ns-form "(ns my-ns)"})))
+    (is (= ["java.math.BigDecimal"]
+           (static-candidates {:token "BigDecimal" :ns-form "(ns my-ns)"}))
+        "the default imports are more than `java.lang`")
+    (is (= [] (static-candidates {:token "BigInteger" :ns-form "(ns my-ns)"}))
+        "auto-imported is not enough: the analysis must know the type"))
   (testing "S5 — an import wins over a same-namespace record"
     (is (= ["other.pkg.Gadget"]
            (static-candidates {:token "Gadget"
