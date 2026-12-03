@@ -2309,6 +2309,79 @@ stubbed to an error, so a body that reaches for the REPL fails loudly."
     (should (equal (clara-explorer--ns-form-text)
                    "(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))"))))
 
+(ert-deftest ns-form-text-survives-match-data-clobbering-forward-sexp ()
+  "A custom `forward-sexp-function' (e.g. smartparens `sp-forward-sexp') must not
+clobber the `ns' start position or truncate `:ns-form' to a closing paren."
+  (with-clara-buffer ";; header\n(ns my.ns\n  (:require [clara.rules :as r]))\n\n(r/defrule x => 1)\n"
+    (let ((forward-sexp-function
+           (lambda (&optional _arg)
+             ;; Mimic `sp-forward-sexp' leaving match-data on the closing paren.
+             (re-search-forward ")" nil t)
+             (re-search-forward ")" nil t))))
+      (should (equal (clara-explorer--ns-form-text)
+                     "(ns my.ns\n  (:require [clara.rules :as r]))")))))
+
+(ert-deftest ns-form-text-skips-strings-comments-and-handles-edge-cases ()
+  (with-clara-buffer "\"not an ns:\n(ns fake.ns)\"\n;; (ns also.fake)\n  (clojure.core/ns real.ns\n    (:require [a.b :as b]))\n"
+    (should (equal (clara-explorer--ns-form-text)
+                   "(clojure.core/ns real.ns\n    (:require [a.b :as b]))")))
+  (with-clara-buffer "(ns unclosed.ns (:require [a.b :as b])\n"
+    (should-not (clara-explorer--ns-form-text))))
+
+(ert-deftest prepare-query-offline-local-auto-keyword-preserves-ns-form ()
+  "End-to-end query preparation offline for a local `::' fact type on LHS and RHS,
+with real context/ns-form extraction under a match-data-clobbering `forward-sexp-function'."
+  (let ((clara-explorer-transport 'auto))
+    (with-clara-buffer "(ns my.ns\n  (:require [clara.rules :as r]))\n\n(r/defrule x => (r/insert! (with-meta {:x 2} {:type ::thing})))\n\n(r/defrule y [?t <- ::thing] => (println ?t))\n"
+      (let ((forward-sexp-function
+             (lambda (&optional _arg)
+               (re-search-forward ")" nil t))))
+        (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+                  ((symbol-function 'cider-get-ns-name) (lambda () "my.ns")))
+          (goto-char (point-min))
+          (search-forward "[?t <- ::thing")
+          (backward-char 3)
+          (let* ((query (clara-explorer--prepare-query))
+                 (input (plist-get query :input)))
+            (should query)
+            (should (eq (plist-get query :transport) 'bb))
+            (should (equal (plist-get input :production) "my.ns/y"))
+            (should (eq (plist-get input :side) :lhs))
+            (should (equal (plist-get input :caller-ns) "my.ns"))
+            (should (equal (plist-get input :token) "::thing"))
+            (should (equal (plist-get input :ns-form)
+                           "(ns my.ns\n  (:require [clara.rules :as r]))")))
+          (goto-char (point-min))
+          (search-forward "{:type ::thing")
+          (backward-char 3)
+          (cl-letf (((symbol-function 'cider-symbol-at-point) (lambda (&optional _) "::thing")))
+            (let* ((query (clara-explorer--prepare-query))
+                   (input (plist-get query :input)))
+              (should query)
+              (should (equal (plist-get input :production) "my.ns/x"))
+              (should (eq (plist-get input :side) :rhs))
+              (should (equal (plist-get input :token) "::thing"))
+              (should (equal (plist-get input :ns-form)
+                             "(ns my.ns\n  (:require [clara.rules :as r]))")))))))))
+
+(ert-deftest prepare-query-connected-without-matching-repl-falls-back-to-bb ()
+  "When `cider-connected-p' is non-nil yet `cider-current-repl' returns nil,
+`auto' falls back to bb and does not attempt token resolution over a nil conn."
+  (let ((clara-explorer-transport 'auto))
+    (with-clara-buffer "(ns my.ns)\n(r/defrule y [?t <- ::thing] => 1)\n"
+      (search-forward "::thing")
+      (backward-char 2)
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+                ((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'cider-current-ns) (lambda () "my.ns"))
+                ((symbol-function 'clara-explorer--resolve-token)
+                 (lambda (&rest _) (error "must not resolve over nil conn"))))
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing")))))))
+
 (ert-deftest source-root-dirs-offline-uses-the-origin-project-root ()
   "E5 — the default root is the parent of the origin buffer's project root."
   (let ((clara-explorer-source-roots nil))

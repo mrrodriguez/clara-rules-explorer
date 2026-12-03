@@ -11,6 +11,7 @@
  "clara.explorer.test.rules.loan-app-rules/find-app-outcome" {:upstream #{"clara.explorer.test.rules.loan-app-rules/app-outcome-pending?"
    "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?"
    "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?"}},
+ "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"}},
  "clara.explorer.test.rules.loan-doc-queries/find-document-checks" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs"}},
  "clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/collect-app-doc-check-input"}},
  "clara.explorer.test.rules.loan-doc-rules/collect-all-missing-required-docs" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/collect-app-doc-check-input"}},
@@ -29,6 +30,8 @@
  "clara.explorer.test.rules.loan-doc-rules/dynamic-retract-stale-notice" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs"}},
  "clara.explorer.test.rules.loan-doc-rules/extract-doc-meta-rule" {},
  "clara.explorer.test.rules.loan-doc-rules/find-document-check" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs"}},
+ "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"}},
+ "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification" {:upstream #{"clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs"}},
  "clara.explorer.test.rules.loan-outcome-notices/find-approval-notices" {:upstream #{"clara.explorer.test.rules.loan-outcome-notices/notice-approved-app"}},
  "clara.explorer.test.rules.loan-outcome-notices/find-denial-notices" {:upstream #{"clara.explorer.test.rules.loan-outcome-notices/notice-denied-app"}},
  "clara.explorer.test.rules.loan-outcome-notices/notice-approved-app" {:upstream #{"clara.explorer.test.rules.loan-app-rules/app-outcome-pending?"

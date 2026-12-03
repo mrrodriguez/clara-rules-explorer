@@ -11,6 +11,7 @@
 
 (deftest reads-the-namespace-name-test
   (is (= 'my.ns (:ns-name (->model "(ns my.ns)"))))
+  (is (= 'my.ns (:ns-name (->model "(clojure.core/ns my.ns)"))))
   (is (nil? (:ns-name (->model "(ns)"))) "a form with no name leaves it nil")
   (testing "docstring and attr-map are skipped, clauses still read"
     (is (= {:ns-name 'my.ns
@@ -20,7 +21,10 @@
             :refer-all []
             :imports []
             :refer-clojure []}
-           (->model "(ns ^:no-doc my.ns \"A doc.\" {:author \"x\"} (:require [clojure.set :as s]))")))))
+           (->model "(ns ^:no-doc my.ns \"A doc.\" {:author \"x\"} (:require [clojure.set :as s]))"))))
+  (testing "unknown tagged literals in metadata or discards do not prevent reading clauses"
+    (is (= {'s 'clojure.set}
+           (:aliases (->model "(ns my.ns {:meta #custom/tag \"v\"} (:require [clojure.set :as s]))"))))))
 
 (deftest libspec-shapes-test
   (testing "a bare symbol requires without aliasing or referring"

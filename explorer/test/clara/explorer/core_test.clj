@@ -390,6 +390,7 @@
                  "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail"
                  "clara.explorer.test.rules.loan-doc-rules/find-document-check"
                  "clara.explorer.test.rules.loan-doc-rules/doc-check-count"
+                 "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"
                  "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?"
                  "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?"}},
               "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?"
@@ -429,7 +430,19 @@
                #{"clara.explorer.test.rules.loan-doc-rules/doc-check-count-satisfies-min"}},
               "clara.explorer.test.rules.loan-doc-rules/doc-check-count-satisfies-min"
               {:upstream
-               #{"clara.explorer.test.rules.loan-doc-rules/doc-check-count"}}}
+               #{"clara.explorer.test.rules.loan-doc-rules/doc-check-count"}},
+              "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"
+              {:upstream
+               #{"clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs"},
+               :downstream
+               #{"clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary"
+                 "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary"}},
+              "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary"
+              {:upstream
+               #{"clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"}},
+              "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary"
+              {:upstream
+               #{"clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"}}}
              graph)))))
 
 ;;;;
@@ -487,6 +500,7 @@
    ":doc-check-count"
    ":doc-check-count-min"
    ":doc-check-count-satisfies-min"
+   ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
    "clara.explorer.test.rules.loan_app_facts.IdentityCheck"
    "clara.explorer.test.rules.loan_app_facts.FraudCheck"
    "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome"])

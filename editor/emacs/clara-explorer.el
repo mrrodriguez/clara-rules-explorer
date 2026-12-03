@@ -809,10 +809,21 @@ from the buffer, so an unsaved `ns' form counts."
     (save-restriction
       (widen)
       (goto-char (point-min))
-      (when (re-search-forward "^(ns\\_>" nil t)
-        (goto-char (match-beginning 0))
-        (when-let* ((end (ignore-errors (progn (forward-sexp 1) (point)))))
-          (buffer-substring-no-properties (match-beginning 0) end))))))
+      (let ((forward-sexp-function nil)
+            found)
+        (while (and (not found)
+                    (re-search-forward "^[ \t]*\\((\\(?:clojure\\.core/\\)?ns\\_>\\)" nil t))
+          (let* ((beg (match-beginning 1))
+                 (ppss (save-excursion (syntax-ppss beg))))
+            (when (and (zerop (nth 0 ppss))
+                       (not (nth 3 ppss))
+                       (not (nth 4 ppss)))
+              (when-let* ((end (save-excursion
+                                 (goto-char beg)
+                                 (ignore-errors (forward-sexp 1) (point)))))
+                (when (> end beg)
+                  (setq found (buffer-substring-no-properties beg end)))))))
+        found))))
 
 (defun clara-explorer--context ()
   "Gather navigation context at point.
@@ -822,7 +833,8 @@ from the buffer, so an unsaved `ns' form counts."
    The caller namespace comes from the buffer's own `ns' form even with no
    connection (`cider-get-ns-name'), so an offline query still names its
    namespace and its enclosing production."
-  (let* ((enclosing (clara-explorer--enclosing-production))
+  (let* ((enclosing (let ((forward-sexp-function nil))
+                      (clara-explorer--enclosing-production)))
          (name (nth 0 enclosing))
          (kind (nth 1 enclosing))
          (form-start (nth 2 enclosing))
@@ -833,8 +845,11 @@ from the buffer, so an unsaved `ns' form counts."
                       (substring-no-properties ns)))
          (production (and name caller-ns
                           (substring-no-properties (format "%s/%s" caller-ns name))))
-         (side (and form-start (clara-explorer--side-at-point form-start)))
-         (token (clara-explorer--token-at-point form-start side)))
+         (side (and form-start
+                    (let ((forward-sexp-function nil))
+                      (clara-explorer--side-at-point form-start))))
+         (token (let ((forward-sexp-function nil))
+                  (clara-explorer--token-at-point form-start side))))
     (list :production production :kind kind :side side
           :caller-ns caller-ns :token token)))
 
@@ -1283,14 +1298,14 @@ the command refuses instead of silently switching."
   (let* ((connected (cider-connected-p))
          (conn (and connected (ignore-errors (cider-current-repl 'infer 'ensure))))
          (transport (clara-explorer--effective-transport conn)))
-    (when (and (eq transport 'nrepl) (not connected))
+    (when (and (eq transport 'nrepl) (not conn))
       (user-error "Not connected to a CIDER REPL (transport is nrepl; use `auto' or `bb' to navigate without one)"))
     (let* ((ctx (clara-explorer--context))
            (caller-ns (plist-get ctx :caller-ns))
            (token (plist-get ctx :token)))
       (if (null token)
           (progn (message "not on a fact type") nil)
-        (let* ((resolved (when connected (clara-explorer--resolve-token token caller-ns conn)))
+        (let* ((resolved (when conn (clara-explorer--resolve-token token caller-ns conn)))
                (input (list :production (plist-get ctx :production)
                             :side (plist-get ctx :side)
                             :caller-ns caller-ns

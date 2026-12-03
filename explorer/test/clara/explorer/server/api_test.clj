@@ -102,11 +102,12 @@
         (let [body (parse-json (:body response))
               queries (:queries body)]
           (is (vector? queries))
-          (is (= 2 (count queries)))
+          (is (= 3 (count queries)))
           ;; Verify names are present
           (let [names (set (map :name queries))]
             (is (contains? names "clara.explorer.test.rules.loan-doc-rules/find-document-check"))
-            (is (contains? names "clara.explorer.test.rules.loan-app-rules/find-app-outcome")))
+            (is (contains? names "clara.explorer.test.rules.loan-app-rules/find-app-outcome"))
+            (is (contains? names "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary")))
           ;; Verify :id is present and :ns populated for every query
           (doseq [q queries]
             (is (string? (:id q)))

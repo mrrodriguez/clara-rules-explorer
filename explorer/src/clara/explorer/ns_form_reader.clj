@@ -25,9 +25,12 @@
 
 (defn- read-first-form
   "The first form of `text`, or nil when `text` is blank, unreadable, or empty. `:features #{:clj}`
-  picks the `:clj` branch of a reader conditional, matching kondo's effective `:lang :clj` view."
+  picks the `:clj` branch of a reader conditional, matching kondo's effective `:lang :clj` view,
+  and `*default-data-reader-fn*` preserves unknown tagged literals so a custom tag in metadata or
+  a `#_` discard never prevents reading the `ns` clauses."
   [text]
-  (binding [*read-eval* false]
+  (binding [*read-eval* false
+            *default-data-reader-fn* tagged-literal]
     (try
       (let [form (read-string read-options text)]
         (when-not (= form ::eof)
@@ -40,7 +43,7 @@
   [source-str]
   (when (string? source-str)
     (let [form (read-first-form source-str)]
-      (when (and (seq? form) (= 'ns (first form)))
+      (when (and (seq? form) (#{'ns 'clojure.core/ns} (first form)))
         form))))
 
 (defn- ->ns-clauses

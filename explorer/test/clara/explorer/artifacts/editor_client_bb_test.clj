@@ -503,6 +503,63 @@
         (is (= (jvm-provenance selection (provenance qualified))
                (jvm-provenance selection (provenance static))))))))
 
+(deftest editor-client-static-resolution-local-and-aliased-loan-auto-keyword-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [single-selection {:root (registry-root)
+                            :units [{:repo "loan-app-ruleset"}]}
+          loan-doc-ns "clara.explorer.test.rules.loan-doc-rules"
+          loan-app-ns "clara.explorer.test.rules.loan-app-rules"
+          loan-doc-ns-form "(ns clara.explorer.test.rules.loan-doc-rules)"
+          loan-app-ns-form "(ns clara.explorer.test.rules.loan-app-rules
+                              (:require [clara.explorer.test.rules.loan-doc-rules :as ldr]))"
+          producer (str loan-doc-ns "/summarize-doc-verification")
+          consumer (str loan-doc-ns "/record-doc-verification-summary")
+          query (str loan-app-ns "/find-doc-verification-summary")
+          fq-type (str ":" loan-doc-ns "/doc-verification-summary")]
+      (testing "same-ns local `::` keyword on LHS resolves to its producer, bb = JVM"
+        (let [qualified {:production consumer :side :lhs :token fq-type}
+              static {:production consumer
+                      :side :lhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-doc-ns-form
+                      :token "::doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :producer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [producer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static)))))
+      (testing "same-ns local `::` keyword on RHS resolves to its consumers, bb = JVM"
+        (let [qualified {:production producer :side :rhs :token fq-type}
+              static {:production producer
+                      :side :rhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-doc-ns-form
+                      :token "::doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :consumer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [query consumer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static)))))
+      (testing "cross-ns aliased `::ldr/` keyword on query LHS resolves to its producer, bb = JVM"
+        (let [qualified {:production query :side :lhs :token fq-type}
+              static {:production query
+                      :side :lhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-app-ns-form
+                      :token "::ldr/doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :producer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [producer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static))))))))
+
 (deftest editor-client-static-resolution-alias-constructor-test
   (if-not (runnable?)
     (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")

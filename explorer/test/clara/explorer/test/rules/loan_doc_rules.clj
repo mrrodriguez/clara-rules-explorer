@@ -219,3 +219,15 @@
   =>
   (r/insert! (with-meta {:count ?count}
                {:type :doc-check-count-satisfies-min})))
+
+(r/defrule summarize-doc-verification
+  {:clara-rules/insert-types [::doc-verification-summary]}
+  [DocumentCheck (= ?app-id app-id) (= ?status status)]
+  =>
+  (r/insert! (with-meta {:app-id ?app-id :status ?status}
+               {:type ::doc-verification-summary})))
+
+(r/defrule record-doc-verification-summary
+  [?summary <- ::doc-verification-summary]
+  =>
+  (when ?summary nil))

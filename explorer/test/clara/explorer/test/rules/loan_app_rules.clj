@@ -1,7 +1,7 @@
 (ns clara.explorer.test.rules.loan-app-rules
   (:require [clara.rules :as r]
             [clara.rules.accumulators :as acc]
-            [clara.explorer.test.rules.loan-doc-rules])
+            [clara.explorer.test.rules.loan-doc-rules :as ldr])
   (:import
    [clara.explorer.test.rules.loan_app_facts
     Application
@@ -89,3 +89,9 @@
 (r/defquery find-app-outcome
   [?app-id]
   [?outcome <- ApplicationOutcome (= ?app-id app-id)])
+
+(r/defquery find-doc-verification-summary
+  [?app-id]
+  [?summary <- ::ldr/doc-verification-summary
+   [{:keys [app-id]}]
+   (= ?app-id app-id)])
