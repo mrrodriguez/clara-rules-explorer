@@ -428,7 +428,7 @@ function M.visit(bufnr)
       vim.notify(reason or "clara-explorer: cannot locate production", vim.log.levels.WARN)
       return
     end
-    jump.show(location, target)
+    jump.show(location, target, { keep_window = true })
   end)
 end
 

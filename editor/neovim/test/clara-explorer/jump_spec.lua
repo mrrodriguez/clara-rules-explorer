@@ -363,7 +363,7 @@ describe("jump.project_dir", function()
     local path = write_file(project .. "/src/my/ns.clj", { "(ns my.ns)" })
     local buf = buffer_visiting(path, { "(ns my.ns)" })
     -- `buffer_visiting` makes a `nofile` buffer.  `vim.fs.root` answers the
-    -- process cwd for such a buffer, so its own name has to be used.
+    -- process cwd for such a buffer, so its own path has to be used.
     assert.are.same("nofile", vim.bo[buf].buftype)
     with_restore(jump, "project_dir_cache", nil, function()
       local got
@@ -373,20 +373,46 @@ describe("jump.project_dir", function()
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 
-  it("caches the REPL's answer so it is asked once per session", function()
+  it("returns nil for unnamed and URI buffers instead of resolving against process cwd", function()
+    local names = { "", "clara-explorer://provenance", "zipfile:///repo/lib.jar::my/ns.clj", "term://.//1:sh" }
+    for _, name in ipairs(names) do
+      local buf = vim.api.nvim_create_buf(false, true)
+      if name ~= "" then vim.api.nvim_buf_set_name(buf, name) end
+      with_restore(jump, "project_dir_cache", nil, function()
+        local got = "unset"
+        jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) got = dir end)
+        assert.is_nil(got, name)
+      end)
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end)
+
+  it("caches the REPL's answer while connected, and ignores a stale cache once disconnected", function()
+    local project = scratch("project-dir/offline-after-cache")
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local path = write_file(project .. "/src/my/ns.clj", { "(ns my.ns)" })
+    local buf = buffer_visiting(path, { "(ns my.ns)" })
     local asked = 0
     with_restore(jump, "project_dir_cache", nil, function()
-      jump.project_dir(0, function(opts)
-        asked = asked + 1
-        opts.on_value([["/repl/project"]])
-      end, function(dir) assert.are.same("/repl/project", dir) end)
-      jump.project_dir(
-        0,
-        function() error("must use the cache") end,
-        function(dir) assert.are.same("/repl/project", dir) end
-      )
+      with_restore(conjure, "connected", function() return true end, function()
+        jump.project_dir(0, function(opts)
+          asked = asked + 1
+          opts.on_value([["/repl/project"]])
+        end, function(dir) assert.are.same("/repl/project", dir) end)
+        jump.project_dir(
+          0,
+          function() error("must use the cache") end,
+          function(dir) assert.are.same("/repl/project", dir) end
+        )
+      end)
+      with_restore(conjure, "connected", function() return false end, function()
+        local offline_dir
+        jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) offline_dir = dir end)
+        assert.are.same(project, offline_dir)
+      end)
     end)
     assert.are.same(1, asked)
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
 
@@ -482,6 +508,32 @@ describe("jump.show", function()
     )
     assert.are.same(win_a, vim.api.nvim_get_current_win())
     assert.are.same({ 2, 0 }, vim.api.nvim_win_get_cursor(0))
+    vim.cmd("only")
+  end)
+
+  it("opens an unvisited file in the current window unless keep_window preserves a split", function()
+    local a, win_a = two_windows("j-split")
+    local win_b = vim.api.nvim_get_current_win()
+    local extra = scratch("j-split-targets")
+    local c = write_file(extra .. "/c.clj", { "(ns c)", "(r/defrule rule-c [A] => 1)" })
+    with_restore(
+      vim,
+      "notify",
+      function() end,
+      function() jump.show({ path = c, line = 2 }, { name = "c/rule-c", ns = "c" }) end
+    )
+    assert.are.same(win_b, vim.api.nvim_get_current_win(), "navigate stays in the current split")
+    assert.are.same(a, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_a)), "neighbor split is untouched")
+
+    local d = write_file(extra .. "/d.clj", { "(ns d)", "(r/defrule rule-d [A] => 1)" })
+    with_restore(
+      vim,
+      "notify",
+      function() end,
+      function() jump.show({ path = d, line = 2 }, { name = "d/rule-d", ns = "d" }, { keep_window = true }) end
+    )
+    assert.are.same(win_a, vim.api.nvim_get_current_win(), "keep_window opens in the previous window")
+    assert.are.same(c, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_b)), "the view split stays in place")
     vim.cmd("only")
   end)
 

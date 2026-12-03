@@ -8,8 +8,9 @@
 --      loaded from a checkout that is not on the classpath), then an open
 --      buffer whose own `ns` form names the namespace, then the source roots.
 --   2. *show* — push the jump list, choose the window (one already showing the
---      file, else the previous window so a provenance split stays in place),
---      open the file, and jump to the reported line or search for the form.
+--      file, else the previous window when jumping from the provenance split,
+--      else the current window), open the file, and jump to the reported line
+--      or search for the form.
 --
 -- Navigate's var-backed targets keep Conjure's `def-str` (the picker runs from
 -- the source buffer, where Conjure can resolve its client); the provenance view
@@ -140,9 +141,10 @@ local function open_source(path)
   return false
 end
 
---- The window to show a located file in: the one already showing it, else the
--- previous window (so a provenance split stays where it is).
-local function navigation_window(path)
+--- The window to show a located file in: one already showing it, else — when
+-- KEEP_WINDOW asks to preserve the current split (the provenance view) — the
+-- previous window, else the current window.
+local function navigation_window(path, keep_window)
   local file = file_path(path)
   if file then
     local buf = vim.fn.bufnr(file)
@@ -151,8 +153,10 @@ local function navigation_window(path)
       if win ~= -1 then return win end
     end
   end
-  local ok, nr = pcall(vim.fn.winnr, "#")
-  if ok and nr and nr > 0 then return vim.fn.win_getid(nr) end
+  if keep_window then
+    local ok, nr = pcall(vim.fn.winnr, "#")
+    if ok and nr and nr > 0 then return vim.fn.win_getid(nr) end
+  end
   return vim.api.nvim_get_current_win()
 end
 
@@ -369,24 +373,27 @@ function M.clear_caches() M.project_dir_cache = nil end
 
 local PROJECT_MARKERS = { "deps.edn", "project.clj", "bb.edn", ".git" }
 
---- The project root of BUFNR, from its own file name, or nil.
--- Uses the buffer's *name*, not the buffer number: `vim.fs.root` answers the
--- process cwd for any buffer whose `buftype` is non-empty (a named `nofile`
--- buffer, a scratch Clojure buffer), which would silently search the wrong tree.
+--- The project root of BUFNR, from its own file path, or nil.
+-- Uses the buffer's filesystem path (`file_path` of its name), not the buffer
+-- number or raw name: `vim.fs.root` answers the process cwd both for a buffer
+-- whose `buftype` is non-empty and for a URI buffer name (`clara-explorer://…`,
+-- `zipfile:…`, `term://…`), which would silently search the wrong tree.
 local function project_root_of_buffer(bufnr)
   if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then return nil end
-  local name = vim.api.nvim_buf_get_name(bufnr)
-  if name == "" then return nil end
-  return vim.fs.root(name, PROJECT_MARKERS)
+  local path = file_path(vim.api.nvim_buf_get_name(bufnr))
+  if not path then return nil end
+  return vim.fs.root(path, PROJECT_MARKERS)
 end
 
 --- The REPL's project directory, for the default source root.
 -- Asks the REPL itself (`user.dir`, the JVM's working directory, matching
 -- Emacs's `nrepl-project-dir`) through ORIGIN_BUFNR, and falls back to the
--- origin buffer's project root when there is no usable REPL.  Calls `cb(dir)`
--- with the directory or nil.
+-- origin buffer's project root when there is no usable REPL.  The cached REPL
+-- answer counts only while a session is connected, so disconnecting never pins
+-- offline jumps in another repo to the old REPL's tree.  Calls `cb(dir)` with
+-- the directory or nil.
 function M.project_dir(origin_bufnr, eval_edn, cb)
-  if M.project_dir_cache then
+  if M.project_dir_cache and conjure.connected() then
     cb(M.project_dir_cache)
     return
   end
@@ -572,11 +579,15 @@ local function first_nonblank_col(line)
 end
 
 --- Show a located source: push the jump, choose the window, open it, and jump to
--- the reported line or search for the production form.  A path that cannot be
+-- the reported line or search for the production form.  `opts.keep_window`
+-- preserves the current split (the provenance view) by preferring the previous
+-- window when no window already shows PATH; ordinary navigate jumps stay in the
+-- current window instead of clobbering a neighbor split.  A path that cannot be
 -- opened is refused before anything moves; if opening fails anyway, the origin
 -- window is restored and nothing is searched.  A failed search restores the
 -- view, so a jump that does not land leaves point where it was.
-function M.show(location, target)
+function M.show(location, target, opts)
+  opts = opts or {}
   local path = location and location.path
   if not openable(path) then
     vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
@@ -584,7 +595,7 @@ function M.show(location, target)
   end
   local origin = vim.api.nvim_get_current_win()
   M.push_jump()
-  local win = navigation_window(path)
+  local win = navigation_window(path, opts.keep_window)
   if win and win ~= vim.api.nvim_get_current_win() then pcall(vim.api.nvim_set_current_win, win) end
   local opened, ok = pcall(open_source, path)
   if not ok or not opened then

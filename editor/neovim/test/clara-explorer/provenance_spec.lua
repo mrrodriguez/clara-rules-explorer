@@ -5,6 +5,7 @@
 
 local conjure = require("clara-explorer.conjure")
 local edn = require("clara-explorer.edn")
+local jump = require("clara-explorer.jump")
 local provenance = require("clara-explorer.provenance")
 
 local function with_restore(tbl, key, stub, fn)
@@ -677,6 +678,22 @@ describe("provenance view", function()
     vim.api.nvim_buf_delete(buffer(), { force = true })
     assert.has_no.errors(function() cb(production("x/alpha", { fact_type("U", "U", {}) })) end)
     assert.are.same(-1, buffer())
+  end)
+
+  it("P7 visit locates through the origin buffer and shows with keep_window", function()
+    local origin = vim.api.nvim_create_buf(false, true)
+    open_with(fact_type("T", "T", { production("x/alpha") }), nil, origin)
+    cursor_on("alpha x")
+    local located_opts, show_opts
+    with_restore(jump, "locate", function(_, opts, cb)
+      located_opts = opts
+      cb({ path = "/repo/src/x.clj", line = 4 })
+    end, function()
+      with_restore(jump, "show", function(_, _, opts) show_opts = opts end, function() provenance.visit(buffer()) end)
+    end)
+    assert.are.same(origin, located_opts.origin_bufnr)
+    assert.are.same({ keep_window = true }, show_opts)
+    vim.api.nvim_buf_delete(origin, { force = true })
   end)
 
   it("P7 a stale row asks for a refresh, and a fact-type row is not a jump target", function()
