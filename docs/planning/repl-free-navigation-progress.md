@@ -250,8 +250,10 @@ REPL resolution still wins.
   offline `clara-explorer--context` case (buffer `ns` form + whole tuple token).
 - **V** — `bb_transport_spec.lua` (V1 navigate and provenance offline, V2 no probe offline, V3 raw
   token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases, a stale probe result
-  no longer outliving the session, offline `init.context` namespace fallback) and `jump_spec.lua`
-  (V5: metadata, docstring, reader conditionals, and a commented-out form).
+  no longer outliving the session, offline `init.context` namespace fallback, the navigate result
+  handler receiving the source buffer) and `jump_spec.lua` (V5: metadata, docstring, reader
+  conditionals, and a commented-out form; plus the offline first jump locating a file that is not
+  already open from the origin buffer's project, and `project_dir`'s name-based fallback).
 - **Grammar** — `ns_form_reader_test.clj` pins the shared reader directly (libspec shapes incl.
   symbol subs and nesting, refer forms, both `:import` shapes, `:refer-clojure` clauses,
   docstring/attr-map, `:clj` reader conditionals, bad input, class-name helpers). Both projections
@@ -290,6 +292,14 @@ were vetted before any change. What landed:
 - **Neovim**: `effective_transport` reads the probe cache only while a session is connected (a
   stale `"nrepl"` no longer outlives a disconnect), and `init.context` falls back to the buffer's
   own `ns` form when Conjure is unloaded.
+- **Neovim offline first jump** (found while closing rev-1 3.2's T6 gap): `init.handle_result` never
+  forwarded the source buffer, so an offline jump had no origin for its default source root and
+  could only find a production whose file was already open — the first jump to another file failed
+  with "cannot locate". `navigate` now passes the buffer, and `jump.locate` defaults
+  `origin_bufnr` to the current buffer (the picker runs from the source buffer). `jump.project_dir`'s
+  fallback also derives the project root from the buffer *name*: `vim.fs.root` answers the process
+  cwd for a buffer with a non-empty `buftype`, so a named non-file buffer would search the wrong
+  tree.
 - **Standards and docs**: bare-noun test helpers renamed; lazy sequences and a lazy `filter`
   returned as concrete collections; dead `ns`-clause guards removed; core-var shadowing, an inverted
   binding, `str` vs `format`, and a type-hint placement fixed; plan matrix labels and cross-file

@@ -168,8 +168,11 @@ describe("init.handle_result dispatch", function()
       function(target, opts)
         assert.are.same("a/b", target.name)
         assert.are.same("caller.ns", opts.caller_ns)
+        assert.are.same(7, opts.origin_bufnr)
       end,
-      function() init.handle_result({ direction = "producer", type = "X", targets = { { name = "a/b" } } }, "caller.ns") end
+      function()
+        init.handle_result({ direction = "producer", type = "X", targets = { { name = "a/b" } } }, "caller.ns", 7)
+      end
     )
   end)
 

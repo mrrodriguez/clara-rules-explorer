@@ -673,6 +673,26 @@ describe("init.navigate bb dispatch", function()
     assert.truthy(seen_input:find(':token "Doc"', 1, true))
   end)
 
+  it("passes the source buffer to the result handler so an offline jump can locate the file", function()
+    local captured
+    with_bb_nav_env({
+      resolve_token = function(o) o.on_resolved("fq.Doc") end,
+      bb_selection = function(cb) cb("{sel}") end,
+      bb_eval = function(_sel, _input, cb)
+        cb({ direction = "producer", type = "T", targets = { { name = "a/b" } } }, nil)
+      end,
+    }, function()
+      with_restore(
+        init,
+        "handle_result",
+        function(_, caller_ns, origin_bufnr) captured = { caller_ns = caller_ns, origin_bufnr = origin_bufnr } end,
+        function() init.navigate("lhs") end
+      )
+    end)
+    assert.are.same("ns", captured.caller_ns)
+    assert.are.same(1, captured.origin_bufnr)
+  end)
+
   it("relays a decoded :error result", function()
     local notified
     with_bb_nav_env({

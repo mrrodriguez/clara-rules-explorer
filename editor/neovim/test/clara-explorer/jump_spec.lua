@@ -233,6 +233,38 @@ describe("jump.locate", function()
     assert.are.same({ path = file }, location)
   end)
 
+  it("offline, derives the default source root from the origin buffer's project", function()
+    local root = scratch("offline-root/checkouts")
+    local project = root .. "/project-a"
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local origin_path = write_file(project .. "/src/other_app/core.clj", { "(ns other-app.core)" })
+    local target_path = write_file(project .. "/src/my_app/rules.clj", {
+      "(ns my-app.rules)",
+      "(r/defrule my-rule [A] => 1)",
+    })
+    local target = { name = "my-app.rules/my-rule", ns = "my-app.rules" }
+    -- The origin visits a *different* file, so the open-buffer step cannot answer
+    -- and the source-root walk has to find the target on its own.
+    local origin = buffer_visiting(origin_path, { "(ns other-app.core)" })
+    vim.api.nvim_set_current_buf(origin)
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(vim.g, "clara_explorer_source_roots", nil, function()
+        with_restore(jump, "project_dir_cache", nil, function()
+          local location, reason
+          jump.locate(target, {}, function(loc, why)
+            location, reason = loc, why
+          end)
+          assert.is_nil(reason)
+          assert.are.same({ path = target_path }, location)
+          local explicit
+          jump.locate(target, { origin_bufnr = origin }, function(loc) explicit = loc end)
+          assert.are.same({ path = target_path }, explicit, "an explicit origin answers the same")
+        end)
+      end)
+    end)
+    vim.api.nvim_buf_delete(origin, { force = true })
+  end)
+
   it("J3 uses an open buffer whose ns form names the namespace when the REPL fails", function()
     local dir = scratch("j3")
     local path = write_file(dir .. "/src/my/ns.clj", { "(ns my.ns)" })
@@ -321,6 +353,40 @@ describe("jump.locate", function()
   it("reports a missing target", function()
     local _, reason = locate(nil, function() end)
     assert.truthy(reason:find("cannot resolve source", 1, true))
+  end)
+end)
+
+describe("jump.project_dir", function()
+  it("offline, falls back to the origin buffer's project root, even for a named non-file buffer", function()
+    local project = scratch("project-dir/proj")
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local path = write_file(project .. "/src/my/ns.clj", { "(ns my.ns)" })
+    local buf = buffer_visiting(path, { "(ns my.ns)" })
+    -- `buffer_visiting` makes a `nofile` buffer.  `vim.fs.root` answers the
+    -- process cwd for such a buffer, so its own name has to be used.
+    assert.are.same("nofile", vim.bo[buf].buftype)
+    with_restore(jump, "project_dir_cache", nil, function()
+      local got
+      jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) got = dir end)
+      assert.are.same(project, got)
+    end)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("caches the REPL's answer so it is asked once per session", function()
+    local asked = 0
+    with_restore(jump, "project_dir_cache", nil, function()
+      jump.project_dir(0, function(opts)
+        asked = asked + 1
+        opts.on_value([["/repl/project"]])
+      end, function(dir) assert.are.same("/repl/project", dir) end)
+      jump.project_dir(
+        0,
+        function() error("must use the cache") end,
+        function(dir) assert.are.same("/repl/project", dir) end
+      )
+    end)
+    assert.are.same(1, asked)
   end)
 end)
 

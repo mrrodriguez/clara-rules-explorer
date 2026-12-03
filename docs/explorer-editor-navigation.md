@@ -136,8 +136,11 @@ Targets are productions. Jump to a target means opening the file at the
 2. **Non-var navigate targets, and every provenance-view jump** — locate the
    source first, then show it. The editor asks the connected REPL for the
    loaded var's location (`:file` plus `:line`); when that is empty it uses an
-   open buffer whose `ns` form names the namespace; then the configured source
-   roots. Neovim spells this *locate → show*; Emacs's
+   open buffer whose `ns` form names the namespace; then the source roots.
+   With no REPL the default source root is the origin buffer's project —
+   specifically its parent directory — so a jump still finds a file that is
+   not open yet, whether it lives in the current checkout or a sibling one.
+   Neovim spells this *locate → show*; Emacs's
    `clara-explorer--jump-to-production` is the same order. Only a found
    location is displayed, selected, or pushed. An empty namespace path is
    never opened, so a namespace loaded from outside the classpath (e.g. a

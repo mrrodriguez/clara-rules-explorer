@@ -369,6 +369,17 @@ function M.clear_caches() M.project_dir_cache = nil end
 
 local PROJECT_MARKERS = { "deps.edn", "project.clj", "bb.edn", ".git" }
 
+--- The project root of BUFNR, from its own file name, or nil.
+-- Uses the buffer's *name*, not the buffer number: `vim.fs.root` answers the
+-- process cwd for any buffer whose `buftype` is non-empty (a named `nofile`
+-- buffer, a scratch Clojure buffer), which would silently search the wrong tree.
+local function project_root_of_buffer(bufnr)
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then return nil end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then return nil end
+  return vim.fs.root(name, PROJECT_MARKERS)
+end
+
 --- The REPL's project directory, for the default source root.
 -- Asks the REPL itself (`user.dir`, the JVM's working directory, matching
 -- Emacs's `nrepl-project-dir`) through ORIGIN_BUFNR, and falls back to the
@@ -379,13 +390,7 @@ function M.project_dir(origin_bufnr, eval_edn, cb)
     cb(M.project_dir_cache)
     return
   end
-  local function fallback()
-    local root
-    if origin_bufnr and vim.api.nvim_buf_is_valid(origin_bufnr) then
-      root = vim.fs.root(origin_bufnr, PROJECT_MARKERS)
-    end
-    cb(root)
-  end
+  local function fallback() cb(project_root_of_buffer(origin_bufnr)) end
   eval_edn({
     code = '(System/getProperty "user.dir")',
     origin_bufnr = origin_bufnr,
@@ -482,7 +487,10 @@ end
 --- Locate production TARGET without displaying or selecting anything.
 -- Calls `cb(location)` with `{path = …}` or `{path = …, line = …}`, or
 -- `cb(nil, reason)` when nothing found it.  `opts` carries `origin_bufnr` (the
--- buffer whose REPL answers) and an optional `eval_edn` for tests.
+-- buffer whose REPL answers and whose project supplies the default source
+-- root) and an optional `eval_edn` for tests.  `origin_bufnr` defaults to the
+-- current buffer: navigate's picker runs from the source buffer, which is the
+-- one the jump started in.
 --
 -- Order: the REPL's var metadata and resource (step 1), an already-open buffer
 -- whose `ns` form names the namespace (step 2), then the source roots (step 3).
@@ -493,6 +501,7 @@ end
 function M.locate(target, opts, cb)
   opts = opts or {}
   local eval_edn = opts.eval_edn or repl_eval
+  local origin_bufnr = opts.origin_bufnr or vim.api.nvim_get_current_buf()
   local ns = target and target.ns
   local name = target and target.name
   cb = cb or function() end
@@ -506,7 +515,7 @@ function M.locate(target, opts, cb)
       cb({ path = open })
       return
     end
-    M.project_dir(opts.origin_bufnr, eval_edn, function(project)
+    M.project_dir(origin_bufnr, eval_edn, function(project)
       local found = source_root_file(ns, M.source_roots(project))
       if found then
         cb({ path = found })
@@ -524,7 +533,7 @@ function M.locate(target, opts, cb)
 
   eval_edn({
     code = M.source_loc_code(ns, name),
-    origin_bufnr = opts.origin_bufnr,
+    origin_bufnr = origin_bufnr,
     on_value = function(value)
       local ok, decoded = pcall(edn.decode, value)
       local file = ok and type(decoded) == "table" and decoded.file or nil
