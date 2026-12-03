@@ -501,6 +501,7 @@
    ":doc-check-count-min"
    ":doc-check-count-satisfies-min"
    ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+   ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"
    "clara.explorer.test.rules.loan_app_facts.IdentityCheck"
    "clara.explorer.test.rules.loan_app_facts.FraudCheck"
    "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome"])

@@ -1,4 +1,7 @@
-{":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary" {:ns "clara.explorer.test.rules.loan-doc-rules",
+{":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit" {:ns "clara.explorer.test.rules.loan-doc-rules",
+  :name ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit",
+  :ancestors []},
+ ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary" {:ns "clara.explorer.test.rules.loan-doc-rules",
   :name ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary",
   :ancestors []},
  ":compliance-review-result" {:ns nil, :name ":compliance-review-result", :ancestors []},

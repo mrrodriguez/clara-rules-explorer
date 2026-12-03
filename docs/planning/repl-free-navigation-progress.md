@@ -206,7 +206,7 @@ below, including an unloaded caller namespace on the JVM (B2).
 | `static-resolution-test` (the N-matrix) | 7 tests / 16 assertions green |
 | `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
 | `editor-client-bb-test` (class, constructor, `::alias/kw`, alias-qualified constructor, static `::` tuple, same-ns and cross-ns `::` over `rules-annos/loan-app-ruleset`) | green |
-| `cd explorer && make test` | **608 tests / 4061 assertions, 0 failures** |
+| `cd explorer && make test` | **608 tests / 4068 assertions, 0 failures** |
 | `make lint` | 0 errors, 0 warnings |
 | `make reflection-check` | passed |
 | `make format-check` | passed |
@@ -365,8 +365,11 @@ The demo rulesets and their checked-in artifacts now exercise the keyword path e
 `loan-doc-rules` has a same-ns `::doc-verification-summary` producer (`summarize-doc-verification`,
 inserted through `with-meta`) and consumer (`record-doc-verification-summary`), and
 `loan-app-rules` a cross-ns `::ldr/doc-verification-summary` consumer
-(`find-doc-verification-summary`). `make regen-artifacts` / `make regen-fixture` were re-run and the
-composition, graph, and API snapshot expectations updated. Those are fixtures, not a fix: navigation
+(`find-doc-verification-summary`). The consumer is deliberately also a producer: it inserts
+`::doc-verification-audit`, which nothing consumes yet, so one rule is a consumer and a sink
+producer at once and the fact-type index carries an unconsumed keyword type.
+`make regen-artifacts` / `make regen-fixture` were re-run and the composition, graph, and API
+snapshot expectations updated. Those are fixtures, not a fix: navigation
 matches the expanded keyword in both the analysis and the editor's token, so a project whose own
 unit carries no `:inserted-by-rules` for the expanded type still reports "no producer of
 `:<ns>/<name>`" — which is a provenance/annotation gap, not a `::` resolution one. An error naming

@@ -228,9 +228,11 @@
                {:type ::doc-verification-summary})))
 
 (r/defrule record-doc-verification-summary
+  {:clara-rules/insert-types [::doc-verification-audit]}
   [?summary <- ::doc-verification-summary]
   =>
-  ;; A consumer with no output of its own: this rule exists so that the
-  ;; same-namespace `::doc-verification-summary` has a consumer here, for the
-  ;; navigation and provenance fixtures.
-  (when ?summary nil))
+  ;; Consumes the same-namespace `::doc-verification-summary` (the fixture for a
+  ;; local `::` consumer) and produces `::doc-verification-audit`, which nothing
+  ;; consumes yet — so this rule is a consumer and a sink producer at once.
+  (r/insert! (with-meta {:app-id (:app-id ?summary) :status (:status ?summary)}
+               {:type ::doc-verification-audit})))

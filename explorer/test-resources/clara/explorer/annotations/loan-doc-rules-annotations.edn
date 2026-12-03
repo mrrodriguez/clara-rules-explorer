@@ -346,7 +346,22 @@
                    "clara.explorer.test.rules.loan-doc-rules:-:8a786e23:0"}],
                  :resolution :none}},
   "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary"
-  #:clara-rules{:no-output-types true},
+  #:clara-rules{:dynamic-insert-types-detected
+                {:callsites
+                 [{:source-str
+                   "(with-meta {:app-id (:app-id ?summary), :status (:status ?summary)} {:type :clara.explorer.test.rules.loan-doc-rules/doc-verification-audit})",
+                   :ns-name-sym
+                   clara.explorer.test.rules.loan-doc-rules,
+                   :filename
+                   "clara/explorer/test/rules/loan_doc_rules.clj",
+                   :status :none,
+                   :via
+                   {:boundary-var-name-sym clara.rules/insert!,
+                    :boundary-in-var
+                    clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary},
+                   :callsite-id
+                   "clara.explorer.test.rules.loan-doc-rules:-:250a272b:0"}],
+                 :resolution :none}},
   "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"
   #:clara-rules{:dynamic-insert-types-detected
                 {:callsites
