@@ -145,6 +145,11 @@ describe("jump.ns_name_from_text", function()
     function() assert.are.same("my.ns", jump.ns_name_from_text(";; (ns old.ns)\n(ns my.ns)")) end
   )
 
+  it(
+    "reads a `clojure.core/ns` form",
+    function() assert.are.same("my.ns", jump.ns_name_from_text("(clojure.core/ns my.ns)")) end
+  )
+
   it("returns nil when there is no ns form", function()
     assert.is_nil(jump.ns_name_from_text("(+ 1 2)"))
     assert.is_nil(jump.ns_name_from_text(nil))
@@ -178,6 +183,29 @@ describe("jump.ns_form_from_text", function()
   it(
     "skips a commented-out ns form",
     function() assert.are.same("(ns my.ns)", jump.ns_form_from_text(";; (ns old.ns)\n(ns my.ns)\n(def x 1)")) end
+  )
+
+  it("reads an indented and a `clojure.core/ns` header", function()
+    assert.are.same("(ns my.ns)", jump.ns_form_from_text("  (ns my.ns)\n(def x 1)"))
+    assert.are.same("(clojure.core/ns my.ns)", jump.ns_form_from_text("(clojure.core/ns my.ns)"))
+  end)
+
+  it("rejects a match inside a string, a comment, or a nested form", function()
+    local text = table.concat({
+      '"not an ns:',
+      '  (ns fake.ns)"',
+      ";; (ns also.fake)",
+      "(comment (ns nested.ns))",
+      "(ns real.ns)",
+    }, "\n")
+    assert.are.same("(ns real.ns)", jump.ns_form_from_text(text))
+    assert.is_nil(jump.ns_form_from_text('"only a string: (ns fake.ns)"'))
+    assert.is_nil(jump.ns_form_from_text("(comment (ns nested.ns))"))
+  end)
+
+  it(
+    "returns nil for an unclosed form",
+    function() assert.is_nil(jump.ns_form_from_text("(ns unclosed.ns (:require [a.b :as b])")) end
   )
 
   it("returns nil when there is no ns form", function()

@@ -9,10 +9,18 @@
 
 ;;; Commentary:
 ;;
-;; Editor navigation over a live CIDER REPL running the Clara Rules Explorer
-;; server.  Point at a fact type in a defrule/defquery and jump to its producer
-;; (LHS) or consumer (RHS), using the dependency graph the server has already
-;; computed; or open an expandable producer/consumer provenance tree around it.
+;; Editor navigation over the Clara Rules Explorer analysis.  Point at a fact
+;; type in a defrule/defquery and jump to its producer (LHS) or consumer (RHS),
+;; using the dependency graph the server has already computed; or open an
+;; expandable producer/consumer provenance tree around it.
+;;
+;; The graph comes from a CIDER REPL running the explorer server, or — with no
+;; REPL at all — from the artifacts those REPLs persisted, read by
+;; `editor-client.bb'.  `clara-explorer-transport' picks between them: `auto'
+;; uses the REPL when the connected session has an explorer system and the
+;; persisted artifacts otherwise, and either can be forced.  Offline, the raw
+;; token is sent with the buffer's own `ns' form, which the backend resolves
+;; against (`clara.explorer.server.ns-form').
 ;;
 ;; All semantics live in `clara.explorer.server.client/navigate` and
 ;; `clara.explorer.server.client/fact-type-provenance` (Clojure); this file is
@@ -37,7 +45,7 @@
 
 ;; `clojure-mode' is a soft dependency: the default source root falls back to
 ;; `clojure-project-dir' only when `project-current' has no answer, and the
-;; Tier-1 test tier stubs the feature.
+;; Tier-1 test tier only `provide's the feature name (so `require' cannot fail).
 (declare-function clojure-project-dir "clojure-mode" (&optional dir))
 
 (unless (or (featurep 'cider) (ignore-errors (require 'cider nil t)))
@@ -804,7 +812,13 @@ Used for RHS and global cases where LHS-structure is not applicable."
 Sent with every query as `:ns-form', connected or not: the backend resolves a
 raw token from it when the REPL could not, and ignores it when the token is
 already qualified (see `clara.explorer.server.ns-form').  The text is taken
-from the buffer, so an unsaved `ns' form counts."
+from the buffer, so an unsaved `ns' form counts.
+
+The form's start is captured before the scan, and `forward-sexp' runs hook-free
+(`forward-sexp-function' bound to nil), so nothing here depends on match data:
+a structural-editing package's own `forward-sexp-function' scans with regexps of
+its own, and match data read after it describes that package's last hit rather
+than this `ns' form."
   (save-excursion
     (save-restriction
       (widen)
@@ -821,8 +835,7 @@ from the buffer, so an unsaved `ns' form counts."
               (when-let* ((end (save-excursion
                                  (goto-char beg)
                                  (ignore-errors (forward-sexp 1) (point)))))
-                (when (> end beg)
-                  (setq found (buffer-substring-no-properties beg end)))))))
+                (setq found (buffer-substring-no-properties beg end))))))
         found))))
 
 (defun clara-explorer--context ()
@@ -832,26 +845,28 @@ from the buffer, so an unsaved `ns' form counts."
 
    The caller namespace comes from the buffer's own `ns' form even with no
    connection (`cider-get-ns-name'), so an offline query still names its
-   namespace and its enclosing production."
-  (let* ((enclosing (let ((forward-sexp-function nil))
-                      (clara-explorer--enclosing-production)))
-         (name (nth 0 enclosing))
-         (kind (nth 1 enclosing))
-         (form-start (nth 2 enclosing))
-         (caller-ns (when-let* ((ns (ignore-errors
-                                     (if (cider-connected-p)
-                                         (cider-current-ns)
-                                       (cider-get-ns-name)))))
-                      (substring-no-properties ns)))
-         (production (and name caller-ns
-                          (substring-no-properties (format "%s/%s" caller-ns name))))
-         (side (and form-start
-                    (let ((forward-sexp-function nil))
-                      (clara-explorer--side-at-point form-start))))
-         (token (let ((forward-sexp-function nil))
-                  (clara-explorer--token-at-point form-start side))))
-    (list :production production :kind kind :side side
-          :caller-ns caller-ns :token token)))
+   namespace and its enclosing production.
+
+   `forward-sexp-function' is bound to nil for all of it: the structural
+   parsers below pair `forward-sexp' with `down-list' and `backward-up-list',
+   which ignore that hook, so a structural-editing mode would otherwise scan by
+   a different grammar and overwrite match data on the way."
+  (let ((forward-sexp-function nil))
+    (let* ((enclosing (clara-explorer--enclosing-production))
+           (name (nth 0 enclosing))
+           (kind (nth 1 enclosing))
+           (form-start (nth 2 enclosing))
+           (caller-ns (when-let* ((ns (ignore-errors
+                                       (if (cider-connected-p)
+                                           (cider-current-ns)
+                                         (cider-get-ns-name)))))
+                        (substring-no-properties ns)))
+           (production (and name caller-ns
+                            (substring-no-properties (format "%s/%s" caller-ns name))))
+           (side (and form-start (clara-explorer--side-at-point form-start)))
+           (token (clara-explorer--token-at-point form-start side)))
+      (list :production production :kind kind :side side
+            :caller-ns caller-ns :token token))))
 
 ;; ---------------------------------------------------------------------------
 ;; Remote navigation
@@ -1299,7 +1314,7 @@ the command refuses instead of silently switching."
          (conn (and connected (ignore-errors (cider-current-repl 'infer 'ensure))))
          (transport (clara-explorer--effective-transport conn)))
     (when (and (eq transport 'nrepl) (not conn))
-      (user-error "Not connected to a CIDER REPL (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+      (user-error "No CIDER REPL buffer for this session (transport is nrepl; use `auto' or `bb' to navigate without one)"))
     (let* ((ctx (clara-explorer--context))
            (caller-ns (plist-get ctx :caller-ns))
            (token (plist-get ctx :token)))

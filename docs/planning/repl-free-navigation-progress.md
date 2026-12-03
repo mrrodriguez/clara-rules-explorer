@@ -150,10 +150,13 @@ Emacs:
 
 - `clara-explorer--prepare-query` resolves the transport before requiring a connection. `auto` with
   no connection resolves to bb without probing (`clara-explorer--server-available-p` returns nil
-  without one), `bb` runs the command with `:conn` nil, and a forced `nrepl` raises a `user-error`.
-  Token resolution runs only when connected.
-- `clara-explorer--ns-form-text` sends the buffer's first top-level `(ns …)` form (via
-  `forward-sexp`, so strings and comments inside it survive) as `:ns-form` on every query.
+  without one), `bb` runs the command with `:conn` nil, and a forced `nrepl` without a REPL buffer
+  raises a `user-error`. Token resolution runs only when a REPL buffer resolved, so a connected
+  session without one falls back to bb instead of resolving over nil.
+- `clara-explorer--ns-form-text` sends the buffer's first top-level `(ns …)` form (an indented
+  header and `(clojure.core/ns …)` both count; a match inside a string, comment, or nested form does
+  not) as `:ns-form` on every query. It scans hook-free — see §8 for why that matters under a
+  structural-editing mode.
 - `clara-explorer--context` falls back to `cider-get-ns-name` (the buffer's own `ns` form) when no
   REPL is connected, so an offline query still names its namespace and enclosing production.
 - The query carries `:origin` (the buffer). `clara-explorer--origin-buffer` is bound around result
@@ -202,14 +205,14 @@ below, including an unloaded caller namespace on the JVM (B2).
 | `ns-form-test` (the S-matrix) | 22 tests / 78 assertions green |
 | `static-resolution-test` (the N-matrix) | 7 tests / 16 assertions green |
 | `navigate-test`, `client-test` (+ the unloaded-namespace case) | green |
-| `editor-client-bb-test` (class, constructor, `::alias/kw`, alias-qualified constructor, static `::` tuple) | green |
-| `cd explorer && make test` | **607 tests / 4012 assertions, 0 failures** |
+| `editor-client-bb-test` (class, constructor, `::alias/kw`, alias-qualified constructor, static `::` tuple, same-ns and cross-ns `::` over `rules-annos/loan-app-ruleset`) | green |
+| `cd explorer && make test` | **608 tests / 4061 assertions, 0 failures** |
 | `make lint` | 0 errors, 0 warnings |
 | `make reflection-check` | passed |
 | `make format-check` | passed |
 | `CLJ_CONFIG=… make bb-smoke-test` | passed; `clara.explorer.ns-form-reader` and `clara.explorer.server.ns-form` both load under bb |
-| `cd editor/emacs && make test` (Tier 2, real deps) | 152 / 152 |
-| `make test-tier1` | 146 expected, 6 skipped (real-deps only) |
+| `cd editor/emacs && make test` (Tier 2, real deps) | 156 / 156 |
+| `make test-tier1` | 150 expected, 6 skipped (real-deps only) |
 | `make check-elisp` | passed |
 | `cd editor/neovim && mise exec -- make check` | format-check + lint (0 errors, 0 warnings) + 7 spec files green |
 
@@ -244,18 +247,22 @@ REPL resolution still wins.
   an alias-qualified constructor, and a static `::` tuple, each compared against the
   qualified-token answer in both runtimes; provenance for the keyword, tuple, and
   alias-constructor cases; the JVM
-  unloaded-namespace path in `client_test.clj`.
+  unloaded-namespace path in `client_test.clj`; and, over `rules-annos/loan-app-ruleset`,
+  a same-ns `::` keyword on the LHS and the RHS and a cross-ns `::alias/kw` on a query LHS,
+  again bb = JVM and static = qualified.
 - **E** — `clara-explorer-test.el`: E1, E2 (navigate + both provenance commands over a stubbed bb,
-  `:ns-form` present, no nREPL call), E3, E4, E5, plus the `ns-form-text` extraction test and an
-  offline `clara-explorer--context` case (buffer `ns` form + whole tuple token).
+  `:ns-form` present, no nREPL call), E3, E4, E5, plus the `ns-form-text` extraction test, an
+  offline `clara-explorer--context` case (buffer `ns` form + whole tuple token), and the
+  extraction/`::` cases under a match-data-clobbering `forward-sexp-function` (see pass 6).
 - **V** — `bb_transport_spec.lua` (V1 navigate and provenance offline, V2 no probe offline, V3 raw
   token + `:ns-form`, V4 forced-nREPL refusal, `require_transport` unit cases, a stale probe result
   no longer outliving the session, offline `init.context` namespace fallback, the navigate result
   handler receiving the source buffer) and `jump_spec.lua` (V5: metadata, docstring, reader
-  conditionals, and a commented-out form; plus the offline first jump locating a file that is not
-  already open from the origin buffer's project, `project_dir`'s `file_path`-guarded fallback and
-  connection-gated cache, and `show` keeping navigate in the current split while `keep_window`
-  preserves the provenance split).
+  conditionals, and a commented-out form, plus an indented header, a `(clojure.core/ns …)` header,
+  and rejection of a match inside a string, a comment, a nested form, or an unclosed form; plus
+  the offline first jump locating a file that is not already open from the origin buffer's
+  project, `project_dir`'s `file_path`-guarded fallback and connection-gated cache, and `show`
+  keeping navigate in the current split while `keep_window` preserves the provenance split).
 - **Grammar** — `ns_form_reader_test.clj` pins the shared reader directly (libspec shapes incl.
   symbol subs and nesting, refer forms, both `:import` shapes, `:refer-clojure` clauses,
   docstring/attr-map, `:clj` reader conditionals, bad input, class-name helpers). Both projections
@@ -314,3 +321,61 @@ Deliberately not changed: the single-`:fq-sym` limitation recorded in §6 (needs
 capability for an obscure ambiguity, so it is documented instead), and `resolved-answer?` keeps its
 shape-based contract — the untrusted shapes are decided one level up, in
 `untrusted-base-answer?` / `->token-state`.
+
+## 8. Pass 6 fixes
+
+### The Emacs `:ns-form` was truncated under a structural-editing mode
+
+Reported from a Spacemacs session: offline `::` fact types resolved to nothing. The cause was
+`clara-explorer--ns-form-text` reading `(match-beginning 0)` *after* `(forward-sexp 1)`. Match data
+is global Emacs state, and `forward-sexp` consults `forward-sexp-function` — under smartparens,
+`sp-forward-sexp` → `sp-get-thing`, whose `looking-at` / `sp--looking-back` / `match-string` calls
+leave match data on their own last hit. The extracted form was therefore truncated — reproducibly
+to `")"` under smartparens; a stale offset past the form's end signals `args-out-of-range` instead
+— so `clara.explorer.server.ns-form` read nothing, `::kw` stayed raw, and `navigate` answered "no
+fact type found under cursor …".
+
+Fixed by removing both dependencies: the `(` position is captured before any scanning, and the
+`ns` form is scanned with `forward-sexp-function` bound to nil (the same grammar `down-list` /
+`backward-up-list` use everywhere else in the file), while `syntax-ppss` rejects a match that is
+inside a string, inside a comment, or nested in another form. Indented headers and
+`(clojure.core/ns …)` are accepted. `clara-explorer--context` binds `forward-sexp-function` once
+around its whole body for the same reason, and `clara-explorer--prepare-query` gates token
+resolution on `conn` rather than on `cider-connected-p`, so a connected session with no REPL buffer
+falls back to bb instead of resolving over nil.
+
+The backend learned the other half: `clara.explorer.ns-form-reader/->ns-form` accepts
+`(clojure.core/ns …)`, and that namespace's private `read-first-form` binds
+`*default-data-reader-fn*` so an unknown tag in the `ns` metadata (or in a form `#_` discards)
+reads as a `tagged-literal` instead of failing the whole form — the same posture as
+`clara.explorer.artifacts.render`.
+
+### Neovim's extractor was brought to the same grammar
+
+`jump.ns_form_from_text` found the literal bytes `(ns` at column 0, so it missed
+`(clojure.core/ns …)` and indented headers, and took a `(ns` at column 0 inside a multi-line string
+for the form. It now shares one scanner with `jump.ns_name_from_text`: a single pass over the text
+tracks collection depth, strings, character literals, and `;` comments, and a candidate `(` must
+open its line. `ns_name_from_text` loses its `gsub(";.-\n", …)` comment strip in the process, which
+could truncate a docstring's own semicolon.
+
+### Double-colon fixtures
+
+The demo rulesets and their checked-in artifacts now exercise the keyword path end to end:
+`loan-doc-rules` has a same-ns `::doc-verification-summary` producer (`summarize-doc-verification`,
+inserted through `with-meta`) and consumer (`record-doc-verification-summary`), and
+`loan-app-rules` a cross-ns `::ldr/doc-verification-summary` consumer
+(`find-doc-verification-summary`). `make regen-artifacts` / `make regen-fixture` were re-run and the
+composition, graph, and API snapshot expectations updated. Those are fixtures, not a fix: navigation
+matches the expanded keyword in both the analysis and the editor's token, so a project whose own
+unit carries no `:inserted-by-rules` for the expanded type still reports "no producer of
+`:<ns>/<name>`" — which is a provenance/annotation gap, not a `::` resolution one. An error naming
+the expanded keyword proves the token resolved.
+
+### Test harness
+
+`test-helper.el` no longer carries a `clojure-mode` stub: both batch recipes and `check-elisp.sh`
+`provide` that feature before loading anything, so the stub could never be defined, and Tier 1
+structural tests actually run in `emacs-lisp-mode`. The `with-clara-buffer` docstring now says so
+(`emacs-lisp-mode` treats `"` as a string delimiter and `;` as a comment, which is what the ns-form
+and production scans need).

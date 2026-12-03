@@ -18,11 +18,12 @@
 
 (defmacro with-clara-buffer (content &rest body)
   "Insert CONTENT into a temp buffer with Clojure syntax, then run BODY.
-Prefers `clojure-mode' when available (real via Eldev or minimal stub
-from `test-helper'), falling back to `emacs-lisp-mode' + manual syntax
-table for bare `emacs -Q --batch'.  This exercises real `clojure-mode'
-syntax (comments, :: keywords, strings) under Eldev while keeping the
-Tier-1 stub path fast."
+Uses `clojure-mode' when it is loaded — real under Eldev (Tier 2), so those
+runs exercise its comments, `::' keywords, and string syntax.  Tier 1 has no
+`clojure-mode' (the batch recipe only `provide's the feature name), so it falls
+back to `emacs-lisp-mode' plus a manual `{ } [ ]' syntax table: `emacs-lisp-mode'
+still treats `\"' as a string delimiter and `;' as a comment, which is what the
+ns-form and production scans need."
   `(with-temp-buffer
      (insert ,content)
      (if (fboundp 'clojure-mode)

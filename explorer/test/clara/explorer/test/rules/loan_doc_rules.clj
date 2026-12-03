@@ -230,4 +230,7 @@
 (r/defrule record-doc-verification-summary
   [?summary <- ::doc-verification-summary]
   =>
+  ;; A consumer with no output of its own: this rule exists so that the
+  ;; same-namespace `::doc-verification-summary` has a consumer here, for the
+  ;; navigation and provenance fixtures.
   (when ?summary nil))

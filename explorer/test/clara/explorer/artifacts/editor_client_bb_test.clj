@@ -510,9 +510,8 @@
                             :units [{:repo "loan-app-ruleset"}]}
           loan-doc-ns "clara.explorer.test.rules.loan-doc-rules"
           loan-app-ns "clara.explorer.test.rules.loan-app-rules"
-          loan-doc-ns-form "(ns clara.explorer.test.rules.loan-doc-rules)"
-          loan-app-ns-form "(ns clara.explorer.test.rules.loan-app-rules
-                              (:require [clara.explorer.test.rules.loan-doc-rules :as ldr]))"
+          loan-doc-ns-form (format "(ns %s)" loan-doc-ns)
+          loan-app-ns-form (format "(ns %s\n  (:require [%s :as ldr]))" loan-app-ns loan-doc-ns)
           producer (str loan-doc-ns "/summarize-doc-verification")
           consumer (str loan-doc-ns "/record-doc-verification-summary")
           query (str loan-app-ns "/find-doc-verification-summary")

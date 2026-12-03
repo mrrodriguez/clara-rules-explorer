@@ -26,8 +26,9 @@
 (defn- read-first-form
   "The first form of `text`, or nil when `text` is blank, unreadable, or empty. `:features #{:clj}`
   picks the `:clj` branch of a reader conditional, matching kondo's effective `:lang :clj` view,
-  and `*default-data-reader-fn*` preserves unknown tagged literals so a custom tag in metadata or
-  a `#_` discard never prevents reading the `ns` clauses."
+  and `*default-data-reader-fn*` reads an unknown tag as a `tagged-literal` data value instead of
+  throwing, so a custom tag in the `ns` metadata — or inside a form `#_` discards — never prevents
+  reading the clauses."
   [text]
   (binding [*read-eval* false
             *default-data-reader-fn* tagged-literal]

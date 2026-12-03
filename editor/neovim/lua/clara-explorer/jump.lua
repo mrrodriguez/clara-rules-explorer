@@ -213,26 +213,84 @@ local function skip_form(text, i)
   return e and e + 1 or nil
 end
 
+--- True when the byte at `s` is the first non-blank of its line.
+local function at_line_start(text, s)
+  local j = s - 1
+  while j >= 1 do
+    local ch = text:sub(j, j)
+    if ch ~= " " and ch ~= "\t" then return ch == "\n" end
+    j = j - 1
+  end
+  return true
+end
+
+--- The byte offset of the last character of the head of the `(ns …)` /
+-- `(clojure.core/ns …)` form opened at byte `s`, or nil.  The head must end at a
+-- delimiter, so `(nsx …)` and `(ns-helper …)` are not `ns` forms.
+local function ns_head_end(text, s)
+  for _, head in ipairs({ "ns", "clojure.core/ns" }) do
+    local head_end = s + #head
+    if text:sub(s + 1, head_end) == head then
+      local after = text:sub(head_end + 1, head_end + 1)
+      if after == "" or after:find('[%s()%[%]{}",;]') then return head_end end
+    end
+  end
+  return nil
+end
+
+--- The `(ns …)` / `(clojure.core/ns …)` form starting at top level in TEXT:
+-- returns its `(` offset and its head's last-byte offset, or nil.
+-- One pass tracks collection depth, string literals, character literals, and
+-- `;` comments, so a form nested in another form or inside any of those is not
+-- a candidate — the shapes Emacs's `syntax-ppss` guard rejects.  Like Emacs, the
+-- `(` must open its line (indentation aside): a top-level `ns` form does.
+local function top_level_ns_form(text)
+  local depth, i, n = 0, 1, #text
+  while i <= n do
+    local ch = text:sub(i, i)
+    if ch == '"' then
+      i = skip_form(text, i) or (n + 1)
+    elseif ch == "\\" then
+      i = i + 2 -- a character literal such as `\)`
+    elseif ch == ";" then
+      local nl = text:find("\n", i, true)
+      i = nl and (nl + 1) or (n + 1)
+    elseif ch == "(" or ch == "[" or ch == "{" then
+      if depth == 0 and ch == "(" and at_line_start(text, i) then
+        local head_end = ns_head_end(text, i)
+        if head_end then return i, head_end end
+      end
+      depth = depth + 1
+      i = i + 1
+    elseif ch == ")" or ch == "]" or ch == "}" then
+      if depth > 0 then depth = depth - 1 end
+      i = i + 1
+    else
+      i = i + 1
+    end
+  end
+  return nil
+end
+
 --- The namespace named by a Clojure source's `ns` form, or nil.
 -- Reads text only, so a rejected candidate leaves nothing behind.  The form is
--- `(ns ^meta name …)`; metadata is skipped form-by-form, so `^:kw`,
--- `^{:doc …}` and stacked metadata all work.  Line comments are stripped first
--- (a docstring holding `;` would confuse that, which is why only the head of
--- the file is read and the risk is accepted — same as the Emacs client).
+-- `(ns ^meta name …)` or `(clojure.core/ns ^meta name …)`; metadata is skipped
+-- form-by-form, so `^:kw`, `^{:doc …}` and stacked metadata all work.  Strings,
+-- character literals, and `;` comments are skipped whole, so a `;` inside a
+-- docstring cannot truncate the scan.
 function M.ns_name_from_text(text)
   if type(text) ~= "string" then return nil end
-  local body = text:gsub(";.-\n", "\n")
-  local _, ns_end = body:find("%(%s*ns%s")
-  if not ns_end then return nil end
-  local i = ns_end + 1
+  local _, head_end = top_level_ns_form(text)
+  if not head_end then return nil end
+  local i = head_end + 1
   while true do
-    i = body:find("%S", i)
+    i = text:find("%S", i)
     if not i then return nil end
-    if body:sub(i, i) == "^" then
-      i = skip_form(body, i + 1) -- the metadata form; the name follows
+    if text:sub(i, i) == "^" then
+      i = skip_form(text, i + 1) -- the metadata form; the name follows
       if not i then return nil end
     else
-      return body:match("^[%w%._%-%*/+!?<>=:]+", i)
+      return text:match("^[%w%._%-%*/+!?<>=:]+", i)
     end
   end
 end
@@ -244,26 +302,15 @@ function M.ns_name_of_file(path)
   return M.ns_name_from_text(table.concat(lines, "\n"))
 end
 
---- The text of the first top-level `(ns …)` form in TEXT, or nil.
--- The form is handed to the backend as `:ns-form`, so an offline query resolves
--- its raw token against the buffer's own requires and aliases
+--- The text of the first top-level `(ns …)` / `(clojure.core/ns …)` form in
+-- TEXT, or nil.  The form is handed to the backend as `:ns-form`, so an offline
+-- query resolves its raw token against the buffer's own requires and aliases
 -- (`clara.explorer.server.ns-form`).  The scan reuses `skip_form`, so strings,
 -- characters, reader conditionals, and comments inside the form survive as text.
 function M.ns_form_from_text(text)
   if type(text) ~= "string" then return nil end
-  local i = 1
-  local start
-  while true do
-    local s = text:find("(ns", i, true)
-    if not s then return nil end
-    local line_start = s == 1 or text:sub(s - 1, s - 1) == "\n"
-    local after = text:sub(s + 3, s + 3)
-    if line_start and (after == " " or after == "\t" or after == "\n" or after == "\r") then
-      start = s
-      break
-    end
-    i = s + 1
-  end
+  local start = top_level_ns_form(text)
+  if not start then return nil end
   local stop = skip_form(text, start)
   if not stop then return nil end
   return text:sub(start, stop - 1)

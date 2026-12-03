@@ -77,7 +77,11 @@ Both operations run with **no REPL at all** when the effective transport is
 babashka: the editor shells out to `bb editor-client.bb` over the persisted
 artifacts and sends, besides the raw token, the text of the buffer's first
 top-level `(ns …)` form as `:ns-form`. The backend resolves the token from
-that text (`clara.explorer.server.ns-form`).
+that text (`clara.explorer.server.ns-form`). A `(clojure.core/ns …)` header and
+an indented one both count; a `(ns …)` that only appears inside a string, a
+comment, or another form does not. Each editor only locates the form's text;
+`clara.explorer.server.ns-form` parses it with the same grammar the analyzer
+uses.
 
 | No connection, transport … | Behaviour |
 | --- | --- |

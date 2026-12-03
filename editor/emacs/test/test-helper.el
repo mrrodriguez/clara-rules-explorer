@@ -3,8 +3,10 @@
 ;; Stubs so the 35 structural/EDN tests run without a live CIDER nREPL.
 ;; Three tiers:
 ;;   Tier 1 — plain `emacs -Q --batch` (stubbed deps): `make test-unit` fallback.
-;;            `cider' / `parseedn' / `clojure-mode' are `provide'd here,
-;;            syntax table is minimal, nREPL dict is a small stub.
+;;            `cider' and `parseedn' are `provide'd here, nREPL dict is a small
+;;            stub, and the structural tests run in `emacs-lisp-mode' (see
+;;            `with-clara-buffer'), whose syntax table already treats `"' as a
+;;            string delimiter and `;' as a comment.
 ;;   Tier 2 — `eldev test` (real deps): Eldev installs real `cider "1.12"`,
 ;;            `parseedn "1.2"`, `clojure-mode "5.18"` from `Eldev`. This file's
 ;;            `unless (featurep ...)` guards become no-ops so real impls win,
@@ -14,6 +16,9 @@
 ;;
 ;; Real deps are preferred when present; stubs exist only for the
 ;; bare-batch fallback and for `editor/emacs/bin/ci/check-elisp.sh` byte-compile.
+;; There is no `clojure-mode' stub: both the batch recipes and check-elisp
+;; `provide' that feature themselves so `require' cannot fail, and the tests
+;; only ever call the function when the real package is loaded.
 
 (require 'cl-lib)
 
@@ -25,33 +30,6 @@
   (provide 'cider))
 (unless (or (featurep 'parseedn) (ignore-errors (require 'parseedn nil t)))
   (provide 'parseedn))
-(unless (or (featurep 'clojure-mode) (ignore-errors (require 'clojure-mode nil t)))
-  (defun clojure-mode ()
-    "Minimal clojure-mode for tests: make { } [ ] and : work with syntax-ppss."
-    (setq-local syntax-table (let ((st (make-syntax-table)))
-                               (modify-syntax-entry ?\{ "(}" st)
-                               (modify-syntax-entry ?\} "){" st)
-                               (modify-syntax-entry ?\[ "(]" st)
-                               (modify-syntax-entry ?\] ")[" st)
-                               (modify-syntax-entry ?: "_" st)
-                               (modify-syntax-entry ?. "_" st)
-                               (modify-syntax-entry ?/ "_" st)
-                               (modify-syntax-entry ?- "_" st)
-                               (modify-syntax-entry ?_ "_" st)
-                               (modify-syntax-entry ?? "_" st)
-                               (modify-syntax-entry ?! "_" st)
-                               (modify-syntax-entry ?* "_" st)
-                               (modify-syntax-entry ?+ "_" st)
-                               (modify-syntax-entry ?% "_" st)
-                               (modify-syntax-entry ?< "_" st)
-                               (modify-syntax-entry ?> "_" st)
-                               (modify-syntax-entry ?= "_" st)
-                               (modify-syntax-entry ?\; "<" st)
-                               (modify-syntax-entry ?\n ">" st)
-                               st))
-    (setq-local comment-start ";")
-    (setq-local parse-sexp-ignore-comments t))
-  (provide 'clojure-mode))
 
 ;; ---------------------------------------------------------------------------
 ;; Autoloads expected by check-elisp / batch byte-compile.
@@ -159,7 +137,7 @@
   "Print one-line tier banner for batch runs (visible in `make test-unit')."
   (let* ((real (test-helper--real-deps-p))
          (tier (if real "Tier 2 \u2014 real cider/parseedn/clojure-mode (Eldev)"
-                 "Tier 1 \u2014 stubbed cider/parseedn/clojure-mode (plain emacs -Q --batch)"))
+                 "Tier 1 \u2014 stubbed cider/parseedn, `emacs-lisp-mode' syntax (plain emacs -Q --batch)"))
          (skipped-msg (if real "0 skipped (all real-deps tests active)"
                         "real-deps tests gated via skip-unless")))
     (message "clara-explorer tests: %s \u2014 %s" tier skipped-msg)
