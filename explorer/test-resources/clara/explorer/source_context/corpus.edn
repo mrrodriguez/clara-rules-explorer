@@ -1,0 +1,1118 @@
+;; Shared source/cursor/expected-context corpus for editor source navigation.
+;;
+;; This is the single behavioral oracle for `clara.explorer.server.source-context`
+;; (bb and JVM) and replaces the parallel Emacs/Lua structural suites once the
+;; editors call the shared operation.  A case is:
+;;
+;;   {:id                 "group/name"          ; unique, stable
+;;    :source             "…‸…"                 ; exactly one cursor marker
+;;    :expected           {:production … :kind … :side … :caller-ns … :ns-form … :token …}
+;;    :production-macros  {"defrule" :rule}     ; optional; replaces the defaults
+;;    :note               "…"                   ; optional rationale, especially divergences
+;;    :pending            true}                 ; optional; policy/behavior not settled
+;;
+;; Missing expected keys are absent from the operation's result — never present
+;; with nil.  Cursor coordinates are not written down: the harness removes the
+;; single `‸' marker and derives the 1-based line and character column, which is
+;; the shared contract.  This keeps multibyte fixtures honest without counting
+;; characters by hand.
+;;
+;; The corpus deliberately includes behavior the current editors get wrong or
+;; disagree on.  Those cases carry a :note; see the progress doc's "Step 0
+;; findings" for the list and the proposed resolution.
+
+{:default-production-macros {"defrule" :rule
+                             "defquery" :query}
+
+ :cases
+ [{:id "production/aliased-defrule"
+   :source "(ns my.ns)\n(r/defrule my-rule [Application‸] => (println 1))"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/alias-agnostic"
+   :source "(ns my.ns)\n(my.alias/defrule bar [Y‸] => 2)"
+   :expected {:production "my.ns/bar"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Y"}}
+
+  {:id "production/defquery-kind"
+   :source "(ns my.ns)\n(r/defquery my-q [?x] [Application‸])"
+   :expected {:production "my.ns/my-q"
+              :kind :query
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A query has no `=>', so every position inside it is the LHS."}
+
+  {:id "production/defquery-with-=>-token"
+   :source "(ns my.ns)\n(r/defquery my-q [] [A] [B‸])"
+   :expected {:production "my.ns/my-q"
+              :kind :query
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "B"}}
+
+  {:id "production/metadata-single"
+   :source "(ns my.ns)\n(r/defrule ^:my-meta my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/metadata-multiple"
+   :source "(ns my.ns)\n(r/defrule ^:a ^:b my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/metadata-map"
+   :source "(ns my.ns)\n(r/defrule ^{:doc \"hi\"} my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/metadata-class-symbol"
+   :source "(ns my.ns)\n(r/defrule ^String my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/metadata-and-alias"
+   :source "(ns my.ns)\n(my.alias/defrule ^:my-meta my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/nested-let"
+   :source "(ns my.ns)\n(let [x 1] (r/defrule my-rule [Application‸] => 1))"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/nested-do-query"
+   :source "(ns my.ns)\n(do (r/defquery my-q [] [Application‸]))"
+   :expected {:production "my.ns/my-q"
+              :kind :query
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/reader-conditional"
+   :source "(ns my.ns)\n#?(:clj (r/defrule foo [Application‸] => 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "production/cursor-inside-name"
+   :source "(ns my.ns)\n(r/defrule my-r‸ule [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "my-rule"}
+   :note "The LHS scan finds no condition at the name, so the symbol fallback wins. Odd but current in both editors."}
+
+  {:id "production/cursor-inside-head"
+   :source "(ns my.ns)\n(r/def‸rule my-rule [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "r/defrule"}
+   :note "Odd but current in both editors: the head is the symbol fallback at that position."}
+
+  {:id "production/outside-with-ns"
+   :source "(ns my.ns)\n(defn helper [] [:loan/status‸ \"verified\"])"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:loan/status \"verified\"]"}}
+
+  {:id "production/outside-no-ns-form"
+   :source "(r/defrule foo [Application‸] => 1)"
+   :expected {:kind :rule
+              :side :lhs
+              :token "Application"}
+   :note "A production name is found, but without an `ns' form it cannot be qualified, so :production is absent."}
+
+  {:id "production/opening-paren"
+   :source "(ns my.ns)\n‸(r/defrule my-rule [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :pending true
+   :note "Emacs treats point on the production's opening paren as outside (backward-up-list), tree-sitter includes it. Proposal: include it."}
+
+  {:id "production/incomplete-enclosing"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :pending true
+   :note "Emacs throws scan-error in side-at-point; Lua returns partial context. Intended policy: recover by closing unmatched delimiters."}
+
+  {:id "production/later-incomplete-form"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)\n(r/defrule bar ["
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :pending true
+   :note "A complete first production must still resolve when a later top-level form is incomplete."}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Custom production macros
+  ;; ---------------------------------------------------------------------------
+
+  {:id "macros/defaults-do-not-recognize-defdata"
+   :source "(ns my.ns)\n(g/defdata my-data [Application‸] => 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "The defaults recognize defrule/defquery only."}
+
+  {:id "macros/custom-replaces-defaults"
+   :production-macros {"defdata" :rule "rule" :rule}
+   :source "(ns my.ns)\n(d/defdata my-data [Application‸] => 1)"
+   :expected {:production "my.ns/my-data"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "macros/custom-query-kind"
+   :production-macros {"defview" :query}
+   :source "(ns my.ns)\n(g/defview my-view [] [Application‸])"
+   :expected {:production "my.ns/my-view"
+              :kind :query
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "macros/custom-does-not-recognize-default"
+   :production-macros {"defdata" :rule}
+   :source "(ns my.ns)\n(r/defrule my-rule [Application‸] => 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A configured table replaces the defaults rather than extending them."}
+
+  {:id "macros/empty-table"
+   :production-macros {}
+   :source "(ns my.ns)\n(r/defrule my-rule [Application‸] => 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "macros/custom-nested-form"
+   :production-macros {"defdata" :rule}
+   :source "(ns my.ns)\n(let [x 1] (g/defdata my-data [Application‸] => 1))"
+   :expected {:production "my.ns/my-data"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Side of the production
+  ;; ---------------------------------------------------------------------------
+
+  {:id "side/lhs"
+   :source "(ns my.ns)\n(r/defrule foo [A‸] => (r/insert! B))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "A"}}
+
+  {:id "side/rhs"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (r/insert! B‸))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "B"}}
+
+  {:id "side/rhs-nested-arrow-skipped"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (f (g => H‸)))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "H"}}
+
+  {:id "side/rhs-string-contains-arrow"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (r/insert! \"=>‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"=>\""}}
+
+  {:id "side/props-force-rhs"
+   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::b"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Plain LHS conditions
+  ;; ---------------------------------------------------------------------------
+
+  {:id "lhs/plain-class"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸ (= ?x 1)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "lhs/plain-class-cursor-at-start"
+   :source "(ns my.ns)\n(r/defrule foo [‸Application (= ?x 1)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "lhs/with-binding"
+   :source "(ns my.ns)\n(r/defrule foo [?d <- ::supporting-document‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::supporting-document"}}
+
+  {:id "lhs/tuple-from-keyword"
+   :source "(ns my.ns)\n(r/defrule foo [?s <- [:loan/status‸ \"verified\"]] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:loan/status \"verified\"]"}}
+
+  {:id "lhs/tuple-from-string"
+   :source "(ns my.ns)\n(r/defrule foo [?s <- [:loan/status \"verified‸\"]] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:loan/status \"verified\"]"}}
+
+  {:id "lhs/tuple-with-auto-keyword"
+   :source "(ns my.ns)\n(r/defrule foo [?x <- [:previous ::thing‸]] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:previous ::thing]"}}
+
+  {:id "lhs/string-fact"
+   :source "(ns my.ns)\n(r/defrule foo [?x <- \"my-string‸\"] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"my-string\""}}
+
+  {:id "lhs/second-condition"
+   :source "(ns my.ns)\n(r/defrule foo [A] [B‸ (= ?y 1)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "B"}}
+
+  {:id "lhs/docstring-skipped"
+   :source "(ns my.ns)\n(r/defrule foo \"docstring\"\n  [?acc <- (acc/all) :from [:my-thing‸ [this]]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "lhs/metadata-and-docstring"
+   :source "(ns my.ns)\n(r/defrule ^:m my-rule \"doc\" [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "lhs/commas-and-whitespace"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸ ,, (= ?x 1)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "lhs/comments-between-conditions"
+   :source "(ns my.ns)\n(r/defrule foo [A] ; a comment\n  [B‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "B"}}
+
+  {:id "lhs/plain-constraint-mentions-from"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸ (= ?x (:from ?y))] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "`:from' inside a constraint must not turn a plain type into an accumulator."}
+
+  {:id "lhs/discarded-form-before-type"
+   :source "(ns my.ns)\n(r/defrule foo [#_Ignored Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "INTENTIONAL CHANGE: both editors currently return `#_Ignored'; the reader skips the discarded form."}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Accumulators
+  ;; ---------------------------------------------------------------------------
+
+  {:id "acc/from-type"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (acc/all) :from [:my-thing‸ [this] (= ?x (:x this))]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/cursor-on-constraint"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (acc/all) :from [:my-thing [this‸] (= ?x (:x this))]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/vector-type"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (acc/all) :from [[:my-thing‸]]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:my-thing]"}}
+
+  {:id "acc/qualified-vector-type"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (acc/all) :from [[:my-thing‸ :qualifier]]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:my-thing :qualifier]"}}
+
+  {:id "acc/param-call"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (my-sort-by-acc :x) :from [:my-thing‸ [this] (= ?x 1)]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/cursor-on-param-call-symbol"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- (my-sort-by-acc‸ :x) :from [:my-thing [this]]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/bare-symbol"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- my-shared-accum‸ :from [:my-thing [this] (= ?x 1)]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/qualified-bare-symbol"
+   :source "(ns my.ns)\n(r/defrule foo\n  [?acc <- my.ns/my-shared-accum :from [[:my-thing‸ :qual]]]\n  =>\n  (println 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:my-thing :qual]"}}
+
+  {:id "acc/comments-between-parts"
+   :source "(ns my.ns)\n(r/defrule foo [?acc <- (acc/all) ; leading comment\n :from [ ; inner\n :my-thing‸]] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  {:id "acc/extra-commas-and-whitespace"
+   :source "(ns my.ns)\n(r/defrule foo [?acc <- my-shared-accum  , :from  , \n [  :my-thing‸ ]] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-thing"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Logical wrappers
+  ;; ---------------------------------------------------------------------------
+
+  {:id "logical/not-keyword"
+   :source "(ns my.ns)\n(r/defrule x-rule [:not [:my-ns/my-type‸]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-ns/my-type"}}
+
+  {:id "logical/exists-keyword"
+   :source "(ns my.ns)\n(r/defrule x-rule [:exists [:my-type‸]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-type"}}
+
+  {:id "logical/not-with-constraints"
+   :source "(ns my.ns)\n(r/defrule x-rule [:not [MyType‸ (= ?x 1)]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "MyType"}}
+
+  {:id "logical/exists-class"
+   :source "(ns my.ns)\n(r/defrule x-rule [:exists [MyType‸]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "MyType"}}
+
+  {:id "logical/and-inner-not"
+   :source "(ns my.ns)\n(r/defrule x-rule [:and [:not [:my-ns/my-type‸]] [:exists [:my-type]]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-ns/my-type"}}
+
+  {:id "logical/and-inner-exists"
+   :source "(ns my.ns)\n(r/defrule x-rule [:and [:not [:my-ns/my-type]] [:exists [:my-type‸]]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-type"}}
+
+  {:id "logical/nested-not-around-and-first"
+   :source "(ns my.ns)\n(r/defrule x-rule [:not [:and [P‸] [Q]]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "P"}}
+
+  {:id "logical/nested-not-around-and-second"
+   :source "(ns my.ns)\n(r/defrule x-rule [:not [:and [P] [Q‸]]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Q"}}
+
+  {:id "logical/wrapper-after-binding"
+   :source "(ns my.ns)\n(r/defrule x-rule [?a <- MyType] [:not [OtherType‸]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "OtherType"}}
+
+  {:id "logical/not-wrapper-head"
+   :source "(ns my.ns)\n(r/defrule x-rule [:not‸ [:my-ns/my-type]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-ns/my-type"}
+   :note "Pointing at the operator resolves the first child condition, not the operator."}
+
+  {:id "logical/and-wrapper-head"
+   :source "(ns my.ns)\n(r/defrule x-rule [:and‸ [A] [B]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "A"}}
+
+  {:id "logical/not-wrapper-bracket"
+   :source "(ns my.ns)\n(r/defrule x-rule [‸:not [:my-ns/my-type]] => 1)"
+   :expected {:production "my.ns/x-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-ns/my-type"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Props
+  ;; ---------------------------------------------------------------------------
+
+  {:id "props/insert-types-element"
+   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::b"}}
+
+  {:id "props/retract-types-element"
+   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/retract-types [::c‸]} [?x <- ::c] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::c"}}
+
+  {:id "props/short-key"
+   :source "(ns my.ns)\n(r/defrule foo {:insert-types [::a] :retract-types [::b‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::b"}}
+
+  {:id "props/vector-type-element"
+   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/insert-types [[:my-thing‸ :qual]]} [?x <- :a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:my-thing :qual]"}}
+
+  {:id "props/metadata-and-docstring"
+   :source "(ns my.ns)\n(r/defrule ^:m my-rule \"doc\" {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::b"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Docstrings
+  ;; ---------------------------------------------------------------------------
+
+  {:id "docstring/plain-keyword"
+   :source "(ns my.ns)\n(r/defrule my-rule \"inserts a :my-type‸ when something\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-type"}}
+
+  {:id "docstring/auto-keyword"
+   :source "(ns my.ns)\n(r/defrule my-rule \"uses ::supporting-document‸\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::supporting-document"}}
+
+  {:id "docstring/qualified-class"
+   :source "(ns my.ns)\n(r/defrule my-rule \"see clojure.lang.PersistentVector‸\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "clojure.lang.PersistentVector"}}
+
+  {:id "docstring/qualified-symbol"
+   :source "(ns my.ns)\n(r/defrule my-rule \"mentions my.ns/MyType‸\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "my.ns/MyType"}}
+
+  {:id "docstring/token-at-end"
+   :source "(ns my.ns)\n(r/defrule my-rule \"inserts a :my-type‸\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-type"}}
+
+  {:id "docstring/plain-word-falls-back-to-string"
+   :source "(ns my.ns)\n(r/defrule my-rule \"hello wor‸ld\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"hello world\""}
+   :note "Odd but current: a docstring word that is not fact-type-shaped falls through to the string fallback, so the docstring itself becomes the token."}
+
+  {:id "docstring/on-opening-quote"
+   :source "(ns my.ns)\n(r/defrule my-rule ‸\"hello world\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"hello world\""}
+   :note "Odd but current: point on the opening quote is outside the docstring content, so the string fallback wins."}
+
+  {:id "docstring/on-whitespace"
+   :source "(ns my.ns)\n(r/defrule my-rule \"hello‸ world\" [Application] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"hello world\""}
+   :note "Odd but current: whitespace inside a docstring falls through to the string fallback."}
+
+  {:id "docstring/no-docstring-uses-condition"
+   :source "(ns my.ns)\n(r/defrule my-rule [Application‸] => 1)"
+   :expected {:production "my.ns/my-rule"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; RHS and global fallbacks
+  ;; ---------------------------------------------------------------------------
+
+  {:id "rhs/ctor-map-arrow"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => (r/insert! (map->ApplicationOutcome‸ {:a 1})))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "map->ApplicationOutcome"}}
+
+  {:id "rhs/ctor-arrow"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => (r/insert! (->LoanApplication‸ {:a 1})))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "->LoanApplication"}}
+
+  {:id "rhs/ctor-alias-qualified"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => (r/insert! (laf/map->DocumentCheck‸ {:a 1})))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "laf/map->DocumentCheck"}}
+
+  {:id "rhs/ctor-dot-syntax"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => (r/insert! (DocumentCheck.‸ {:a 1})))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "DocumentCheck."}}
+
+  {:id "rhs/vector-tuple"
+   :source "(ns my.ns)\n(r/defrule foo\n  [Application]\n  =>\n  (r/insert! [:loan/status \"verified‸\"]))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:loan/status \"verified\"]"}}
+
+  {:id "rhs/string"
+   :source "(ns my.ns)\n(r/defrule foo [X] => (r/insert! \"my-string‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"my-string\""}}
+
+  {:id "rhs/symbol"
+   :source "(ns my.ns)\n(r/defrule foo [X] => (r/insert! (->Thing {:a ?x‸})))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "?x"}}
+
+  {:id "rhs/tuple-with-binding-is-not-a-vector-fact"
+   :source "(ns my.ns)\n(r/defrule foo [X] => (r/insert! [:thing ?x‸]))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "?x"}
+   :note "Odd but current: vector-fact refuses any vector containing `?', so the symbol fallback wins on the RHS."}
+
+  {:id "global/symbol-fallback"
+   :source "(ns my.ns)\n(defn make-document-check [] (laf/map->DocumentCheck‸ {:app-id 1}))"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "laf/map->DocumentCheck"}}
+
+  {:id "global/vector-fallback"
+   :source "(ns my.ns)\n(defn f [] [:loan/status‸ \"verified\"])"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[:loan/status \"verified\"]"}}
+
+  {:id "global/string-fallback"
+   :source "(ns my.ns)\n(defn f [] \"my-string‸\")"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"my-string\""}}
+
+  {:id "global/whitespace-between-symbols"
+   :source "(ns my.ns)\n(defn f [] foo   ‸   bar)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :pending true
+   :note "Lua returns nil; Emacs's cider-symbol-at-point 'look-back skips back over whitespace and returns `foo'. Policy needed."}
+
+  {:id "global/comment"
+   :source "(ns my.ns)\n;; a comm‸ent mentioning Application\n(defn f [] 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :pending true
+   :note "Comment text is not source structure; the shared operation should not return `comm` or `comment`."}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Coordinates: token boundaries, line endings, tabs, multibyte
+  ;; ---------------------------------------------------------------------------
+
+  {:id "coordinates/cursor-at-token-start"
+   :source "(ns my.ns)\n(r/defrule foo [‸Application] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/cursor-at-token-end"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/cursor-on-closing-bracket"
+   :source "(ns my.ns)\n(r/defrule foo [Application]‸ => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :pending true
+   :note "Boundary decision: the cursor is on `]'; proposal: the production is found but there is no token."}
+
+  {:id "coordinates/crlf"
+   :source "(ns my.ns)\r\n(r/defrule foo\t[Application‸] => 1)\r\n"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/tab-separated"
+   :source "(ns my.ns)\n(r/defrule foo\t[Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/multibyte-before-token"
+   :source "(ns my.ns)\n;; café 日本語 λ\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "Character columns must be used; a Neovim byte column would point into the wrong place."}
+
+  {:id "coordinates/multibyte-before-token-same-line"
+   :source "(ns my.ns)\n(r/defrule foo \"café 日本語\" [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/no-final-newline"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "coordinates/final-newline"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)\n"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; ns-form extraction
+  ;; ---------------------------------------------------------------------------
+
+  {:id "ns-form/header-metadata-docstring-require"
+   :source ";; header\n(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b‸]))\n\n(defn f [] 1)\n"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))"
+              :token "b"}
+   :note "The cursor is inside the ns form's alias symbol; there is no production. The token is the symbol fallback."}
+
+  {:id "ns-form/indented"
+   :source "  (ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "ns-form/clojure-core-qualified"
+   :source "(clojure.core/ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(clojure.core/ns my.ns)"
+              :token "Application"}}
+
+  {:id "ns-form/commented-out-form-skipped"
+   :source ";; (ns old.ns)\n(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "ns-form/string-not-a-form"
+   :source "\"not an ns:\n(ns fake.ns)\"\n(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "ns-form/nested-form-not-a-form"
+   :source "(comment (ns nested.ns))\n(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}}
+
+  {:id "ns-form/semicolon-in-docstring"
+   :source "(ns my.ns\n  \"A docstring with a ; semi and a ( paren.\"\n  (:require [a.b :as b]))\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns\n  \"A docstring with a ; semi and a ( paren.\"\n  (:require [a.b :as b]))"
+              :token "Application"}}
+
+  {:id "ns-form/reader-conditional"
+   :source "(ns my.ns\n  (:require [a.b :as ab]\n            #?(:clj [c.d :as cd] :cljs [e.f :as cd])))\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns\n  (:require [a.b :as ab]\n            #?(:clj [c.d :as cd] :cljs [e.f :as cd])))"
+              :token "Application"}}
+
+  {:id "ns-form/discarded-form"
+   :source "(ns my.ns #_(require '[gone.ns :as g]))\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns #_(require '[gone.ns :as g]))"
+              :token "Application"}}
+
+  {:id "ns-form/unknown-tag-in-metadata"
+   :source "(ns ^{:doc #foo/bar \"x\"} my.ns)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns ^{:doc #foo/bar \"x\"} my.ns)"
+              :token "Application"}
+   :note "The ns reader must tolerate an unknown tag in metadata, as server.ns-form does."}
+
+  {:id "ns-form/unclosed"
+   :source "(ns unclosed.n‸s (:require [a.b :as b])\n(defn f [] 1)"
+   :expect-error :unreadable-source
+   :pending true
+   :note "Emacs/Lua both return no ns-form for an unclosed form; proposal: the whole source is unreadable-source."}
+
+  {:id "ns-form/absent"
+   :source "(r/defrule foo [Application‸] => 1)"
+   :expected {:kind :rule
+              :side :lhs
+              :token "Application"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Malformed and unreadable input
+  ;; ---------------------------------------------------------------------------
+
+  {:id "malformed/production-missing-name"
+   :source "(ns my.ns)\n(r/defrule [Application‸] => 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :pending true
+   :note "No name, so no production. The token is still findable; exact :kind/:side policy needs a decision."}
+
+  {:id "malformed/production-string-name"
+   :source "(ns my.ns)\n(r/defrule \"foo\" [Application‸] => 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :pending true
+   :note "Emacs accepts any form as the name; tree-sitter requires a symbol. A production name must be a symbol."}
+
+  {:id "malformed/read-eval-marker"
+   :source "(ns my.ns)\n(r/defrule foo #=(evil) [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "edamame reads `#=(…)` as a marker form, not by evaluating it; the rest of the production stays readable."}
+
+  {:id "malformed/unclosed-string"
+   :source "(ns my.ns)\n(r/defrule foo \"unterminated [Application‸"
+   :expect-error :unreadable-source
+   :pending true
+   :note "No amount of synthetic closing delimiters repairs an unterminated string."}]}

@@ -1,6 +1,7 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **proposed; implementation not started**. This is a follow-up to
+Status: **in progress — step 0 complete, step 1 spike complete, decisions in §14.3 pending**.
+This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -10,8 +11,8 @@ Emacs Lisp and Lua.
 
 | Step | State |
 | --- | --- |
-| 0 — characterize current behavior and large-buffer costs | **pending** |
-| 1 — choose and prove the shared source reader | **pending** |
+| 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
+| 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; incomplete-buffer policy and two cursor decisions need sign-off (§14.3)** |
 | 2 — shared navigation-context operation | **pending** |
 | 3 — bb and JVM transport shells | **pending** |
 | 4 — migrate both editors and delete their structural parsers | **pending** |
@@ -381,3 +382,144 @@ This unification is complete when:
 - one shared semantic corpus replaces the parallel grammar suites;
 - 10K-line source requests work over bb stdin, CIDER, and Conjure without argv use or source logging;
 - all server/editor quality checks pass, and measured large-buffer results are recorded above.
+
+---
+
+## 14. Implementation log
+
+### 14.1 Step 0 — shared corpus and reader baseline (done)
+
+What landed:
+
+- **One corpus**, `explorer/test-resources/clara/explorer/source_context/corpus.edn`: 118 cases
+  covering production detection (aliases, metadata, queries, nested forms, reader conditionals),
+  custom production-macro tables, LHS/RHS side, plain/bound/accumulator/logical conditions, props,
+  docstrings, tuple and string tokens, RHS/global fallbacks, `ns`-form extraction, coordinates
+  (token boundaries, CRLF, tabs, multibyte), and malformed/incomplete input. A case is
+  `:source` with exactly one `‸` cursor marker plus `:expected`, optional `:production-macros`,
+  `:note`, `:pending`, or `:expect-error`.
+- **Loading and fixtures**, `explorer/test/clara/explorer/source_context/corpus.clj`: marker →
+  1-based line and code-point column, default macros, structural validation, and deterministic
+  5K/10K-line, multibyte, wide-line, and ~2 MB argv-stress fixtures.
+- **Contract test**, `explorer/test/clara/explorer/source_context/corpus_test.clj`: corpus shape,
+  unique ids, marker/cursor bounds, production/caller-ns consistency, `ns`-form and token
+  substrings, pending-case notes, and large-fixture shape/determinism.
+- **Benchmark**, `explorer/test/clara/explorer/source_context/bench.clj` with a JVM entry point
+  (`clara.explorer.dev.source-context-bench`) and the bb twin
+  `explorer/bin/source-context-bench.bb`. Targets: `make bench-source-context` and
+  `make bench-source-context-bb`.
+- `borkdude/edamame` 1.4.27 is a **`:dev` extra-dependency only** for the spike. It moves to the
+  main `:deps` when the shared namespace lands, or disappears with the reader if the decision is
+  reversed.
+
+Corpus cross-check against the existing editors (temporary scripts under `target/tmp`, not
+committed):
+
+| Editor | Cases checked | Result |
+| --- | --- | --- |
+| Emacs (`Tier 2`, real `clojure-mode`/`cider`) | 107 non-pending | matches except the two intentional changes below |
+| Neovim `token.lua` (tree-sitter absent, so a temporary form finder supplied `form_start`) | 107 non-pending | matches except `#_` below |
+
+Known gaps in the cross-check: Neovim production *detection* was not exercised against tree-sitter
+here (`nvim` has no clojure parser in this environment); the existing `structural_spec.lua` still
+covers it. Live CIDER/Conjure source-bearing requests do not exist yet, so their transport cost is
+recorded in step 3.
+
+**Reader baseline** (edamame 1.4.27, `parse-string-all`, median of 5 after one warm-up; one
+representative run — medians move by roughly ±20% between runs):
+
+| Fixture | Lines | Source bytes | Forms | JVM median ms | bb median ms | JVM retained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| realistic-5k | 5 003 | 266 684 | 501 | 15.66 | 12.32 | noisy (0 reported) |
+| realistic-10k | 10 003 | 534 184 | 1 001 | 26.23 | 39.13 | ~11.7 MB |
+| realistic-10k-mid | 10 003 | 534 184 | 1 001 | 25.28 | 50.77 | ~11.7 MB |
+| multibyte-10k | 10 004 | 534 264 | 1 001 | 28.33 | 49.22 | ~11.7 MB |
+| wide-line | 16 | 300 598 | 3 | 4.26 | 6.22 | ~0.3 MB |
+| argv-stress | 16 | 2 000 598 | 3 | 27.27 | 40.97 | ~2 MB |
+
+Transport envelope measurements (bb):
+
+| Envelope | Source bytes | Request bytes | `edn/read-string` | `pr-str` | Note |
+| --- | ---: | ---: | ---: | ---: | --- |
+| realistic-10k | 534 184 | 546 256 | 4.6 ms | 12.1 ms | exact round-trip |
+| argv-stress | 2 000 598 | 2 000 685 | 17.6 ms | 45.9 ms | exact round-trip |
+
+- `bb -e nil` starts in about 10 ms warm; piping 2 MB through stdin costs about the same.
+- A 534 KB argument still fits macOS `ARG_MAX`; the 2 MB fixture fails in the shell with
+  `Argument list too long`. This is the concrete argv evidence §2.4 asks for.
+- **Reader cost is not the problem; retaining the full AST is.** `parse-string-all` holds
+  ~11.7 MB for a 534 KB namespace. Step 2 should stream top-level forms with
+  `edamame/parse-next` and keep only the `ns` form plus the form containing the cursor. That also
+  makes a later incomplete top-level form irrelevant.
+
+### 14.2 Step 1 — reader spike (edamame)
+
+Demonstrated on both the JVM and bb, with the same results:
+
+- **Location metadata** is present by default on every `IObj`: 1-based `:row`/`:col`, end-exclusive
+  `:end-row`/`:end-col`. Slicing the original source by that range recovers the exact token text
+  (a tuple vector, a string with escapes, a keyword, a symbol) — no second tokenizer.
+- **Columns are UTF-16 code units**, not Unicode code points: edamame gives `(😀a)` `end-col 6`
+  where the visible column is 5. See the decision in §14.3.
+- **`:location?` is a predicate, not a boolean.** Passing `true` throws
+  `Boolean cannot be cast to clojure.lang.IFn`; omit it and every form gets locations.
+- **Use `:all true` for the Clojure reader surface**, plus `:read-cond :allow :features #{:clj}`
+  and an `:auto-resolve` function for `::kw`. `:all` enables `:quote`, `:deref`, `:fn`, `:regex`,
+  `:var`, `:syntax-quote`, and `:read-eval`; without them ordinary rule RHS code (`#(...)`, `@x`,
+  `#'`, regex literals, syntax quote) makes the whole enclosing form unreadable.
+  Crucially, edamame's `:read-eval` **does not evaluate**: it reads `#=(…)` as
+  `(edamame.core/read-eval …)`. That is safe for source analysis and avoids rejecting a whole file
+  because of an unrelated `#=` form. Pinned to 1.4.27; if a future edamame changed that contract,
+  the option would need revisiting.
+- **Unknown tags have no catch-all option** in 1.4.27. Catch the
+  `No reader function for tag <tag>` error, add `:readers {<tag> (fn [v] (tagged-literal <tag> v))}`,
+  and retry. A tag inside `#_` is discarded before dispatch and needs no reader.
+- **Streaming works**: `(edamame/parse-next (edamame/reader source) (edamame/normalize-opts opts))`
+  reads one top-level form at a time. `parse-next` requires *normalized* options. A complete
+  production followed by an unterminated later form resolves without ever reading the later form.
+- **`parse-next+string` is not the `ns`-form extractor**: on a `source-reader` it returns leading
+  comments as part of the string (`";; header\n  (ns …)"`). Slice by form metadata instead.
+- **Incomplete enclosing form needs recovery.** Edamame throws at EOF. A small string/comment/char-
+  literal-aware scan of unmatched open delimiters plus synthetic closing delimiters was verified to
+  recover: a missing `]`/`)`, an incomplete constraint form, an incomplete syntax quote, and an
+  incomplete `#(…)` function literal. An unterminated string cannot be recovered and should be
+  `:unreadable-source`.
+
+### 14.3 Decisions and open questions for sign-off
+
+Proposed, not yet implemented:
+
+1. **Character columns are Unicode code points.** Emacs and Neovim can both convert their byte or
+   display columns to code points; edamame's UTF-16 columns are converted in the shared layer only
+   when a line contains a surrogate. This keeps astral characters honest for users. The corpus
+   resolver already uses code points.
+2. **Cursor on a production's opening paren counts as inside.** Emacs currently says outside
+   (`backward-up-list` from `(`), tree-sitter includes it. Include it: the parsed form's range
+   contains the cursor, which is the simplest and most useful rule.
+3. **No symbol look-back over whitespace.** Emacs's `cider-symbol-at-point 'look-back` skips back over
+   whitespace to the previous symbol; Lua only looks one character back. Use the Lua rule: a token
+   must contain the cursor or end immediately before it; whitespace/comments/brackets yield no token.
+   This makes “not on a fact type” predictable.
+4. **Incomplete enclosing form**: recover by closing unmatched delimiters; otherwise return
+   `:unreadable-source`. An unterminated string is `:unreadable-source`. `#=(…)` is not an error:
+   edamame reads it as a marker form without evaluating it.
+5. **Unreadable first form**: no `:ns-form`/`:caller-ns`; the operation returns
+   `:unreadable-source` rather than guessing.
+6. **A production name must be a symbol.** `(defrule "foo" …)` is not a production (Emacs currently
+   accepts any form as the name; tree-sitter requires a symbol).
+7. **Intentional behavior changes**, recorded rather than smuggled in:
+   - a `#_`-discarded form before a fact type is skipped, so the token is `Application`, not
+     `#_Ignored`;
+   - the full source symbol is used for Java constructor syntax, so `DocumentCheck.` keeps its dot
+     (Emacs currently drops it; the backend already normalizes it);
+   - `:caller-ns` comes from the buffer's `ns` form, not a connected REPL, because the shared
+     operation receives source text only. The editors should use the returned `:caller-ns` after
+     step 4 even when a REPL is connected.
+8. **Keep the odd docstring fallback for this slice.** A cursor on a non-fact word inside a
+   docstring currently yields the whole docstring string as the token. It is preserved while the
+   parser moves, and belongs in a separate small follow-up; changing it here would mix a semantic
+   fix into a parser migration.
+
+The `:pending` corpus cases encode 1–6; they are skipped until the decisions are accepted, then
+become ordinary assertions. The intentional changes in 7 are already ordinary expectations, so the
+current editors are expected to differ on exactly those two cases until step 4.
