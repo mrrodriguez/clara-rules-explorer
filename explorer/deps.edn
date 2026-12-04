@@ -19,7 +19,12 @@
         ;; tools.logging auto-detects SLF4J -> commons-logging -> log4j2 ->
         ;; log4j -> java.util.logging, so it never forces a backend onto a
         ;; host project's classpath (no binding collisions when embedded).
-        org.clojure/tools.logging {:mvn/version "1.3.1"}}
+        org.clojure/tools.logging {:mvn/version "1.3.1"}
+
+        ;; Location-aware reader behind `clara.explorer.server.source-context`.
+        ;; Babashka bundles the same library; the JVM must declare it directly
+        ;; rather than relying on clj-kondo's transitive copy.
+        borkdude/edamame {:mvn/version "1.4.27"}}
 
  :aliases
  {:lint {:main-opts ["-m" "clj-kondo.main"]}
@@ -32,12 +37,7 @@
   :dev {:extra-paths ["dev" "test-resources"]
         :extra-deps {vvvvalvalval/scope-capture {:mvn/version "0.3.3"}
                      io.github.tonsky/clj-reload {:mvn/version "1.0.0"}
-                     ch.qos.logback/logback-classic {:mvn/version "1.6.2"}
-                     ;; Candidate reader for the shared editor source-context
-                     ;; operation (step-1 spike). Babashka bundles edamame; the
-                     ;; JVM must declare it directly rather than relying on
-                     ;; clj-kondo's transitive copy. Move to :deps if accepted.
-                     borkdude/edamame {:mvn/version "1.4.27"}}}
+                     ch.qos.logback/logback-classic {:mvn/version "1.6.2"}}}
 
   ;; Mirror the clj-kondo-generated `.clj-kondo/imports` (clara-rules hooks)
   ;; onto the classpath resources path the analyzer materializes at runtime.

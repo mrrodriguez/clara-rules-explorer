@@ -6,10 +6,12 @@
    (`bb bin/source-context-bench.bb`), so the two runtimes are measured by one
    implementation rather than two copied loops.
 
-   The reader measured here is the edamame candidate from the step-1 spike. When
-   the shared source-context namespace lands, point this benchmark at it instead
-   and keep the same fixtures and output shape."
-  (:require [clojure.string :as str]
+   Two things are measured over the same fixtures: the real
+   `->navigation-context` operation (with reader-restart diagnostics) and the
+   full-file `parse-string-all` reader baseline, so operation cost is never
+   confused with a reader-only number."
+  (:require [clara.explorer.server.source-context :as source-context]
+            [clojure.string :as str]
             [edamame.core :as edamame]))
 
 (def ^:private parse-options
@@ -96,11 +98,69 @@
           (double parse-ms-min) (double parse-ms-median) (double parse-ms-max)
           retained-kb))
 
-(defn print-run
-  "Print a complete benchmark report. `runtime` is a short label such as
-   \"jvm\" or \"bb\"."
-  [runtime fixtures & [opts]]
+(defn- print-reader-run [runtime fixtures opts]
   (println (format "# source-context reader benchmark (%s, edamame)" runtime))
   (println (header-line))
   (doseq [row (measure-all fixtures opts)]
     (println (format-row row))))
+
+(defn- invoke-once [fixture diagnostics]
+  (reset! diagnostics {})
+  (binding [source-context/*diagnostics* diagnostics]
+    (source-context/->navigation-context
+     {:source (:source fixture)
+      :cursor (:cursor fixture)
+      :production-macros (:production-macros fixture)})))
+
+(defn- measure-context
+  [{:keys [id source cursor expected production-macros] :or {id "<unnamed>"}}
+   {:keys [reps] :or {reps 5}}]
+  (let [fixture {:source source
+                 :cursor cursor
+                 :production-macros production-macros
+                 :expected expected}
+        diagnostics (atom {})
+        _warmup (invoke-once fixture diagnostics)
+        timings (vec (repeatedly reps
+                                 #(measure-elapsed-ms
+                                   (fn [] (invoke-once fixture diagnostics)))))
+        result (invoke-once fixture diagnostics)]
+    {:id id
+     :source-bytes (alength (.getBytes ^String source java.nio.charset.StandardCharsets/UTF_8))
+     :context-ms-min (apply min timings)
+     :context-ms-median (median-of timings)
+     :context-ms-max (apply max timings)
+     :reader-restarts (or (:reader-restarts @diagnostics) 0)
+     :seeded-tags (or (:seeded-tags @diagnostics) 0)
+     :recovered? (true? (:recovered? @diagnostics))
+     :ok? (= expected result)}))
+
+(defn- measure-contexts
+  [fixtures opts]
+  (mapv (fn [[name fixture]] (assoc (measure-context fixture opts) :fixture name))
+        fixtures))
+
+(defn- context-header-line []
+  (str/join "\t" ["fixture" "source-bytes" "min-ms" "median-ms" "max-ms"
+                  "restarts" "seeded" "recovered" "ok"]))
+
+(defn- context-format-row
+  [{:keys [fixture source-bytes context-ms-min context-ms-median context-ms-max
+           reader-restarts seeded-tags recovered? ok?]}]
+  (format "%s\t%d\t%.2f\t%.2f\t%.2f\t%d\t%d\t%s\t%s"
+          (name fixture) source-bytes
+          (double context-ms-min) (double context-ms-median) (double context-ms-max)
+          reader-restarts seeded-tags (if recovered? "yes" "no") (if ok? "yes" "no")))
+
+(defn- print-context-run [runtime fixtures opts]
+  (println (format "# ->navigation-context benchmark (%s)" runtime))
+  (println (context-header-line))
+  (doseq [row (measure-contexts fixtures opts)]
+    (println (context-format-row row))))
+
+(defn print-run
+  "Print both benchmark reports. `runtime` is a short label such as \"jvm\" or \"bb\"."
+  [runtime fixtures & [opts]]
+  (print-context-run runtime fixtures opts)
+  (println)
+  (print-reader-run runtime fixtures opts))

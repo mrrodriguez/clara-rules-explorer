@@ -1,9 +1,13 @@
-.PHONY: test bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl bench-source-context bench-source-context-bb
+.PHONY: test test-source-context-bb bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl bench-source-context bench-source-context-bb
 
 SHELL := /bin/bash
 
 test:
 	clojure -M:test:run-tests
+
+# Run the shared source-context corpus and policy tests under bb.
+test-source-context-bb:
+	bb bin/source-context-test.bb
 
 # Verify every :clara-rules-explorer/bb-loaded namespace requires under bb.
 bb-smoke-test:

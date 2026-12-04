@@ -1,7 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — step 0 complete, step 1 spike complete, corpus hardening complete, step 2 next**.
-This is a follow-up to
+Status: **in progress — steps 0–2 complete, step 3 next**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -13,7 +12,7 @@ Emacs Lisp and Lua.
 | --- | --- |
 | 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
 | 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; review 1 accepted; decisions recorded in §14.3** |
-| 2 — shared navigation-context operation | **next — reader and corpus policies settled** |
+| 2 — shared navigation-context operation | **done — corpus passes on JVM and bb; policy and operation benchmarks recorded** |
 | 3 — bb and JVM transport shells | **pending** |
 | 4 — migrate both editors and delete their structural parsers | **pending** |
 | 5 — shared production-position lookup | **pending** |
@@ -188,8 +187,9 @@ Successful result:
  :token "Application"}
 ```
 
-A failure uses a small structured result with a stable code such as `:not-on-fact-type`,
-`:unreadable-source`, or `:invalid-cursor`. User-facing wording remains an editor concern initially.
+A cursor on no fact type is a **success with no `:token`**, not a failure: the editors already turn
+that absence into their own “not on a fact type” wording. The only operation failures are
+`{:error :invalid-cursor}` and `{:error :unreadable-source}`.
 
 This operation owns:
 
@@ -310,7 +310,7 @@ once parity is established. Source location still has the existing order: live R
 jump, open buffer, then source roots. This step changes form positioning, not that location order.
 
 **Done when:** target-position cases run in the shared corpus, both editors land on the same form and
-character column, failed searches have no UI side effects, and the old regex searchers are gone.
+code-point column, failed searches have no UI side effects, and the old regex searchers are gone.
 
 ## 10. Step 6 — optional source-root unification
 
@@ -357,7 +357,9 @@ Each editor retains only adapter/UX tests:
 ```bash
 cd explorer
 make test lint reflection-check format-check
-make bb-smoke-test   # use the documented CLJ_CONFIG workaround if sandboxed
+make test-source-context-bb   # the same corpus/policy tests under babashka
+make bb-smoke-test            # use the documented CLJ_CONFIG workaround if sandboxed
+make bench-source-context bench-source-context-bb
 
 cd ../editor/emacs
 make test-tier1
@@ -630,3 +632,62 @@ The corpus and roadmap now close the remaining policy gaps before step 2:
 - Progress prose describes behavior and verification without maintaining corpus/test-case totals.
 
 Step 2 is ready to start.
+
+
+### 14.6 Step 2 implementation (done)
+
+Landed:
+
+- `clara.explorer.server.source-context/->navigation-context`, a pure, bb-loaded operation. It takes
+  `{:source :cursor :production-macros}` and returns the context map or one of the two stable error
+  codes. Schemas `NavigationContextInput`, `NavigationContext`, `NavigationContextError`, and
+  `NavigationContextResponse` live in `clara.explorer.server.schema`.
+- Streaming `edamame/parse-next` (not `parse-string-all`): only the first `ns` form and the form
+  containing the cursor are retained. Earlier/later forms are parsed or skipped as needed; a later
+  incomplete form is never read once the target form is found.
+- **Positions without `:postprocess`.** Edamame attaches location metadata only to `IObj` values, so
+  keywords, strings, and numbers — common fact types — would have no position. Edamame's
+  `:postprocess` hook cannot be used for this: it also wraps reader-conditional feature keywords and
+  breaks `:read-cond :allow`. Instead, after a top-level form is found to contain the cursor, it is
+  annotated once: `IObj` values use edamame locations; non-`IObj` values are wrapped in `Located`
+  with spans computed from the parent's source text by the shared lexical scanner.
+- The scanner is shared by reader-tag seeding, `#_` skipping, child-span discovery, and incomplete
+  form recovery. It returns the exact seed tag set, the delimiter stack, a synthetic recovery suffix,
+  or a reason recovery is unsafe. Recovery appends delimiters after a newline (so a trailing comment
+  cannot swallow them), rejects unterminated strings and mismatched closers, and clamps every source
+  slice to the original text.
+- Unknown-tag policy: one best-effort pre-scan seeds up to `max-seeded-tags` readers; a missed tag
+  restarts the operation at most `max-reader-restarts` times with accumulated readers. Diagnostics in
+  `*diagnostics*` record seeded count, restarts, recovery, and limit failure.
+- Public code-point ↔ internal UTF-16 conversion lives in `public-column->utf16-offset` and
+  `utf16-offset->public-column`; range checks and `subs` use UTF-16 throughout.
+
+Tests and verification:
+
+- `clara.explorer.server.source-context-test` runs the entire corpus and the large fixtures (early,
+  middle, and late cursors, multibyte, wide line, and the ~2 MB argv-stress source), plus direct
+  policy tests for reader seeds, recovery safety, restart bounds, later-form non-interference,
+  coordinate round-trips, synthetic-delimiter non-leakage, and schema validation.
+- `clara.explorer.source-context.corpus-test` continues to validate the corpus/fixture shape.
+- `make test` (JVM), `make test-source-context-bb` (same tests under bb), `make lint`,
+  `make reflection-check`, and `make format-check` pass.
+- The operation benchmark now exercises `->navigation-context` itself at early/middle/late cursors
+  and records restarts, seeded readers, recovery, and correctness. Representative medians:
+
+| Fixture | Source bytes | JVM op median | bb op median | Restarts |
+| --- | ---: | ---: | ---: | ---: |
+| realistic-5k (late) | 266 684 | 28.5 ms | 98.6 ms | 0 |
+| realistic-10k-early | 534 184 | 26.9 ms | 167.2 ms | 0 |
+| realistic-10k (late) | 534 184 | 52.5 ms | 198.3 ms | 0 |
+| realistic-10k-mid | 534 184 | 41.8 ms | 190.2 ms | 0 |
+| multibyte-10k | 534 264 | 52.7 ms | 199.1 ms | 0 |
+| wide-line | 300 598 | 5.4 ms | 87.3 ms | 0 |
+| argv-stress | 2 000 598 | 34.2 ms | 572.9 ms | 0 |
+
+The reader-only `parse-string-all` table remains in the benchmark output as a baseline; the
+operation table is the one that matters for editor latency. bb is slower because the scanner and
+streaming loop run in interpreted babashka, but remains within an interactive budget for the tested
+sizes. Step 3 still must measure CIDER/Conjure end-to-end transport, logging safety, and cursor
+conversion.
+
+Step 3 is next.

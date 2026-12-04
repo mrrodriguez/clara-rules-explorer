@@ -313,6 +313,9 @@
   []
   (array-map
    :realistic-5k (->big-case {:id "large/realistic-5k" :target-lines 5000})
+   :realistic-10k-early (->big-case {:id "large/realistic-10k-early"
+                                     :target-lines 10000
+                                     :target-index 0})
    :realistic-10k (->big-case {:id "large/realistic-10k" :target-lines 10000})
    :realistic-10k-mid (->big-case {:id "large/realistic-10k-mid"
                                    :target-lines 10000

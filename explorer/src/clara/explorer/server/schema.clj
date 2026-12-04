@@ -62,6 +62,39 @@
    :production-source  (s/=> SourceLoc s/Str)})
 
 ;; ---------------------------------------------------------------------------
+;; Editor source navigation context
+;; ---------------------------------------------------------------------------
+
+(s/defschema NavigationContextInput
+  "Input for `clara.explorer.server.source-context/->navigation-context`.
+   `:cursor` is 1-based lines and Unicode code-point columns; the operation, not the schema,
+   rejects out-of-range coordinates. `:production-macros` maps an unqualified macro name to its
+   kind and is supplied by the editor, so the operation reads no editor global."
+  {:source s/Str
+   :cursor {:line s/Int
+            :column s/Int}
+   :production-macros {s/Str (s/enum :rule :query)}})
+
+(s/defschema NavigationContext
+  "A successful source-context result. A key is present only when the source proves it: absent
+   `:production`/`:kind`/`:side` outside a production, absent `:token` when the cursor is on no
+   fact type, and absent `:caller-ns`/`:ns-form` when the source has no readable `ns` form."
+  {(s/optional-key :production) s/Str
+   (s/optional-key :kind) (s/enum :rule :query)
+   (s/optional-key :side) (s/enum :lhs :rhs)
+   (s/optional-key :caller-ns) s/Str
+   (s/optional-key :ns-form) s/Str
+   (s/optional-key :token) s/Str})
+
+(s/defschema NavigationContextError
+  {:error (s/enum :invalid-cursor :unreadable-source)})
+
+(s/defschema NavigationContextResponse
+  "A `->navigation-context` result: a `NavigationContext` or a stable error code."
+  (s/conditional #(contains? % :error) NavigationContextError
+                 #(not (contains? % :error)) NavigationContext))
+
+;; ---------------------------------------------------------------------------
 ;; Fact type provenance (producer / consumer trees)
 ;; ---------------------------------------------------------------------------
 
