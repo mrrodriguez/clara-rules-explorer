@@ -797,10 +797,9 @@ namespace names: a qualified production name must start with its `:caller-ns`.
 
 #### 14.7.4 Verification and measurements
 
-`make test` (629 tests, 5 918 assertions), `make test-source-context-bb` (21 tests, 1 850
-assertions), `make lint`, `make reflection-check`, `make format-check`, and `make bb-smoke-test` all
-pass. Operation medians after the fix (same fixtures as §14.6; medians move by roughly ±10 % between
-runs):
+`make test`, `make test-source-context-bb`, `make lint`, `make reflection-check`,
+`make format-check`, and `make bb-smoke-test` all pass. Operation medians after the fix (same
+fixtures as §14.6; medians move by roughly ±10 % between runs):
 
 | Fixture | Source bytes | JVM op median | bb op median | Restarts |
 | --- | ---: | ---: | ---: | ---: |
@@ -828,5 +827,20 @@ Remaining known limits, deliberately not fixed here:
   example — fail closed for that map;
 - `line-starts` is recomputed for the recovered variant, and restarts re-enter `analyze`; both are
   bounded and unmeasured, so they stay on the profiling list rather than being optimised blind.
+
+### 14.8 Conditional-refinement follow-up (done)
+
+The non-splicing conditional path now applies the correspondence invariant to the selected branch
+itself, not only to the conditional's parent. A selected branch may be another conditional or may
+contain discarded forms, so its raw text is not automatically the parsed node's token.
+
+- `conditional-branch` skips reader-elided forms while looking for features and branch forms.
+- `conditional-child-spans` recursively refines a selected branch that is itself a conditional and
+  preserves the outer dispatch boundary when control returns to the parent.
+- A branch that still cannot be proven to correspond fails closed; the existing nested-elided case
+  retains that behavior.
+- Corpus and direct scanner tests cover nested matching conditionals, nested `:default` selection,
+  and discarded keyword/string forms in selected branches on the LHS and RHS.
+- The full JVM and bb source-context suites, lint, reflection, formatting, and bb smoke checks pass.
 
 Step 3 is next.

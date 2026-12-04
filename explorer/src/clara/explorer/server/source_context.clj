@@ -376,6 +376,8 @@
         (when (and (< open n) (= \( (.charAt source open)))
           {:open open :splicing? splicing?})))))
 
+(declare skip-elided-trivia)
+
 (defn- conditional-branch
   "The span of the branch a reader conditional selects, `:elided`, or nil when unreadable.
 
@@ -384,8 +386,9 @@
    branch contributes no form to its parent at all."
   [^String source open]
   (let [n (.length source)]
-    (loop [i (skip-trivia source (inc open))]
+    (loop [i (skip-elided-trivia source (inc open) n)]
       (cond
+        (nil? i) nil
         (>= i n) nil
 
         (= \) (.charAt source i)) :elided
@@ -395,15 +398,15 @@
               feature (when (and (= \: (.charAt source i)) (< i feature-end))
                         (try (keyword (subs source (inc i) feature-end))
                              (catch Throwable _ nil)))
-              form-start (skip-trivia source feature-end)]
+              form-start (skip-elided-trivia source feature-end n)]
           (cond
-            (or (nil? feature) (>= form-start n)) nil
+            (or (nil? feature) (nil? form-start) (>= form-start n)) nil
             (= \) (.charAt source form-start)) nil
             :else
             (when-let [form-end (skip-form source form-start)]
               (if (or (contains? read-cond-features feature) (= :default feature))
                 {:start form-start :end form-end}
-                (recur (skip-trivia source form-end))))))))))
+                (recur (skip-elided-trivia source form-end n))))))))))
 
 (declare child-spans)
 
@@ -421,7 +424,11 @@
         (= :elided branch) {:span-end dispatch-end :spans []}
         splicing? (when-let [spliced (child-spans source (:start branch) (:end branch))]
                     {:span-end dispatch-end :spans spliced})
-        :else {:span-end dispatch-end :spans [(select-keys branch [:start :end])]}))))
+        :else
+        (if-let [nested-prefix (reader-conditional-prefix source (:start branch))]
+          (when-let [nested (conditional-child-spans source (:start branch) nested-prefix)]
+            {:span-end dispatch-end :spans (:spans nested)})
+          {:span-end dispatch-end :spans [(select-keys branch [:start :end])]})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Location-aware nodes

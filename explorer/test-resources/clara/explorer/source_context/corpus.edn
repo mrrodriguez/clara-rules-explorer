@@ -506,6 +506,26 @@
               :ns-form "(ns my.ns)"
               :token "\"a\""}}
 
+  {:id "lhs/nested-reader-conditional-keyword"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:clj #?(:clj ::a‸))] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::a"}
+   :note "A selected branch that is itself conditional is refined recursively; the inner dispatch is not a token."}
+
+  {:id "lhs/reader-conditional-discarded-branch-form"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:clj #_Ignored ::a‸ :cljs ::b)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::a"}
+   :note "Discards inside the selected branch are elided before the branch span is assigned."}
+
   {:id "lhs/tuple-does-not-select-sibling"
    :source "(ns my.ns)\n(r/defrule foo [?x <- [App‸ :q]] [Other] => 1)"
    :expected {:production "my.ns/foo"
@@ -965,6 +985,26 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "\"thing\""}}
+
+  {:id "rhs/nested-reader-conditional-default-string"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?(:clj #?(:cljs \"y\" :default \"x‸\"))))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "Nested conditionals select through :default without assigning either dispatch as the token."}
+
+  {:id "rhs/reader-conditional-discarded-string"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?(:clj #_Ignored \"x‸\" :cljs \"y\")))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "A discarded form in the selected branch cannot consume the following string's span."}
 
   {:id "rhs/char-literal-named"
    :source "(ns my.ns)\n(r/defrule foo [A] => (str \\newline \"x‸\"))"

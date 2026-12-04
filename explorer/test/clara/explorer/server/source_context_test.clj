@@ -132,6 +132,11 @@
     (testing "a conditional with no matching feature contributes nothing"
       (is (= ["::a"]
              (child-texts "(#?(:cljs ::b) ::a)"))))
+    (testing "a selected branch is recursively refined and stripped of discards"
+      (is (= ["::a"]
+             (child-texts "(#?(:clj #?(:clj ::a)))")))
+      (is (= ["::a"]
+             (child-texts "(#?(:clj #_Ignored ::a :cljs ::b))"))))
     (testing "a splicing conditional contributes its branch's children"
       (is (= ["::a" "::b" "::c"]
              (child-texts "(#?@(:clj [::a ::b]) ::c)"))))))
