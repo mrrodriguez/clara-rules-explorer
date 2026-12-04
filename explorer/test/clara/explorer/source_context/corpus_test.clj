@@ -18,7 +18,8 @@
     (is (> (count ids) 80))
     (is (every? #(contains? groups %)
                 ["production" "macros" "side" "lhs" "acc" "logical"
-                 "props" "docstring" "rhs" "global" "coordinates" "ns-form" "malformed"]))))
+                 "props" "docstring" "rhs" "global" "coordinates" "ns-form"
+                 "ns-before-target" "malformed"]))))
 
 (deftest every-case-resolves-to-a-cursor-and-source
   (doseq [{:keys [id source cursor expect-error]} (corpus/corpus-cases)]
@@ -90,8 +91,8 @@
       (is (contains? expected :side))
       (is (contains? expected :caller-ns))
       (is (contains? expected :ns-form))
-      (is (contains? #{"my.ns" "big.ns"}
-                     (first (str/split (:production expected) #"/" 2)))))))
+      (is (str/starts-with? (:production expected) (str (:caller-ns expected) "/"))
+          "a qualified production name starts with the caller namespace"))))
 
 (deftest large-fixtures-are-deterministic
   (is (= (corpus/->large-fixtures) (corpus/->large-fixtures))))

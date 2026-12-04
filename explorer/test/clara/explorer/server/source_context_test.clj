@@ -8,6 +8,7 @@
             [clara.explorer.server.source-context :as source-context]
             [clara.explorer.source-context.corpus :as corpus]
             [clojure.test :refer [deftest is testing]]
+            [edamame.core :as edamame]
             [schema.core :as s]))
 
 (defn- context-for [case]
@@ -108,6 +109,48 @@
           (is (string? (subs line offset))))))
     (is (nil? (source-context/public-column->utf16-offset line 0)))
     (is (nil? (source-context/public-column->utf16-offset line (+ line-length 2))))))
+
+(deftest reader-elision-is-mirrored-in-source-children
+  (let [child-texts (fn [source]
+                      (mapv (fn [{:keys [start end]}] (subs source start end))
+                            (#'source-context/child-spans source 0 (count source))))]
+    (testing "named, octal, and Unicode character literals are one child each"
+      (is (= ["\\newline" "\"x\""]
+             (child-texts "(\\newline \"x\")")))
+      (is (= ["\\u00e9" "b"]
+             (child-texts "(\\u00e9 b)")))
+      (is (= ["\\o101" "b"]
+             (child-texts "(\\o101 b)"))))
+    (testing "a discarded form contributes no child"
+      (is (= ["::a" "::b"]
+             (child-texts "(#_Ignored ::a ::b)"))))
+    (testing "a matching conditional contributes its selected branch"
+      (is (= ["::a" "::z"]
+             (child-texts "(#?(:clj ::a :cljs ::b) ::z)")))
+      (is (= ["::a"]
+             (child-texts "(#?(:cljs ::b :default ::a))"))))
+    (testing "a conditional with no matching feature contributes nothing"
+      (is (= ["::a"]
+             (child-texts "(#?(:cljs ::b) ::a)"))))
+    (testing "a splicing conditional contributes its branch's children"
+      (is (= ["::a" "::b" "::c"]
+             (child-texts "(#?@(:clj [::a ::b]) ::c)"))))))
+
+(deftest unprovable-child-correspondence-assigns-no-spans
+  (let [source "(:a :b :c)"
+        lines (#'source-context/line-starts source)
+        opts (edamame/normalize-opts {})
+        form (with-meta (edamame/parse-string source {:all true}) {})
+        child-ranges (fn [annotated]
+                       (mapv (fn [child] (#'source-context/node-range lines child))
+                             (rest annotated)))]
+    (testing "a span that does not cover every parsed child assigns nothing"
+      (is (every? nil? (child-ranges (#'source-context/annotate-node
+                                      lines source opts form {:start 0 :end 5})))))
+    (testing "a span that does cover every parsed child assigns every child"
+      (is (every? some? (child-ranges (#'source-context/annotate-node
+                                       lines source opts form
+                                       {:start 0 :end (count source)})))))))
 
 (deftest recovery-never-leaks-synthetic-delimiters
   (let [case (first (filter #(= "production/incomplete-enclosing" (:id %))

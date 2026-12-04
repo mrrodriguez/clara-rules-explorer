@@ -1,6 +1,7 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–2 complete, step 3 next**. This is a follow-up to
+Status: **in progress — steps 0–2 complete and review 3 incorporated; step 3 unblocked**. This is a
+follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -12,8 +13,8 @@ Emacs Lisp and Lua.
 | --- | --- |
 | 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
 | 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; review 1 accepted; decisions recorded in §14.3** |
-| 2 — shared navigation-context operation | **done — corpus passes on JVM and bb; policy and operation benchmarks recorded** |
-| 3 — bb and JVM transport shells | **pending** |
+| 2 — shared navigation-context operation | **done, review 3 corrections landed (§14.7) — corpus passes on JVM and bb; policy and operation benchmarks recorded** |
+| 3 — bb and JVM transport shells | **pending — no longer blocked** |
 | 4 — migrate both editors and delete their structural parsers | **pending** |
 | 5 — shared production-position lookup | **pending** |
 | 6 — optional source-root unification | **pending; separate slice** |
@@ -410,7 +411,9 @@ What landed:
   covering production detection (aliases, metadata, queries, nested forms, reader conditionals),
   custom production-macro tables, LHS/RHS side, plain/bound/accumulator/logical conditions, props,
   docstrings, tuple and string tokens, RHS/global fallbacks, `ns`-form extraction, coordinates
-  (token boundaries, CRLF, tabs, multibyte), and malformed/incomplete input. A case is
+  (token boundaries, CRLF, tabs, multibyte), malformed/incomplete input, and — since §14.7 —
+  reader elision (`#_` discards, non-matching and splicing reader conditionals), map/set identity,
+  and cursors whose form precedes the `ns` form. A case is
   `:source` with a `‸` cursor marker plus `:expected`, optional explicit `:cursor`,
   `:production-macros`, `:note`, or `:expect-error`.
 - **Loading and fixtures**, `explorer/test/clara/explorer/source_context/corpus.clj`: marker →
@@ -689,5 +692,141 @@ operation table is the one that matters for editor latency. bb is slower because
 streaming loop run in interpreted babashka, but remains within an interactive budget for the tested
 sizes. Step 3 still must measure CIDER/Conjure end-to-end transport, logging safety, and cursor
 conversion.
+
+Step 3 is next.
+
+### 14.7 Review 3 incorporation (done)
+
+[`repl-free-navigation-editor-unification-rev-3.md`](./repl-free-navigation-editor-unification-rev-3.md)
+found two defects in the staged step-2 implementation: fallback spans could be assigned to the wrong
+parsed node, and namespace evidence depended on the cursor following the `ns` form. Both reproduced
+and both are fixed. The review's analysis was incomplete, though, and one of its reproducers was
+malformed; §14.7.1 records where its direction had to be corrected, and §14.7.2 what it missed.
+
+| Review item | State |
+| --- | --- |
+| §2.1 root cause: positional pairing of parsed children with lexical spans | accepted — replaced by a correspondence invariant (§14.7.3) |
+| §2.2 reproduced table | accepted and reproduced, with one correction to its props snippet (§14.7.1) |
+| §2.3 required design correction | accepted in substance; "make span discovery account for map iteration order" is not implementable — maps and sets are matched by identity instead (§14.7.1) |
+| §2.4 regression coverage | added for every listed case, on JVM and bb; sets, named character literals, and metadata-prefixed types added beyond the list |
+| §3.1 pre-namespace cursor loses `:caller-ns` | accepted; fixed by acquiring namespace evidence and the cursor's form independently |
+| §3.2 coverage | all five listed layouts added, plus "no `ns` form at all" and "unknown tag between the cursor's form and the `ns` form" |
+| §4 performance guidance | `->cursor-offset` no longer splits the whole source into lines; `line-starts` is computed once per source and reused across attempts. Deeper profiling stays a follow-up; no daemon or cache was added |
+
+#### 14.7.1 Where the review's direction had to be corrected
+
+- **Its props reproducer is not valid Clara syntax.** Props precede the LHS conditions, so
+  `(r/defrule foo [A] {:clara-rules/insert-types […] } => 1)` puts that map in *condition* position,
+  and the report of `:side :lhs` plus the whole vector describes that, not props handling. The
+  conclusion still holds: with the props map after the name
+  (`(r/defrule foo {:clara-rules/insert-types [#_Ignored ::thing]} [?x <- ::a] => 1)`), the same
+  defect produced a wrong side and the whole props vector as the token. The corpus case uses the
+  valid layout.
+- **"Stop relying on map iteration order" cannot be done from the source side.** The parsed map does
+  not carry source order, and reordering the source spans cannot be reconciled with a map whose
+  iteration order is a hash order. The two workable directions were re-reading each entry or matching
+  entries by key. Key identity is used: map keys and set elements are unique, so the key read back
+  from its own span identifies exactly one parsed entry — which is precisely the property that makes
+  duplicate *values* safe, as §2.4 demands. Rebuilding the collection from slice reads was rejected
+  because a slice read carries locations relative to the slice, and any annotation that trusted those
+  would place nested nodes at whole-file positions they do not own.
+
+#### 14.7.2 What the review missed
+
+- **Named, octal, and Unicode character literals.** The shared scanner treated every character
+  literal as two characters, so `\newline`, `\o101`, and `\u00e9` left their tail behind and shifted
+  every following sibling span. `(\newline "x")` returned no token for `"x"`; `\a` worked, which is
+  why no existing case caught it. `skip-char-literal` now consumes the alphanumeric run.
+- **Sets.** A hash set's parsed iteration order never matches source order, not only for maps and not
+  only past eight entries.
+- **Non-matching reader conditionals are elided, not just misaligned.** Edamame drops a conditional
+  with no matching feature, so `[#?(:cljs ::b) ::a]` loses a source child; the old code also reported
+  the whole `#?(…)` dispatch as the token.
+- **`#?@` splicing is the mirror case.** One source child becomes several parsed children, so elision
+  handling alone cannot fix it; the selected branch's own children are enumerated instead.
+- **Metadata on a fact type produced a wrong token.** Edamame's location for a form with metadata
+  starts at the `^`, so `[^{:a 1} Thing]` returned `^{:a 1} Thing`. That is a wrong token in the same
+  sense the review blocks on, and it would have failed token resolution in step 4. Token text now
+  skips leading metadata prefixes.
+- **The pre-namespace fix needs two rules the review did not state.** A cursor whose form precedes
+  the `ns` form must return the pending context when the rest of the file is unreadable or has no
+  `ns` form at all — otherwise acquiring the namespace turns a working navigation into
+  `:unreadable-source`. And an unknown tag after the cursor's form must still trigger a seeding
+  restart rather than being swallowed, because the restart is how the namespace gets found.
+- **The review's reason for avoiding `:postprocess` was untested.** It is still avoided, but for a
+  verified reason: post-processing wraps the reader-conditional *feature keywords*, and edamame then
+  rejects `#?(…)` with a feature-must-be-a-keyword error. That is now recorded in the namespace
+  docstring rather than left as folklore.
+
+#### 14.7.3 The invariant that replaced positional pairing
+
+> A fallback span is assigned only when the source children provably correspond to the parsed
+> children; otherwise that collection's children get no spans and token selection fails closed.
+
+Source order is now *established* rather than assumed, so the correspondence is reachable:
+
+- `#_` discards contribute no child (`skip-elided-trivia`);
+- a reader conditional contributes its selected branch, none when no feature matches, and its
+  branch's children when it splices (`conditional-branch`, `conditional-child-spans`), using the same
+  `read-cond-features` set the reader is configured with;
+- maps and sets are matched by key/element identity, rebuilt in source order;
+- sequential collections are paired positionally only after the counts agree, so any unmodelled
+  elision declines the annotation instead of shifting every following sibling.
+
+`IObj` nodes keep their own edamame location throughout, so failing closed is subtree-local: a
+collection that cannot be annotated loses non-`IObj` leaves only, which is why a nested conditional
+that is itself elided yields no token rather than a wrong one.
+
+Corpus and policy additions (`explorer/test-resources/.../corpus.edn`,
+`explorer/test/clara/explorer/server/source_context_test.clj`):
+
+- LHS: discarded keyword and string types, metadata-prefixed type, matching / `:default` /
+  elided / string reader conditionals, a nested tuple that must not take a sibling's span;
+- props: discarded element, a map past array-map order, and the corrected props layout;
+- RHS: discarded string, named and Unicode character literals, a map past array-map order, set
+  element, splicing conditional, duplicate sibling values, and a nested elided conditional that must
+  yield no token;
+- namespace: top-level string, `(comment …)`, whitespace, production-before-`ns`, an incomplete form
+  after `ns`, an unknown tag between the production and `ns`, and no `ns` form at all;
+- direct policy tests: `child-texts` pins the elision/conditional/splice enumeration, and
+  `unprovable-child-correspondence-assigns-no-spans` pins fail-closed both ways (a span that does not
+  cover every child assigns nothing; one that does assigns every child).
+
+`explorer/test/clara/explorer/source_context/corpus_test.clj` no longer hardcodes the corpus's
+namespace names: a qualified production name must start with its `:caller-ns`.
+
+#### 14.7.4 Verification and measurements
+
+`make test` (629 tests, 5 918 assertions), `make test-source-context-bb` (21 tests, 1 850
+assertions), `make lint`, `make reflection-check`, `make format-check`, and `make bb-smoke-test` all
+pass. Operation medians after the fix (same fixtures as §14.6; medians move by roughly ±10 % between
+runs):
+
+| Fixture | Source bytes | JVM op median | bb op median | Restarts |
+| --- | ---: | ---: | ---: | ---: |
+| realistic-5k (late) | 266 684 | 30.0 ms | 75.3 ms | 0 |
+| realistic-10k-early | 534 184 | 28.0 ms | 124.0 ms | 0 |
+| realistic-10k (late) | 534 184 | 56.4 ms | 151.0 ms | 0 |
+| realistic-10k-mid | 534 184 | 44.6 ms | 137.9 ms | 0 |
+| multibyte-10k | 534 264 | 55.8 ms | 150.2 ms | 0 |
+| wide-line | 300 598 | 5.2 ms | 58.7 ms | 0 |
+| argv-stress | 2 000 598 | 31.2 ms | 389.0 ms | 0 |
+
+The added correctness work costs no measurable JVM latency: conditional refinement and key reads only
+run on forms that contain such constructs. bb did move, and it moved further than the `str/split`
+removal alone can explain (an earlier run of the same implementation was ~25 % slower across every
+fixture), so treat the bb delta as load-dependent rather than as a measured speed-up. As §4 of the
+review says, this is not yet the interactive budget — step 3 still owes end-to-end stdin/nREPL
+measurement, logging safety, and cursor conversion.
+
+Remaining known limits, deliberately not fixed here:
+
+- a first form that is itself incomplete (including an in-progress `ns` form) stays
+  `:unreadable-source`, per §14.3 item 5;
+- a nested conditional whose selected branch is itself elided fails closed (§14.7.3);
+- map entries whose key cannot be read as one form — an identity-equality `Pattern` key, for
+  example — fail closed for that map;
+- `line-starts` is recomputed for the recovered variant, and restarts re-enter `analyze`; both are
+  bounded and unmeasured, so they stay on the profiling list rather than being optimised blind.
 
 Step 3 is next.

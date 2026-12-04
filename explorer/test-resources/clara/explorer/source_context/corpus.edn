@@ -439,6 +439,83 @@
               :token "Application"}
    :note "INTENTIONAL CHANGE: both editors currently return `#_Ignored'; the reader skips the discarded form."}
 
+  {:id "lhs/discarded-keyword-before-type"
+   :source "(ns my.ns)\n(r/defrule foo [#_Ignored ::thing‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::thing"}
+   :note "A discarded sibling must not shift a non-IObj fact type onto its span."}
+
+  {:id "lhs/discarded-string-before-type"
+   :source "(ns my.ns)\n(r/defrule foo [#_Ignored \"thing‸\"] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"thing\""}}
+
+  {:id "lhs/metadata-on-type"
+   :source "(ns my.ns)\n(r/defrule foo [^{:a 1} Thing‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Thing"}
+   :note "The token is the fact type, not the metadata prefix the reader's location starts at."}
+
+  {:id "lhs/reader-conditional-keyword-type"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:clj ::a‸ :cljs ::b)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::a"}
+   :note "The selected branch stands in for the dispatch; the dispatch text is never a token."}
+
+  {:id "lhs/reader-conditional-default-branch"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:cljs ::b :default ::a‸)] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::a"}}
+
+  {:id "lhs/reader-conditional-elided-branch"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:cljs ::b) ::a‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::a"}
+   :note "A conditional with no matching feature contributes no child, exactly as the reader elides it."}
+
+  {:id "lhs/reader-conditional-string-type"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:clj \"a‸\" :cljs \"b\")] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"a\""}}
+
+  {:id "lhs/tuple-does-not-select-sibling"
+   :source "(ns my.ns)\n(r/defrule foo [?x <- [App‸ :q]] [Other] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "[App :q]"}
+   :note "A nested collection reports its own span, not a parent's or a sibling's."}
+
   ;; ---------------------------------------------------------------------------
   ;; Accumulators
   ;; ---------------------------------------------------------------------------
@@ -686,6 +763,26 @@
               :ns-form "(ns my.ns)"
               :token "[:my-thing :qual]"}}
 
+  {:id "props/discarded-element"
+   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/insert-types [#_Ignored ::thing‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::thing"}
+   :note "A discard inside the props vector must not shift the element onto the discarded span."}
+
+  {:id "props/large-map-loses-array-order"
+   :source "(ns my.ns)\n(r/defrule foo {:k0 0 :k1 1 :k2 2 :k3 3 :k4 4 :k5 5 :k6 6 :k7 7 :k8 8 :k9 9 :clara-rules/insert-types [::thing‸]} [?x <- ::a] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "::thing"}
+   :note "Past eight entries a map's parsed iteration order stops matching its source order."}
+
   {:id "props/metadata-and-docstring"
    :source "(ns my.ns)\n(r/defrule ^:m my-rule \"doc\" {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
    :expected {:production "my.ns/my-rule"
@@ -859,6 +956,83 @@
               :ns-form "(ns my.ns)"
               :token "?x"}
    :note "Odd but current: vector-fact refuses any vector containing `?', so the symbol fallback wins on the RHS."}
+
+  {:id "rhs/discarded-string"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #_Ignored \"thing‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"thing\""}}
+
+  {:id "rhs/char-literal-named"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (str \\newline \"x‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "A named character literal is longer than two characters; treating it as two would shift every following sibling span."}
+
+  {:id "rhs/char-literal-unicode"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (str \\u00e9 \"x‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}}
+
+  {:id "rhs/map-loses-array-order"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn {:k0 0 :k1 1 :k2 2 :k3 3 :k4 4 :k5 5 :k6 6 :k7 7 :k8 8 :t \"x‸\"}))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "Entries are matched by key identity, so a map's hash iteration order cannot misplace a value."}
+
+  {:id "rhs/set-element"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #{:alpha :beta :gamma :delta :epsilon :zeta :eta‸}))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":eta"}
+   :note "Set elements are also matched by identity, not by parsed iteration order."}
+
+  {:id "rhs/splicing-reader-conditional"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?@(:clj [:a :b]) \"x‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "A splicing conditional contributes its branch's children, which is what the reader splices in."}
+
+  {:id "rhs/duplicate-values"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn \"same\" \"same‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"same\""}
+   :note "Pairing is positional, so equal sibling values cannot be swapped."}
+
+  {:id "rhs/nested-conditional-elided"
+   :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?(:clj #?(:cljs :a)) \"x‸\"))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "The selected branch is itself elided, so source children no longer correspond to parsed children; the collection yields no token instead of the wrong text."}
 
   {:id "global/symbol-fallback"
    :source "(ns my.ns)\n(defn make-document-check [] (laf/map->DocumentCheck‸ {:app-id 1}))"
@@ -1199,6 +1373,67 @@
    :expected {:kind :rule
               :side :lhs
               :token "Application"}}
+
+  ;; ---------------------------------------------------------------------------
+  ;; Namespace evidence when the cursor's form precedes the ns form
+  ;; ---------------------------------------------------------------------------
+
+  {:id "ns-before-target/top-level-string"
+   :source "\"not an ns:\n(ns fake.ns)‸\"\n(ns my.ns)\n(defn f [] 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "\"not an ns:\n(ns fake.ns)\""}
+   :note "Buffer-level namespace evidence must not depend on the cursor following the ns form."}
+
+  {:id "ns-before-target/comment-form"
+   :source "(comment‸ (ns fake.ns))\n(ns my.ns)\n(defn f [] 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "comment"}
+   :note "A form-shaped comment before the ns form behaves like a line comment and still acquires the namespace."}
+
+  {:id "ns-before-target/whitespace-between-forms"
+   :source "(defn g [] 1)\n\n‸\n(ns my.ns)\n(defn f [] 1)"
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "A cursor in whitespace has no token, but the namespace is still reported."}
+
+  {:id "ns-before-target/production-before-namespace"
+   :source "(r/defrule foo [Application‸] => 1)\n(ns later.ns)\n(defn f [] 1)"
+   :expected {:production "later.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "later.ns"
+              :ns-form "(ns later.ns)"
+              :token "Application"}
+   :note "A production before a later ns form is qualified by that namespace, as before unification."}
+
+  {:id "ns-before-target/production-before-namespace-incomplete-after"
+   :source "(r/defrule foo [Application‸] => 1)\n(ns later.ns)\n(def broken ("
+   :expected {:production "later.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "later.ns"
+              :ns-form "(ns later.ns)"
+              :token "Application"}
+   :note "Acquiring the namespace does not force analysis of the rest of the file once both are known."}
+
+  {:id "ns-before-target/unknown-tag-between-production-and-namespace"
+   :source "(r/defrule foo [Application‸] => 1)\n(def x #late/tag 1)\n(ns later.ns)"
+   :expected {:production "later.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "later.ns"
+              :ns-form "(ns later.ns)"
+              :token "Application"}
+   :note "A missed tag after the cursor's form is still worth a restart: it is how the namespace gets found."}
+
+  {:id "ns-before-target/production-before-namespace-absent"
+   :source "(r/defrule foo [Application‸] => 1)\n(def broken ("
+   :expected {:kind :rule
+              :side :lhs
+              :token "Application"}
+   :note "With no ns form at all, a later unreadable form must not discard the cursor's context."}
 
   ;; ---------------------------------------------------------------------------
   ;; Malformed and unreadable input

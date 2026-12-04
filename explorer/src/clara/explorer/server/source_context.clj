@@ -20,10 +20,24 @@
    Edamame attaches location metadata only to `IObj` values, so keywords, strings, and numbers —
    the most common fact types — arrive without a position. After each top-level form is read, this
    namespace annotates it: `IObj` values keep their metadata location, and non-`IObj` values are
-   wrapped in `Located` with a source span derived from their parent's text. Structural helpers go
+   wrapped in `Located` with a source span derived from the source text. Structural helpers go
    through `node-value`/`node-range`, so the rest of the namespace is independent of which
-   representation a node uses. Edamame's own `:postprocess` hook is deliberately not used: it would
-   also wrap reader-conditional feature keywords and break `:read-cond :allow`."
+   representation a node uses. Edamame's own `:postprocess` hook is deliberately not used: it also
+   post-processes reader-conditional feature keywords, and wrapping those makes edamame reject
+   `#?(…)` with a feature-must-be-a-keyword reader error.
+
+   A fallback span is assigned only when the source children provably correspond to the parsed
+   children. Source order is established instead of assumed: `#_` discards and non-matching reader
+   conditionals contribute no child, a matching conditional contributes its selected branch (its
+   branch's own children when it splices), and maps and sets are matched by key/element identity
+   because their parsed iteration order is not their source order. When enumeration cannot prove
+   the correspondence, that collection's children get no spans and token selection fails closed for
+   them rather than returning text from a different source span. `IObj` nodes are unaffected: they
+   carry their own edamame location —
+
+   Namespace context and the cursor's form are acquired independently. The stream stops as soon as
+   both are known, and when the cursor's form precedes the `ns` form it keeps reading only until the
+   namespace is found, without retaining the forms in between."
   (:require [clojure.string :as str]
             [edamame.core :as edamame]))
 
@@ -153,6 +167,25 @@
         j
         (recur (inc j))))))
 
+(defn- skip-char-literal
+  "Index after the character literal starting at `i` (its backslash).
+
+   A character literal is a backslash plus one character, or plus an alphanumeric run for named,
+   octal, and Unicode literals such as `\\newline`, `\\o101`, and `\\u00e9`. Treating every literal as
+   two characters would leave the tail of a named literal behind and shift every following sibling
+   span, so this has to match the reader."
+  [^String source i]
+  (let [n (.length source)
+        j (inc i)]
+    (if (>= j n)
+      n
+      (if (Character/isLetterOrDigit (int (.charAt source j)))
+        (loop [k (inc j)]
+          (if (and (< k n) (Character/isLetterOrDigit (int (.charAt source k))))
+            (recur (inc k))
+            k))
+        (inc j)))))
+
 (defn- skip-balanced
   "Index after the collection opening at `i`, or nil when it is unbalanced or unterminated."
   [^String source i]
@@ -165,7 +198,7 @@
           (cond
             (= c \") (if-let [k (skip-string source j)] (recur k stack) nil)
             (= c \;) (recur (skip-comment source j) stack)
-            (= c \\) (recur (+ j 2) stack)
+            (= c \\) (recur (skip-char-literal source j) stack)
             (= c \#) (if (and (< (inc j) n) (= \_ (.charAt source (inc j))))
                        (if-let [k (skip-form source (+ j 2))] (recur k stack) nil)
                        (recur (inc j) stack))
@@ -222,7 +255,7 @@
         (let [c (.charAt source i)]
           (cond
             (= c \") (skip-string source i)
-            (= c \\) (min n (+ i 2))
+            (= c \\) (skip-char-literal source i)
             (contains? open-chars c) (skip-balanced source i)
             (= c \#) (skip-dispatch source i)
             (contains? #{\' \` \~ \@} c) (skip-form source (skip-prefix-end source i))
@@ -274,7 +307,7 @@
 
             (= c \;) (recur (skip-comment source i) stack tags tag-limit?)
 
-            (= c \\) (recur (min n (+ i 2)) stack tags tag-limit?)
+            (= c \\) (recur (skip-char-literal source i) stack tags tag-limit?)
 
             (contains? open-chars c) (recur (inc i) (conj stack c) tags tag-limit?)
 
@@ -318,6 +351,77 @@
     (if recoverable?
       {:ok? true :suffix recovery-suffix}
       {:ok? false :reason reason})))
+
+;; ---------------------------------------------------------------------------
+;; Reader-conditional selection
+;; ---------------------------------------------------------------------------
+
+(def read-cond-features
+  "The features the shared reader selects for a reader conditional.
+
+   This is request-independent: the backend reads buffer text, not a build target, and `:clj` is the
+   only feature either editor can select. Child-span enumeration uses the same set, so a conditional
+   is either refined to the branch edamame selected or elided exactly as edamame elides it."
+  #{:clj})
+
+(defn- reader-conditional-prefix
+  "The reader conditional whose `#` is at `i`, as `{:open <index of ( > :splicing? bool}`, or nil."
+  [^String source i]
+  (let [n (.length source)
+        j (inc i)]
+    (when (and (< j n) (= \? (.charAt source j)))
+      (let [after-question (skip-trivia source (inc j))
+            splicing? (and (< after-question n) (= \@ (.charAt source after-question)))
+            open (skip-trivia source (if splicing? (inc after-question) after-question))]
+        (when (and (< open n) (= \( (.charAt source open)))
+          {:open open :splicing? splicing?})))))
+
+(defn- conditional-branch
+  "The span of the branch a reader conditional selects, `:elided`, or nil when unreadable.
+
+   `open` is the index of the conditional's opening parenthesis. Selection mirrors the reader: the
+   first feature in [[read-cond-features]] or `:default` wins, and a conditional with no matching
+   branch contributes no form to its parent at all."
+  [^String source open]
+  (let [n (.length source)]
+    (loop [i (skip-trivia source (inc open))]
+      (cond
+        (>= i n) nil
+
+        (= \) (.charAt source i)) :elided
+
+        :else
+        (let [feature-end (skip-atom source i)
+              feature (when (and (= \: (.charAt source i)) (< i feature-end))
+                        (try (keyword (subs source (inc i) feature-end))
+                             (catch Throwable _ nil)))
+              form-start (skip-trivia source feature-end)]
+          (cond
+            (or (nil? feature) (>= form-start n)) nil
+            (= \) (.charAt source form-start)) nil
+            :else
+            (when-let [form-end (skip-form source form-start)]
+              (if (or (contains? read-cond-features feature) (= :default feature))
+                {:start form-start :end form-end}
+                (recur (skip-trivia source form-end))))))))))
+
+(declare child-spans)
+
+(defn- conditional-child-spans
+  "The child spans a reader conditional contributes, or nil when it cannot be enumerated.
+
+   A matching conditional stands for its selected branch; a matching `#?@` stands for that branch's
+   own children, which is what the reader splices in; a non-matching conditional stands for
+   nothing."
+  [^String source i {:keys [open splicing?]}]
+  (when-let [dispatch-end (skip-form source i)]
+    (let [branch (conditional-branch source open)]
+      (cond
+        (nil? branch) nil
+        (= :elided branch) {:span-end dispatch-end :spans []}
+        splicing? (when-let [spliced (child-spans source (:start branch) (:end branch))]
+                    {:span-end dispatch-end :spans spliced})
+        :else {:span-end dispatch-end :spans [(select-keys branch [:start :end])]}))))
 
 ;; ---------------------------------------------------------------------------
 ;; Location-aware nodes
@@ -368,18 +472,57 @@
         (contains? open-chars (.charAt source i)) {:inner-start (inc i) :inner-end (dec end)}
         :else (recur (inc i))))))
 
+(defn- skip-elided-trivia
+  "Index of the next child form at or after `i`, skipping trivia and `#_`-discarded forms.
+
+   A `#_` form is elided by the reader, so it is elided here too. Returns nil when a discarded form
+   is incomplete or runs past `limit`."
+  [^String source i limit]
+  (let [n (.length source)]
+    (loop [j i]
+      (let [j (skip-trivia source j)]
+        (cond
+          (>= j limit) j
+
+          (and (< (inc j) n)
+               (= \# (.charAt source j))
+               (= \_ (.charAt source (inc j))))
+          (when-let [discard-end (skip-form source (+ j 2))]
+            (when (<= discard-end limit)
+              (recur discard-end)))
+
+          :else j)))))
+
 (defn- child-spans
-  "Source spans of the top-level children inside the collection range `[start end)`."
+  "Source spans of the children inside the collection range `[start end)`, in source order.
+
+   Edamame elides `#_` forms and non-matching reader conditionals and selects a single branch of a
+   matching one, so the source children are enumerated the same way; otherwise the positional
+   pairing in `annotate-children` would hand a node a span that belongs to a sibling. Returns nil
+   when a child cannot be enumerated, so the caller can decline to assign spans rather than
+   mis-associate them."
   [^String source start end]
   (if-let [{:keys [inner-start inner-end]} (collection-inner-bounds source start end)]
-    (loop [i (skip-trivia source inner-start)
+    (loop [i (skip-elided-trivia source inner-start inner-end)
            spans []]
-      (if (or (>= i inner-end) (>= i (.length source)))
-        spans
-        (let [form-end (skip-form source i)]
-          (if (and form-end (<= form-end inner-end))
-            (recur (skip-trivia source form-end) (conj spans {:start i :end form-end}))
-            (conj spans {:start i :end inner-end})))))
+      (cond
+        (nil? i)
+        nil
+
+        (>= i inner-end)
+        (vec spans)
+
+        :else
+        (let [prefix (reader-conditional-prefix source i)
+              child (if prefix
+                      (conditional-child-spans source i prefix)
+                      (when-let [form-end (skip-form source i)]
+                        (when (<= form-end inner-end)
+                          {:span-end form-end :spans [{:start i :end form-end}]})))]
+          (if (nil? child)
+            nil
+            (recur (skip-elided-trivia source (:span-end child) inner-end)
+                   (into spans (:spans child)))))))
     []))
 
 (defn- slice-exact
@@ -392,9 +535,23 @@
       (when (< start n)
         (subs source start end)))))
 
+(defn- metadata-stripped-start
+  "The start of `[start end)` with any leading `^` metadata prefixes removed.
+
+   Edamame's location for a form with metadata starts at the `^`, but the form's own text — the text
+   a token must be — starts after it."
+  [^String source start end]
+  (loop [i (skip-trivia source start)]
+    (if (and (< i end) (= \^ (.charAt source i)))
+      (if-let [metadata-end (skip-form source (inc i))]
+        (let [next-start (skip-trivia source metadata-end)]
+          (if (< next-start end) (recur next-start) start))
+        start)
+      i)))
+
 (defn- node-text [^String source line-starts node]
   (when-let [{:keys [start end]} (node-range line-starts node)]
-    (slice-exact source start end)))
+    (slice-exact source (metadata-stripped-start source start end) end)))
 
 (defn- contains-node-offset? [line-starts node offset]
   (when-let [{:keys [start end]} (node-range line-starts node)]
@@ -404,44 +561,107 @@
   (when-let [{:keys [start end]} (node-range line-starts node)]
     (and (<= start offset) (<= offset end))))
 
-(defn- child-values [value]
-  (cond
-    (map? value) (mapcat (fn [[k v]] [k v]) value)
-    (coll? value) (seq value)
-    :else nil))
+(defn- rebuild-sequential
+  "`children` as the same kind of collection as `value`: a vector stays a vector, and everything
+   else — a list or a lazy seq — becomes a list."
+  [value children]
+  (if (vector? value)
+    (vec children)
+    (apply list children)))
 
-(defn- rebuild-collection [value children]
-  (cond
-    (map? value) (into {} (map (fn [[k v]] [k v]) (partition 2 children)))
-    (vector? value) (vec children)
-    (set? value) (into #{} children)
-    :else (apply list children)))
+(defn- read-source-form
+  "The single form occupying `span`, as `{:form value}`, or nil when unreadable.
+
+   Positions on the returned nodes are relative to the slice, so callers use this only to identify
+   the corresponding parsed node — never for its locations. A `nil` or `false` form is a legitimate
+   value, which is why the result is wrapped rather than returned directly."
+  [^String source opts {:keys [start end]}]
+  (when-let [text (slice-exact source start end)]
+    (try
+      (let [form (edamame/parse-next (edamame/reader text) opts)]
+        (when-not (= form ::eof) {:form form}))
+      (catch Throwable _ nil))))
 
 (declare annotate-node)
 
+(defn- annotate-map-children
+  "Annotate a map's children from its source-ordered key/value spans.
+
+   A map's iteration order stops matching its source order once it grows past an array map, so
+   entries cannot be paired positionally. Keys are unique in a map, so the key read back from its
+   own span identifies its parsed entry exactly, and matching by value instead of by key could
+   associate a span with the wrong occurrence of a duplicated value."
+  [line-starts ^String source opts value range]
+  (let [spans (child-spans source (:start range) (:end range))]
+    (when (and spans
+               (even? (count spans))
+               (= (count spans) (* 2 (count value))))
+      (let [entries (mapv (fn [[key-span value-span]]
+                            (when-let [{:keys [form]} (read-source-form source opts key-span)]
+                              (when-let [[key-node value-node] (find value form)]
+                                [(annotate-node line-starts source opts key-node key-span)
+                                 (annotate-node line-starts source opts value-node value-span)])))
+                          (partition 2 spans))]
+        (when (every? some? entries)
+          (into {} entries))))))
+
+(defn- annotate-set-children
+  "Annotate a set's children from its source-ordered element spans.
+
+   Like a map, a set's parsed iteration order is not its source order, and its elements are unique,
+   so each element read back from its span identifies exactly one parsed member."
+  [line-starts ^String source opts value range]
+  (let [spans (child-spans source (:start range) (:end range))]
+    (when (and spans (= (count spans) (count value)))
+      (let [elements (mapv (fn [span]
+                             (when-let [{:keys [form]} (read-source-form source opts span)]
+                               (when (contains? value form)
+                                 (annotate-node line-starts source opts (get value form) span))))
+                           spans)]
+        (when (every? some? elements)
+          (into #{} elements))))))
+
+(defn- annotate-sequential-children
+  "Annotate a list's or vector's children by pairing source order with parsed order.
+
+   The two orders are the same only when every source child produced exactly one parsed child, so a
+   count mismatch — an unmodelled elision, or a splice the scanner could not expand — declines to
+   assign spans at all instead of shifting every following sibling."
+  [line-starts ^String source opts value range]
+  (let [spans (child-spans source (:start range) (:end range))
+        children (vec value)]
+    (when (and spans (= (count spans) (count children)))
+      (rebuild-sequential value
+                          (mapv (fn [child span]
+                                  (annotate-node line-starts source opts child span))
+                                children
+                                spans)))))
+
 (defn- annotate-children
-  [line-starts ^String source value range]
-  (let [children (vec (child-values value))
-        spans (concat (child-spans source (:start range) (:end range))
-                      (repeat nil))]
-    (mapv (fn [child span]
-            (annotate-node line-starts source child span))
-          children
-          spans)))
+  "The annotated collection, or nil when its children's spans cannot be assigned safely."
+  [line-starts ^String source opts value range]
+  (cond
+    (map? value) (annotate-map-children line-starts source opts value range)
+    (set? value) (annotate-set-children line-starts source opts value range)
+    :else (annotate-sequential-children line-starts source opts value range)))
 
 (defn- annotate-node
   "Give every node in a parsed form a range.
 
-   `IObj` collections/symbols use edamame's metadata; keywords, strings, numbers, and other
-   non-`IObj` values are wrapped in `Located` with a span from their parent's source text. This
-   avoids edamame's `:postprocess` hook, which would also wrap reader-conditional feature keywords
-   and break `:read-cond :allow`."
-  [line-starts ^String source node fallback-span]
+   `IObj` collections and symbols use edamame's metadata; keywords, strings, numbers, and other
+   non-`IObj` values are wrapped in `Located` with a span from their parent's source text. A
+   collection whose children cannot be matched to source spans keeps its parsed value and leaves
+   its children unannotated, so token selection inside it yields nothing rather than the wrong text.
+
+   Edamame's `:postprocess` hook is not used for this: it also post-processes reader-conditional
+   feature keywords, and wrapping those makes edamame reject `#?(…)`."
+  [line-starts ^String source opts node fallback-span]
   (if (instance? clojure.lang.IObj node)
     (if (coll? node)
       (if-let [range (or (loc->range line-starts (meta node)) fallback-span)]
-        (with-meta (rebuild-collection node (annotate-children line-starts source node range))
-          (or (meta node) {}))
+        (if-let [annotated (annotate-children line-starts source opts node range)]
+          (with-meta annotated (or (meta node) {}))
+          node)
         node)
       node)
     (->Located node fallback-span)))
@@ -486,7 +706,7 @@
 (defn- reader-options [readers]
   {:all true
    :read-cond :allow
-   :features #{:clj}
+   :features read-cond-features
    :auto-resolve (fn [alias]
                    (if (= :current alias)
                      'clara.explorer.source-context.sentinel
@@ -765,21 +985,22 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- ->cursor-offset
-  "Validate a public cursor and return its absolute UTF-16 offset in `source`, or nil."
-  [^String source cursor]
+  "Validate a public cursor against `line-starts` and return its absolute UTF-16 offset, or nil."
+  [^String source line-starts cursor]
   (when (map? cursor)
-    (let [{:keys [line column]} cursor
-          lines (str/split source #"\n" -1)]
+    (let [{:keys [line column]} cursor]
       (when (and (integer? line)
                  (integer? column)
                  (pos-int? line)
-                 (<= line (count lines))
-                 (pos-int? column))
-        (let [line-text (nth lines (dec line))
-              line-length (.codePointCount ^String line-text 0 (.length line-text))]
-          (when (<= column (inc line-length))
-            (let [line-start (nth (line-starts source) (dec line))]
-              (+ line-start (public-column->utf16-offset line-text column)))))))))
+                 (pos-int? column)
+                 (<= line (count line-starts)))
+        (let [line-start (nth line-starts (dec line))
+              line-end (if (< line (count line-starts))
+                         (dec (nth line-starts line))
+                         (.length source))
+              line-text (subs source line-start line-end)]
+          (when-let [offset (public-column->utf16-offset line-text column)]
+            (+ line-start offset)))))))
 
 (defn- reader-offset [reader line-starts]
   (when-let [row (edamame/get-line-number reader)]
@@ -787,46 +1008,77 @@
       (when (<= 1 row (count line-starts))
         (+ (nth line-starts (dec row)) (dec column))))))
 
+(defn- finish-context
+  [located line-starts source cursor-offset ns-info production-macros]
+  (if-let [form (:form located)]
+    (context-for-form form line-starts cursor-offset source ns-info production-macros)
+    (context-base ns-info nil nil)))
+
 (defn- analyze
-  [{:keys [analysis-source source cursor-offset production-macros readers]}]
-  (let [line-starts (line-starts analysis-source)
+  "Answer the context for `cursor-offset` in `analysis-source`.
+
+   `located` records where the cursor's own context comes from: `{:form …}` once the cursor's
+   top-level form has been read and annotated, `{:absent true}` when the cursor provably precedes
+   every remaining form, or nil while still searching. Namespace evidence is collected
+   independently, so a cursor in a form that precedes the `ns` form still carries `:caller-ns`.
+   Once both are known the stream stops without retaining the forms read to acquire the namespace,
+   and a read failure after the cursor's context is established returns that context rather than
+   failing the request.
+
+   `source-line-starts` is the line index for the unmodified source, which the cursor validation
+   already computed; it is reused unless recovery appended synthetic delimiters."
+  [{:keys [analysis-source source cursor-offset production-macros readers source-line-starts]}]
+  (let [line-starts (if (identical? analysis-source source)
+                      source-line-starts
+                      (line-starts analysis-source))
         normalized-opts (edamame/normalize-opts (reader-options readers))
         reader (edamame/reader analysis-source)]
     (loop [forms-read 0
-           ns-info nil]
+           ns-info nil
+           located nil]
       (let [position (reader-offset reader line-starts)
             next-start (when position (skip-trivia analysis-source position))]
         (cond
           (or (nil? next-start)
               (>= next-start (.length ^String analysis-source)))
-          (context-base ns-info nil nil)
+          (finish-context located line-starts source cursor-offset ns-info production-macros)
 
-          (and (pos? forms-read) (< cursor-offset next-start))
-          (context-base ns-info nil nil)
+          (and located ns-info)
+          (finish-context located line-starts source cursor-offset ns-info production-macros)
+
+          (and (nil? located) (pos? forms-read) (< cursor-offset next-start))
+          (recur forms-read ns-info {:absent true})
 
           :else
-          (let [form (read-next! reader normalized-opts analysis-source next-start forms-read)]
-            (if (= form ::eof)
-              (context-base ns-info nil nil)
+          (let [form (try
+                       (read-next! reader normalized-opts analysis-source next-start forms-read)
+                       (catch clojure.lang.ExceptionInfo error
+                         ;; A tag the pre-scan missed is recoverable by seeding it, so it is worth
+                         ;; restarting even when the cursor's context is already known: the restart
+                         ;; can still find the namespace, which an early return could not.
+                         (if (and located
+                                  (not= :unknown-tag (:code (ex-data error))))
+                           ::located-context
+                           (throw error))))]
+            (if (or (= form ::located-context) (= form ::eof))
+              (finish-context located line-starts source cursor-offset ns-info production-macros)
               (let [raw-range (if (instance? clojure.lang.IObj form)
                                 (loc->range line-starts (meta form))
                                 {:start next-start
                                  :end (or (skip-form analysis-source next-start)
                                           (.length ^String analysis-source))})
-                    ns-info (or ns-info (->ns-info form line-starts source))]
-                (cond
-                  (and raw-range
-                       (<= (:start raw-range) cursor-offset)
-                       (< cursor-offset (:end raw-range)))
-                  (let [form (annotate-node line-starts analysis-source form raw-range)]
-                    (context-for-form form line-starts cursor-offset source
-                                      ns-info production-macros))
+                    ns-info (or ns-info (->ns-info form line-starts source))
+                    located (or located
+                                (cond
+                                  (and raw-range
+                                       (<= (:start raw-range) cursor-offset)
+                                       (< cursor-offset (:end raw-range)))
+                                  {:form (annotate-node line-starts analysis-source
+                                                        normalized-opts form raw-range)}
 
-                  (and raw-range (< cursor-offset (:start raw-range)))
-                  (context-base ns-info nil nil)
-
-                  :else
-                  (recur (inc forms-read) ns-info))))))))))
+                                  (and raw-range (< cursor-offset (:start raw-range)))
+                                  {:absent true}))]
+                (recur (inc forms-read) ns-info located)))))))))
 
 (defn- tag-reader [tag]
   (fn [value] (tagged-literal tag value)))
@@ -851,62 +1103,64 @@
   [{:keys [source cursor production-macros]}]
   (if-not (string? source)
     {:error :unreadable-source}
-    (if-let [cursor-offset (->cursor-offset source cursor)]
-      (let [scan (scan-source source)
-            seeds (take max-seeded-tags (:tags scan))
-            initial-readers (into {} (map (fn [tag] [tag (tag-reader tag)])) seeds)
-            recovery-suffix (:recovery-suffix scan)]
-        (record-diagnostics! {:seeded-tags (count initial-readers)
-                              :tag-limit-reached? (:tag-limit-reached? scan)
-                              :scan-recoverable? (:recoverable? scan)})
-        (loop [readers initial-readers
-               restarts 0
-               recovered? false]
-          (let [attempt
-                (try
-                  (let [analysis-source (if recovered?
-                                          (str source "\n" recovery-suffix)
-                                          source)
-                        result (analyze {:analysis-source analysis-source
-                                         :source source
-                                         :cursor-offset cursor-offset
-                                         :production-macros production-macros
-                                         :readers readers})]
-                    {:status :ok :result result})
-                  (catch clojure.lang.ExceptionInfo error
-                    (let [{:keys [code tag forms-read ns-form?]} (ex-data error)]
-                      (case code
-                        :unknown-tag
-                        (if (< restarts max-reader-restarts)
-                          {:status :restart :tag tag}
-                          {:status :error
-                           :result {:error :unreadable-source}
-                           :diagnostics {:reader-restarts restarts
-                                         :restart-limit-reached? true}})
+    (let [source-line-starts (line-starts source)]
+      (if-let [cursor-offset (->cursor-offset source source-line-starts cursor)]
+        (let [scan (scan-source source)
+              seeds (take max-seeded-tags (:tags scan))
+              initial-readers (into {} (map (fn [tag] [tag (tag-reader tag)])) seeds)
+              recovery-suffix (:recovery-suffix scan)]
+          (record-diagnostics! {:seeded-tags (count initial-readers)
+                                :tag-limit-reached? (:tag-limit-reached? scan)
+                                :scan-recoverable? (:recoverable? scan)})
+          (loop [readers initial-readers
+                 restarts 0
+                 recovered? false]
+            (let [attempt
+                  (try
+                    (let [analysis-source (if recovered?
+                                            (str source "\n" recovery-suffix)
+                                            source)
+                          result (analyze {:analysis-source analysis-source
+                                           :source source
+                                           :source-line-starts source-line-starts
+                                           :cursor-offset cursor-offset
+                                           :production-macros production-macros
+                                           :readers readers})]
+                      {:status :ok :result result})
+                    (catch clojure.lang.ExceptionInfo error
+                      (let [{:keys [code tag forms-read ns-form?]} (ex-data error)]
+                        (case code
+                          :unknown-tag
+                          (if (< restarts max-reader-restarts)
+                            {:status :restart :tag tag}
+                            {:status :error
+                             :result {:error :unreadable-source}
+                             :diagnostics {:reader-restarts restarts
+                                           :restart-limit-reached? true}})
 
-                        :eof
-                        (if (and (not recovered?)
-                                 (pos? forms-read)
-                                 (not ns-form?)
-                                 (:recoverable? scan)
-                                 (seq recovery-suffix))
-                          {:status :recover}
-                          {:status :error
-                           :result {:error :unreadable-source}
-                           :diagnostics {:reader-restarts restarts
-                                         :recovered? recovered?}})
+                          :eof
+                          (if (and (not recovered?)
+                                   (pos? forms-read)
+                                   (not ns-form?)
+                                   (:recoverable? scan)
+                                   (seq recovery-suffix))
+                            {:status :recover}
+                            {:status :error
+                             :result {:error :unreadable-source}
+                             :diagnostics {:reader-restarts restarts
+                                           :recovered? recovered?}})
 
-                        {:status :error
-                         :result {:error :unreadable-source}}))))]
-            (record-diagnostics! (:diagnostics attempt))
-            (case (:status attempt)
-              :ok (do
-                    (record-diagnostics! {:reader-restarts restarts
-                                          :recovered? recovered?})
-                    (:result attempt))
-              :restart (recur (assoc readers (:tag attempt) (tag-reader (:tag attempt)))
-                              (inc restarts)
-                              recovered?)
-              :recover (recur readers restarts true)
-              (:result attempt)))))
-      {:error :invalid-cursor})))
+                          {:status :error
+                           :result {:error :unreadable-source}}))))]
+              (record-diagnostics! (:diagnostics attempt))
+              (case (:status attempt)
+                :ok (do
+                      (record-diagnostics! {:reader-restarts restarts
+                                            :recovered? recovered?})
+                      (:result attempt))
+                :restart (recur (assoc readers (:tag attempt) (tag-reader (:tag attempt)))
+                                (inc restarts)
+                                recovered?)
+                :recover (recur readers restarts true)
+                (:result attempt)))))
+        {:error :invalid-cursor}))))
