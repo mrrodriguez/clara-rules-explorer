@@ -55,10 +55,10 @@
   "The number of Unicode code points in `text`.
 
    Java strings count UTF-16 code units; a surrogate pair is one user-perceived character but two
-   units. The contract's `character column` means code points. The corpus itself uses only BMP text
-   today, but resolving it through this function keeps the harness honest for a future astral case."
-  [text]
-  (count (re-seq #"(?s)." text)))
+   units. The public contract's column means code points, so the harness uses Java's own
+   code-point accounting rather than a regex or handwritten surrogate detection."
+  [^String text]
+  (.codePointCount text 0 (.length text)))
 
 (defn- ->line-column
   "The 1-based line and code-point column of UTF-16 `index` in `text`."
@@ -133,22 +133,32 @@
       (conj {:case id :problem :bad-side :value (:side expected)}))))
 
 (defn- get-source-shape-errors
-  "Problems with `case`'s cursor, source substrings, or production/caller-ns agreement."
-  [{:keys [id source cursor expected ns-form]}]
+  "Problems with `case`'s cursor, source substrings, or production/caller-ns agreement.
+
+   A case that expects `:invalid-cursor` deliberately carries an out-of-range cursor, so the bounds
+   checks are skipped for it; the operation, not the corpus loader, is what must reject it."
+  [{:keys [id source cursor expected expect-error]}]
   (let [lines (str/split source #"\n" -1)
         line-count (count lines)
-        line-text (nth lines (dec (:line cursor)) "")
-        line-length (count-code-points line-text)]
+        line (:line cursor)
+        line-text (if (and (pos-int? line) (<= line line-count))
+                    (nth lines (dec line))
+                    "")
+        line-length (count-code-points line-text)
+        invalid-cursor? (= :invalid-cursor expect-error)]
     (cond-> []
-      (or (not (pos-int? (:line cursor)))
-          (> (:line cursor) line-count))
+      (and (not invalid-cursor?)
+           (or (not (pos-int? line))
+               (> line line-count)))
       (conj {:case id :problem :cursor-line-out-of-bounds :cursor cursor :line-count line-count})
 
-      (or (not (pos-int? (:column cursor)))
-          (> (:column cursor) (inc line-length)))
+      (and (not invalid-cursor?)
+           (or (not (pos-int? (:column cursor)))
+               (> (:column cursor) (inc line-length))))
       (conj {:case id :problem :cursor-column-out-of-bounds :cursor cursor :line-length line-length})
 
-      (and (string? ns-form) (not (str/includes? source ns-form)))
+      (and (string? (:ns-form expected))
+           (not (str/includes? source (:ns-form expected))))
       (conj {:case id :problem :ns-form-not-a-substring})
 
       (and (:production expected) (:caller-ns expected)

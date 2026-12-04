@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — step 0 complete, step 1 spike complete, decisions in §14.3 pending**.
+Status: **in progress — step 0 complete, step 1 spike complete, review 1 incorporated, step 2 next**.
 This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
@@ -12,8 +12,8 @@ Emacs Lisp and Lua.
 | Step | State |
 | --- | --- |
 | 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
-| 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; incomplete-buffer policy and two cursor decisions need sign-off (§14.3)** |
-| 2 — shared navigation-context operation | **pending** |
+| 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; review 1 accepted; decisions recorded in §14.3** |
+| 2 — shared navigation-context operation | **next — review 1 preconditions met** |
 | 3 — bb and JVM transport shells | **pending** |
 | 4 — migrate both editors and delete their structural parsers | **pending** |
 | 5 — shared production-position lookup | **pending** |
@@ -413,20 +413,25 @@ What landed:
   reversed.
 
 Corpus cross-check against the existing editors (temporary scripts under `target/tmp`, not
-committed):
+committed). With every settled case now an ordinary assertion, the current editors differ exactly
+where §14.3 says behavior changes:
 
-| Editor | Cases checked | Result |
+| Editor | Cases checked | Expected differences |
 | --- | --- | --- |
-| Emacs (`Tier 2`, real `clojure-mode`/`cider`) | 107 non-pending | matches except the two intentional changes below |
-| Neovim `token.lua` (tree-sitter absent, so a temporary form finder supplied `form_start`) | 107 non-pending | matches except `#_` below |
+| Emacs (`Tier 2`, real `clojure-mode`/`cider`) | 124 | 9: opening paren, incomplete-form recovery, `#_`, `DocumentCheck.`, whitespace look-back, comment, closing bracket, missing name, string name |
+| Neovim `token.lua` | 124 | 5 token-semantic differences: `#_`, comment, closing bracket, missing name, string name |
 
-Known gaps in the cross-check: Neovim production *detection* was not exercised against tree-sitter
-here (`nvim` has no clojure parser in this environment); the existing `structural_spec.lua` still
-covers it. Live CIDER/Conjure source-bearing requests do not exist yet, so their transport cost is
+Those are the accepted step-4 changes, not regressions. The Neovim opening-paren case is not counted
+because the temporary form finder is not tree-sitter; the real plugin’s tree-sitter production
+finder already includes the opening paren, and `structural_spec.lua` remains the coverage for it.
+Numeric-cursor and `:expect-error` cases are skipped by the editor scripts because they have no
+marker. Live CIDER/Conjure source-bearing requests do not exist yet, so their transport cost is
 recorded in step 3.
 
 **Reader baseline** (edamame 1.4.27, `parse-string-all`, median of 5 after one warm-up; one
-representative run — medians move by roughly ±20% between runs):
+representative run — medians move by roughly ±20% between runs). Retained-memory figures are
+directional, not exact: GC and JIT noise dominate them, and the architectural conclusion — stream
+rather than hold the whole AST — does not depend on a precise byte count.
 
 | Fixture | Lines | Source bytes | Forms | JVM median ms | bb median ms | JVM retained |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -471,9 +476,16 @@ Demonstrated on both the JVM and bb, with the same results:
   `(edamame.core/read-eval …)`. That is safe for source analysis and avoids rejecting a whole file
   because of an unrelated `#=` form. Pinned to 1.4.27; if a future edamame changed that contract,
   the option would need revisiting.
-- **Unknown tags have no catch-all option** in 1.4.27. Catch the
-  `No reader function for tag <tag>` error, add `:readers {<tag> (fn [v] (tagged-literal <tag> v))}`,
-  and retry. A tag inside `#_` is discarded before dispatch and needs no reader.
+- **Unknown tags have no catch-all option** in 1.4.27. Step-2 policy: one linear pre-scan — the
+  same scanner used for incomplete-form recovery — collects every `#tag` outside strings, comments,
+  regex literals, character literals, and `#_`-discarded forms, and seeds
+  `:readers {<tag> (fn [v] (tagged-literal <tag> v))}` before parsing. Parsing is then one pass: no
+  retry loop, no full-file reparse per tag, no quadratic behavior, and the reader map is bounded
+  (256 distinct tags; beyond that `:unreadable-source`). If the pre-scan nonetheless misses a tag
+  and edamame reports it, restart the operation at most 8 times, preserving discovered readers,
+  then return `:unreadable-source`. Tags inside `#_` are skipped by the scanner and, even if one
+  were registered, edamame's suppress path discards the form before dispatch; the corpus case pins
+  the observable discard.
 - **Streaming works**: `(edamame/parse-next (edamame/reader source) (edamame/normalize-opts opts))`
   reads one top-level form at a time. `parse-next` requires *normalized* options. A complete
   production followed by an unterminated later form resolves without ever reading the later form.
@@ -485,14 +497,51 @@ Demonstrated on both the JVM and bb, with the same results:
   incomplete `#(…)` function literal. An unterminated string cannot be recovered and should be
   `:unreadable-source`.
 
-### 14.3 Decisions and open questions for sign-off
+### 14.3 Decisions (accepted in review 1; implementation follows in step 2)
 
-Proposed, not yet implemented:
+1. **Public columns are Unicode code points; internal coordinates stay UTF-16.** One conversion at
+   each boundary, not one per metadata position:
 
-1. **Character columns are Unicode code points.** Emacs and Neovim can both convert their byte or
-   display columns to code points; edamame's UTF-16 columns are converted in the shared layer only
-   when a line contains a surrogate. This keeps astral characters honest for users. The corpus
-   resolver already uses code points.
+   ```text
+   editor native cursor
+           │ editor adapter
+           ▼
+   public code-point line/column
+           │ shared source-context
+           ▼
+   edamame UTF-16 line/column  ← range checks and exact `subs` use this
+           │
+           │ only when returning a target position (step 5)
+           ▼
+   public code-point line/column
+           │ editor adapter
+           ▼
+   editor native cursor
+   ```
+
+   Shared conversion on the affected line:
+   ```clojure
+   ;; public 1-based code-point column -> zero-based UTF-16 line offset
+   (.offsetByCodePoints ^String line-text 0 (dec column))
+
+   ;; zero-based UTF-16 line offset -> public 1-based code-point column
+   (inc (.codePointCount ^String line-text 0 utf16-offset))
+   ```
+   Both work on the JVM and in babashka. No surrogate fast path initially.
+
+   Emacs uses character offsets, never visual columns:
+   ```elisp
+   (- (point) (line-beginning-position))
+   (goto-char (+ (line-beginning-position) column-offset))
+   ```
+   Neovim uses `vim.fn.charidx(line_text, byte_column)` and
+   `vim.fn.byteidx(line_text, character_column)`, adding one when crossing to or from the public
+   1-based column.
+
+   Contract wording: 1-based lines; columns count Unicode code points — not bytes, UTF-16 units,
+   grapheme clusters, or display cells. A tab is one code point; `😀` is one code point; `e` plus a
+   combining acute is two code points; a ZWJ family is several. `line-code-point-count + 1` is the
+   valid end-of-line insertion column. The corpus helper now uses `String.codePointCount`.
 2. **Cursor on a production's opening paren counts as inside.** Emacs currently says outside
    (`backward-up-list` from `(`), tree-sitter includes it. Include it: the parsed form's range
    contains the cursor, which is the simplest and most useful rule.
@@ -501,8 +550,10 @@ Proposed, not yet implemented:
    must contain the cursor or end immediately before it; whitespace/comments/brackets yield no token.
    This makes “not on a fact type” predictable.
 4. **Incomplete enclosing form**: recover by closing unmatched delimiters; otherwise return
-   `:unreadable-source`. An unterminated string is `:unreadable-source`. `#=(…)` is not an error:
-   edamame reads it as a marker form without evaluating it.
+   `:unreadable-source`. Synthetic delimiters are analysis-only: they never leak into `:token` or
+   `:ns-form`, and returned ranges are clamped to the original source. An unterminated string is
+   `:unreadable-source`. `#=(…)` is not an error: edamame reads it as a marker form without
+   evaluating it.
 5. **Unreadable first form**: no `:ns-form`/`:caller-ns`; the operation returns
    `:unreadable-source` rather than guessing.
 6. **A production name must be a symbol.** `(defrule "foo" …)` is not a production (Emacs currently
@@ -520,6 +571,32 @@ Proposed, not yet implemented:
    parser moves, and belongs in a separate small follow-up; changing it here would mix a semantic
    fix into a parser migration.
 
-The `:pending` corpus cases encode 1–6; they are skipped until the decisions are accepted, then
-become ordinary assertions. The intentional changes in 7 are already ordinary expectations, so the
-current editors are expected to differ on exactly those two cases until step 4.
+All settled decisions above are now ordinary corpus assertions; no `:pending` cases remain. The
+intentional changes in 7 mean the current editors are expected to differ on exactly those two cases
+until step 4.
+
+
+### 14.4 Review 1 incorporation
+
+[`repl-free-navigation-editor-unification-rev-1.md`](./repl-free-navigation-editor-unification-rev-1.md)
+accepted the spike and listed pre-step-2 items. All are addressed:
+
+| Review item | State |
+| --- | --- |
+| §2 coordinate design: public code points, internal UTF-16, one conversion at each boundary | recorded in §14.3 item 1; corpus helper uses `String.codePointCount` |
+| §3 astral / code-point corpus coverage | added astral-before-token, astral-before-nested-production, combining sequence, ZWJ family, tab+astral, token-start-after-astral, token-end-at-line-end, numeric min/max columns, and four invalid-cursor cases; focused unit test pins code-point columns |
+| §3 editor adapter conversion (tab+emoji) | design and recipes recorded in §14.3 item 1; adapter tests land with the transport/migration steps, since no adapter exists yet |
+| §4.1 opening paren | accepted: production found, no token; corpus case is ordinary |
+| §4.2 no whitespace look-back / closing bracket | accepted: no token; corpus cases are ordinary |
+| §4.3 incomplete-form recovery | accepted with synthetic-delimiter and range-clamping constraints; corpus cases are ordinary |
+| §4.4 `#=` | accepted as inert, non-evaluating reader syntax; `malformed/read-eval-marker` is ordinary |
+| §4.5 unreadable first form | accepted: `:unreadable-source`, no guessed namespace; corpus case is ordinary |
+| §4.6 production names | accepted: symbol-only; missing/string names are not productions but keep the global token fallback |
+| §4.7 intentional changes | accepted: `#_` skip, `DocumentCheck.` dot, buffer `ns` source of `:caller-ns` |
+| §4.8 docstring fallback | accepted for this migration; separate follow-up |
+| §5.1 `ns-form` validation was inert | fixed to read `[:expected :ns-form]`; `expected-ns-form-is-actually-validated` proves a bad value is rejected |
+| §5.2 unknown-tag policy | recorded in §14.2: one pre-scan, bounded reader map, bounded fallback restarts; multiple-tag corpus case added |
+| §5.3 pending accounting | all settled cases are ordinary assertions; `no-reviewed-case-remains-pending` pins it |
+| §6 benchmark reading | retained figures treated as directional; streaming is the chosen step-2 shape; live CIDER/Conjure remains step 3 |
+
+Step 2 is ready to start.

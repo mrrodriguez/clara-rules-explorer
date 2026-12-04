@@ -21,12 +21,50 @@
                  "props" "docstring" "rhs" "global" "coordinates" "ns-form" "malformed"]))))
 
 (deftest every-case-resolves-to-a-cursor-and-source
-  (doseq [{:keys [id source cursor]} (corpus/corpus-cases)]
+  (doseq [{:keys [id source cursor expect-error]} (corpus/corpus-cases)]
     (testing id
       (is (string? source))
-      (is (pos-int? (:line cursor)))
-      (is (pos-int? (:column cursor)))
+      (is (integer? (:line cursor)))
+      (is (integer? (:column cursor)))
+      (when-not (= :invalid-cursor expect-error)
+        (is (pos-int? (:line cursor)))
+        (is (pos-int? (:column cursor))))
       (is (not (str/includes? source (str corpus/cursor-marker)))))))
+
+(defn- cursor-of
+  [source]
+  (:cursor (corpus/->resolved-case
+            {:id "synthetic/cursor" :source source :expected {}})))
+
+(deftest cursor-columns-are-code-points-not-utf16-units
+  (testing "a single astral character counts once"
+    (is (= {:line 1 :column 2} (cursor-of "😀‸x"))))
+  (testing "a base character plus a combining mark counts twice"
+    (is (= {:line 1 :column 3} (cursor-of "e\u0301‸x"))))
+  (testing "a tab and an astral character each count once"
+    (is (= {:line 1 :column 4} (cursor-of "a\t😀‸x"))))
+  (testing "a ZWJ sequence counts its code points, not its grapheme clusters"
+    (is (= {:line 1 :column 8} (cursor-of "👨‍👩‍👧‍👦‸x")))))
+
+(deftest expected-ns-form-is-actually-validated
+  (let [case (assoc-in (first (corpus/corpus-cases))
+                       [:expected :ns-form]
+                       "(ns not.in.the.source)")
+        errors (corpus/get-case-errors case)]
+    (is (some #(= :ns-form-not-a-substring (:problem %)) errors))))
+
+(deftest invalid-cursor-expectation-suppresses-the-bounds-check
+  (let [base (first (corpus/corpus-cases))
+        invalid (assoc base
+                       :cursor {:line 0 :column 0}
+                       :expect-error :invalid-cursor)]
+    (is (empty? (corpus/get-case-errors invalid)))
+    (is (some #(#{:cursor-line-out-of-bounds :cursor-column-out-of-bounds}
+                (:problem %))
+              (corpus/get-case-errors (dissoc invalid :expect-error))))))
+
+(deftest no-reviewed-case-remains-pending
+  (is (empty? (filter :pending (corpus/corpus-cases)))))
 
 (deftest pending-cases-carry-a-note
   (doseq [{:keys [id pending note]} (corpus/corpus-cases)

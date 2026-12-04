@@ -8,18 +8,25 @@
 ;;    :source             "…‸…"                 ; exactly one cursor marker
 ;;    :expected           {:production … :kind … :side … :caller-ns … :ns-form … :token …}
 ;;    :production-macros  {"defrule" :rule}     ; optional; replaces the defaults
-;;    :note               "…"                   ; optional rationale, especially divergences
-;;    :pending            true}                 ; optional; policy/behavior not settled
+;;    :note               "…"                   ; optional rationale, especially behavior changes
+;;    :expect-error       :unreadable-source    ; optional; or :invalid-cursor
+;;    :cursor             {:line 2 :column 16}  ; optional explicit cursor, instead of a marker
+;;    :pending            true}                 ; reserved; no settled case remains pending
 ;;
 ;; Missing expected keys are absent from the operation's result — never present
-;; with nil.  Cursor coordinates are not written down: the harness removes the
-;; single `‸' marker and derives the 1-based line and character column, which is
-;; the shared contract.  This keeps multibyte fixtures honest without counting
-;; characters by hand.
+;; with nil.  The normal form puts the cursor in `:source` as one `‸' marker and
+;; lets the harness derive the public 1-based line and code-point column.  An
+;; explicit `:cursor` map is used for numeric-boundary cases and for deliberately
+;; invalid cursors, which pair with `:expect-error :invalid-cursor`.
+;;
+;; Columns count Unicode code points: a tab is one, `😀` is one, `e` plus a
+;; combining acute is two, and a ZWJ family is several.  Never bytes, UTF-16
+;; units, grapheme clusters, or display cells.  `line-code-point-count + 1` is
+;; the valid end-of-line insertion column.
 ;;
 ;; The corpus deliberately includes behavior the current editors get wrong or
-;; disagree on.  Those cases carry a :note; see the progress doc's "Step 0
-;; findings" for the list and the proposed resolution.
+;; disagree on.  Those cases carry a :note; the accepted behavior changes are
+;; listed in the progress doc's §14.3/§14.4.
 
 {:default-production-macros {"defrule" :rule
                              "defquery" :query}
@@ -174,8 +181,7 @@
               :side :lhs
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"}
-   :pending true
-   :note "Emacs treats point on the production's opening paren as outside (backward-up-list), tree-sitter includes it. Proposal: include it."}
+   :note "Settled: the parsed form range contains its opening paren, so the production is found; there is no token on the paren."}
 
   {:id "production/incomplete-enclosing"
    :source "(ns my.ns)\n(r/defrule foo [Application‸"
@@ -185,8 +191,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :pending true
-   :note "Emacs throws scan-error in side-at-point; Lua returns partial context. Intended policy: recover by closing unmatched delimiters."}
+   :note "Settled: recover by closing unmatched delimiters; synthetic delimiters never leak into the token or ns-form."}
 
   {:id "production/later-incomplete-form"
    :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)\n(r/defrule bar ["
@@ -196,8 +201,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :pending true
-   :note "A complete first production must still resolve when a later top-level form is incomplete."}
+   :note "A complete first production resolves while a later top-level form is incomplete, because streaming never reads the later form."}
 
   ;; ---------------------------------------------------------------------------
   ;; Custom production macros
@@ -879,15 +883,13 @@
    :source "(ns my.ns)\n(defn f [] foo   ‸   bar)"
    :expected {:caller-ns "my.ns"
               :ns-form "(ns my.ns)"}
-   :pending true
-   :note "Lua returns nil; Emacs's cider-symbol-at-point 'look-back skips back over whitespace and returns `foo'. Policy needed."}
+   :note "Settled: no look-back across whitespace; the cursor selects a token only when it contains the cursor or ends immediately before it."}
 
   {:id "global/comment"
    :source "(ns my.ns)\n;; a comm‸ent mentioning Application\n(defn f [] 1)"
    :expected {:caller-ns "my.ns"
               :ns-form "(ns my.ns)"}
-   :pending true
-   :note "Comment text is not source structure; the shared operation should not return `comm` or `comment`."}
+   :note "Settled: comment text is not source structure and yields no token."}
 
   ;; ---------------------------------------------------------------------------
   ;; Coordinates: token boundaries, line endings, tabs, multibyte
@@ -918,8 +920,7 @@
               :side :lhs
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"}
-   :pending true
-   :note "Boundary decision: the cursor is on `]'; proposal: the production is found but there is no token."}
+   :note "Settled: the production is found, but a bracket yields no token."}
 
   {:id "coordinates/crlf"
    :source "(ns my.ns)\r\n(r/defrule foo\t[Application‸] => 1)\r\n"
@@ -975,6 +976,116 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}}
+
+  {:id "coordinates/astral-before-token"
+   :source "(ns my.ns)\n(r/defrule foo \"😀\" [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "The emoji is two UTF-16 units but one code point; the public cursor column must count it once."}
+
+  {:id "coordinates/astral-before-nested-production"
+   :source "(ns my.ns)\n(do \"😀\" (r/defrule foo [Application‸] => 1))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A nested production after an astral character; step 5 will also convert its returned position."}
+
+  {:id "coordinates/combining-sequence"
+   :source "(ns my.ns)\n(r/defrule foo \"e\u0301\" [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "e plus a combining acute is two code points, not one grapheme."}
+
+  {:id "coordinates/zwj-sequence"
+   :source "(ns my.ns)\n(r/defrule foo \"👨‍👩‍👧‍👦\" [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A ZWJ family is several code points; the contract has no grapheme-cluster semantics."}
+
+  {:id "coordinates/tab-and-astral-before-token"
+   :source "(ns my.ns)\n(r/defrule foo\t\"😀\" [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "An adapter that used visual columns would count the tab as 8 and the emoji as 2."}
+
+  {:id "coordinates/token-start-after-astral"
+   :source "(ns my.ns)\n(r/defrule foo \"😀:my-type‸\" [Application] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":my-type"}
+   :note "The docstring token starts immediately after an astral character."}
+
+  {:id "coordinates/token-end-at-line-end"
+   :source "(ns my.ns)\n(r/defrule foo\n  [Application‸]\n  => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "The cursor is at the end of a condition line, immediately before the closing bracket."}
+
+  {:id "coordinates/numeric-min-column"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+   :cursor {:line 2 :column 1}
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "An explicit cursor on the production's opening paren: minimum valid column, production found, no token."}
+
+  {:id "coordinates/numeric-end-of-line"
+   :source "(ns my.ns)\n(r/defrule foo\n  [Application]\n  => 1)"
+   :cursor {:line 3 :column 16}
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "Column line-code-point-count + 1 is a valid insertion position; production found, no token."}
+
+  {:id "coordinates/numeric-line-zero"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+   :cursor {:line 0 :column 1}
+   :expect-error :invalid-cursor}
+
+  {:id "coordinates/numeric-column-zero"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+   :cursor {:line 2 :column 0}
+   :expect-error :invalid-cursor}
+
+  {:id "coordinates/numeric-line-too-large"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+   :cursor {:line 100 :column 1}
+   :expect-error :invalid-cursor}
+
+  {:id "coordinates/numeric-column-too-large"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+   :cursor {:line 2 :column 100}
+   :expect-error :invalid-cursor}
 
   ;; ---------------------------------------------------------------------------
   ;; ns-form extraction
@@ -1069,11 +1180,20 @@
               :token "Application"}
    :note "The ns reader must tolerate an unknown tag in metadata, as server.ns-form does."}
 
+  {:id "ns-form/unknown-tags-before-production"
+   :source "(ns my.ns)\n#_(#alpha/tag 1)\n(def x #beta/tag 2)\n(def y #gamma/tag 3)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "Several distinct unknown tags, one inside a discarded form; all must be seeded and the discard must remain a discard."}
+
   {:id "ns-form/unclosed"
    :source "(ns unclosed.n‸s (:require [a.b :as b])\n(defn f [] 1)"
    :expect-error :unreadable-source
-   :pending true
-   :note "Emacs/Lua both return no ns-form for an unclosed form; proposal: the whole source is unreadable-source."}
+   :note "Settled: an unclosed first form yields unreadable-source; no namespace context is guessed."}
 
   {:id "ns-form/absent"
    :source "(r/defrule foo [Application‸] => 1)"
@@ -1090,16 +1210,14 @@
    :expected {:caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :pending true
-   :note "No name, so no production. The token is still findable; exact :kind/:side policy needs a decision."}
+   :note "Settled: a missing name is not a production; the global token and namespace fallback remain."}
 
   {:id "malformed/production-string-name"
    :source "(ns my.ns)\n(r/defrule \"foo\" [Application‸] => 1)"
    :expected {:caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :pending true
-   :note "Emacs accepts any form as the name; tree-sitter requires a symbol. A production name must be a symbol."}
+   :note "Settled: a production name must be a symbol; a string name is not a production, but the global token fallback remains."}
 
   {:id "malformed/read-eval-marker"
    :source "(ns my.ns)\n(r/defrule foo #=(evil) [Application‸] => 1)"
@@ -1114,5 +1232,4 @@
   {:id "malformed/unclosed-string"
    :source "(ns my.ns)\n(r/defrule foo \"unterminated [Application‸"
    :expect-error :unreadable-source
-   :pending true
-   :note "No amount of synthetic closing delimiters repairs an unterminated string."}]}
+   :note "Settled: an unterminated string is unrecoverable and yields unreadable-source."}]}
