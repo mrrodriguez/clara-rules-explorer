@@ -283,8 +283,7 @@ multi-answer runtime capability, which this pass did not add.
 
 ## 7. Review 1 fixes
 
-[`repl-free-navigation-rev-1.md`](./repl-free-navigation-rev-1.md) was reviewed and its findings
-were vetted before any change. What landed:
+Review findings were vetted before any change. What landed:
 
 - **Alias-qualified constructors** (`alias/->Foo`, `alias/map->Foo`) now beat a base answer that
   read the alias as a namespace, in `:resolve-token` and `:token->fq-sym` alike. This was the
@@ -301,8 +300,9 @@ were vetted before any change. What landed:
 - **Neovim**: `effective_transport` reads the probe cache only while a session is connected (a
   stale `"nrepl"` no longer outlives a disconnect), and `init.context` falls back to the buffer's
   own `ns` form when Conjure is unloaded.
-- **Neovim offline first jump** (found while closing rev-1 3.2's T6 gap): `init.handle_result` never
-  forwarded the source buffer, so an offline jump had no origin for its default source root and
+- **Neovim offline first jump** (found while closing the offline tuple-jump gap):
+  `init.handle_result` never forwarded the source buffer, so an offline jump had no origin for its
+  default source root and
   could only find a production whose file was already open — the first jump to another file failed
   with "cannot locate". `navigate` now passes the buffer, and `jump.locate` defaults
   `origin_bufnr` to the current buffer (the picker runs from the source buffer). `jump.project_dir`

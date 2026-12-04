@@ -10,8 +10,7 @@
 ;;    :production-macros  {"defrule" :rule}     ; optional; replaces the defaults
 ;;    :note               "…"                   ; optional rationale, especially behavior changes
 ;;    :expect-error       :unreadable-source    ; optional; or :invalid-cursor
-;;    :cursor             {:line 2 :column 16}  ; optional explicit cursor, instead of a marker
-;;    :pending            true}                 ; reserved; no settled case remains pending
+;;    :cursor             {:line 2 :column 16}} ; optional explicit cursor, instead of a marker
 ;;
 ;; Missing expected keys are absent from the operation's result — never present
 ;; with nil.  The normal form puts the cursor in `:source` as one `‸' marker and

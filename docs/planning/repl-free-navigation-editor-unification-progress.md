@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — step 0 complete, step 1 spike complete, review 1 incorporated, step 2 next**.
+Status: **in progress — step 0 complete, step 1 spike complete, corpus hardening complete, step 2 next**.
 This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
@@ -13,7 +13,7 @@ Emacs Lisp and Lua.
 | --- | --- |
 | 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
 | 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; review 1 accepted; decisions recorded in §14.3** |
-| 2 — shared navigation-context operation | **next — review 1 preconditions met** |
+| 2 — shared navigation-context operation | **next — reader and corpus policies settled** |
 | 3 — bb and JVM transport shells | **pending** |
 | 4 — migrate both editors and delete their structural parsers | **pending** |
 | 5 — shared production-position lookup | **pending** |
@@ -207,8 +207,21 @@ It does not resolve the token against analysis or a live namespace. The existing
 Add schemas for the request and response. Keep this operation independent of registry selection and
 analysis composition: it should be fast to invoke and test with source text alone.
 
+The implementation tests must also prove the policies that the final context responses cannot observe
+on their own:
+
+- reader seeding returns the exact expected tag set, excluding tags in strings, comments, regex and
+  character literals, namespaced maps, dispatch forms, and nested `#_` forms;
+- reader-map and fallback-restart bounds hold, while malformed text or excess tags after a complete
+  target form do not affect navigation;
+- every insertion position in the coordinate fixtures round-trips from public code points to internal
+  UTF-16 and back, with exact source slices at each boundary;
+- recovered forms never leak synthetic delimiters or out-of-range source slices into results;
+- benchmarks exercise `->navigation-context` itself at early, middle, and late cursor positions and
+  record operation restarts, not only full-file `parse-string-all` timings.
+
 **Done when:** the entire shared corpus passes on the JVM and under bb, including large-source and
-coordinate cases.
+coordinate cases, and the policy tests above pass.
 
 ## 7. Step 3 — transport shells
 
@@ -391,19 +404,19 @@ This unification is complete when:
 
 What landed:
 
-- **One corpus**, `explorer/test-resources/clara/explorer/source_context/corpus.edn`: 118 cases
+- **One corpus**, `explorer/test-resources/clara/explorer/source_context/corpus.edn`,
   covering production detection (aliases, metadata, queries, nested forms, reader conditionals),
   custom production-macro tables, LHS/RHS side, plain/bound/accumulator/logical conditions, props,
   docstrings, tuple and string tokens, RHS/global fallbacks, `ns`-form extraction, coordinates
   (token boundaries, CRLF, tabs, multibyte), and malformed/incomplete input. A case is
-  `:source` with exactly one `‸` cursor marker plus `:expected`, optional `:production-macros`,
-  `:note`, `:pending`, or `:expect-error`.
+  `:source` with a `‸` cursor marker plus `:expected`, optional explicit `:cursor`,
+  `:production-macros`, `:note`, or `:expect-error`.
 - **Loading and fixtures**, `explorer/test/clara/explorer/source_context/corpus.clj`: marker →
   1-based line and code-point column, default macros, structural validation, and deterministic
   5K/10K-line, multibyte, wide-line, and ~2 MB argv-stress fixtures.
 - **Contract test**, `explorer/test/clara/explorer/source_context/corpus_test.clj`: corpus shape,
   unique ids, marker/cursor bounds, production/caller-ns consistency, `ns`-form and token
-  substrings, pending-case notes, and large-fixture shape/determinism.
+  substrings, success/error shape, and large-fixture shape/determinism.
 - **Benchmark**, `explorer/test/clara/explorer/source_context/bench.clj` with a JVM entry point
   (`clara.explorer.dev.source-context-bench`) and the bb twin
   `explorer/bin/source-context-bench.bb`. Targets: `make bench-source-context` and
@@ -416,10 +429,10 @@ Corpus cross-check against the existing editors (temporary scripts under `target
 committed). With every settled case now an ordinary assertion, the current editors differ exactly
 where §14.3 says behavior changes:
 
-| Editor | Cases checked | Expected differences |
-| --- | --- | --- |
-| Emacs (`Tier 2`, real `clojure-mode`/`cider`) | 124 | 9: opening paren, incomplete-form recovery, `#_`, `DocumentCheck.`, whitespace look-back, comment, closing bracket, missing name, string name |
-| Neovim `token.lua` | 124 | 5 token-semantic differences: `#_`, comment, closing bracket, missing name, string name |
+| Editor | Result |
+| --- | --- |
+| Emacs (`Tier 2`, real `clojure-mode`/`cider`) | Matches except the accepted changes to opening-paren containment, incomplete-form recovery, `#_`, `DocumentCheck.`, whitespace look-back, comments, closing brackets, and missing/string production names |
+| Neovim `token.lua` | Matches except the accepted token-semantic changes to `#_`, comments, closing brackets, and missing/string production names |
 
 Those are the accepted step-4 changes, not regressions. The Neovim opening-paren case is not counted
 because the temporary form finder is not tree-sitter; the real plugin’s tree-sitter production
@@ -476,16 +489,19 @@ Demonstrated on both the JVM and bb, with the same results:
   `(edamame.core/read-eval …)`. That is safe for source analysis and avoids rejecting a whole file
   because of an unrelated `#=` form. Pinned to 1.4.27; if a future edamame changed that contract,
   the option would need revisiting.
-- **Unknown tags have no catch-all option** in 1.4.27. Step-2 policy: one linear pre-scan — the
-  same scanner used for incomplete-form recovery — collects every `#tag` outside strings, comments,
-  regex literals, character literals, and `#_`-discarded forms, and seeds
-  `:readers {<tag> (fn [v] (tagged-literal <tag> v))}` before parsing. Parsing is then one pass: no
-  retry loop, no full-file reparse per tag, no quadratic behavior, and the reader map is bounded
-  (256 distinct tags; beyond that `:unreadable-source`). If the pre-scan nonetheless misses a tag
-  and edamame reports it, restart the operation at most 8 times, preserving discovered readers,
-  then return `:unreadable-source`. Tags inside `#_` are skipped by the scanner and, even if one
-  were registered, edamame's suppress path discards the form before dispatch; the corpus case pins
-  the observable discard.
+- **Unknown tags have no catch-all option** in 1.4.27. Step-2 policy: one linear, best-effort
+  pre-scan — the same scanner used for incomplete-form recovery — collects likely `#tag` readers
+  outside strings, comments, regex literals, character literals, and `#_`-discarded forms, then
+  seeds `:readers {<tag> (fn [v] (tagged-literal <tag> v))}` before parsing. The scan is an
+  optimization, never a readability decision: scanner failure or its 256-reader seed limit returns
+  the readers collected so far, and edamame alone decides whether the forms needed for navigation
+  are readable. Later malformed text or excess tags therefore cannot fail a complete target form
+  merely because the whole-file scan saw them. If the scan misses a needed tag and edamame reports
+  it, restart the operation at most 8 times, preserving discovered readers; only a needed tag that
+  still cannot be registered within those bounds yields `:unreadable-source`. Tags inside `#_` are
+  skipped by the scanner and, even if one were registered, edamame's suppress path discards the
+  form before dispatch. Direct scanner tests must inspect the collected tag set; the corpus proves
+  the final context but cannot prove which readers were seeded.
 - **Streaming works**: `(edamame/parse-next (edamame/reader source) (edamame/normalize-opts opts))`
   reads one top-level form at a time. `parse-next` requires *normalized* options. A complete
   production followed by an unterminated later form resolves without ever reading the later form.
@@ -571,9 +587,8 @@ Demonstrated on both the JVM and bb, with the same results:
    parser moves, and belongs in a separate small follow-up; changing it here would mix a semantic
    fix into a parser migration.
 
-All settled decisions above are now ordinary corpus assertions; no `:pending` cases remain. The
-intentional changes in 7 mean the current editors are expected to differ on exactly those two cases
-until step 4.
+All settled decisions above are ordinary corpus assertions. The current-editor differences are
+enumerated in §14.1.
 
 
 ### 14.4 Review 1 incorporation
@@ -584,7 +599,7 @@ accepted the spike and listed pre-step-2 items. All are addressed:
 | Review item | State |
 | --- | --- |
 | §2 coordinate design: public code points, internal UTF-16, one conversion at each boundary | recorded in §14.3 item 1; corpus helper uses `String.codePointCount` |
-| §3 astral / code-point corpus coverage | added astral-before-token, astral-before-nested-production, combining sequence, ZWJ family, tab+astral, token-start-after-astral, token-end-at-line-end, numeric min/max columns, and four invalid-cursor cases; focused unit test pins code-point columns |
+| §3 astral / code-point corpus coverage | added astral-before-token, astral-before-nested-production, combining sequence, ZWJ family, tab+astral, token-start-after-astral, token-end-at-line-end, numeric min/max columns, and invalid-cursor expectations; focused unit tests pin code-point columns |
 | §3 editor adapter conversion (tab+emoji) | design and recipes recorded in §14.3 item 1; adapter tests land with the transport/migration steps, since no adapter exists yet |
 | §4.1 opening paren | accepted: production found, no token; corpus case is ordinary |
 | §4.2 no whitespace look-back / closing bracket | accepted: no token; corpus cases are ordinary |
@@ -596,7 +611,22 @@ accepted the spike and listed pre-step-2 items. All are addressed:
 | §4.8 docstring fallback | accepted for this migration; separate follow-up |
 | §5.1 `ns-form` validation was inert | fixed to read `[:expected :ns-form]`; `expected-ns-form-is-actually-validated` proves a bad value is rejected |
 | §5.2 unknown-tag policy | recorded in §14.2: one pre-scan, bounded reader map, bounded fallback restarts; multiple-tag corpus case added |
-| §5.3 pending accounting | all settled cases are ordinary assertions; `no-reviewed-case-remains-pending` pins it |
+| §5.3 pending accounting | all settled cases are ordinary assertions; the now-unused `:pending` mechanism was removed |
 | §6 benchmark reading | retained figures treated as directional; streaming is the chosen step-2 shape; live CIDER/Conjure remains step 3 |
+
+### 14.5 Corpus and reader-policy hardening (done)
+
+The corpus and roadmap now close the remaining policy gaps before step 2:
+
+- Error expectations accept only supported error codes, cannot coexist with a success map, and retain
+  integer cursor shape checks even when an invalid cursor is expected. Negative tests pin each rule.
+- The unused `:pending` case mechanism is removed instead of being simultaneously supported and
+  forbidden. Every corpus case is an ordinary assertion.
+- Default production macros have one source: the corpus EDN's `:default-production-macros` value.
+- The unknown-tag pre-scan is explicitly best-effort and non-authoritative, so it cannot make later
+  malformed forms or excess irrelevant tags break a complete target. Direct scanner, bounds,
+  non-interference, coordinate round-trip, recovery-range, and real-operation benchmark requirements
+  are step-2 completion criteria in §6.
+- Progress prose describes behavior and verification without maintaining corpus/test-case totals.
 
 Step 2 is ready to start.

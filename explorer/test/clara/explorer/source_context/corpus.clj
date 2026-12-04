@@ -19,11 +19,6 @@
    the source is handed to an implementation."
   \u2038)
 
-(def default-production-macros
-  "The production-macro table used by a case that does not override it."
-  {"defrule" :rule
-   "defquery" :query})
-
 (def ^:private expected-keys
   #{:production :kind :side :caller-ns :ns-form :token})
 
@@ -32,6 +27,9 @@
 
 (def ^:private expected-sides
   #{:lhs :rhs})
+
+(def ^:private expected-errors
+  #{:invalid-cursor :unreadable-source})
 
 ;; ---------------------------------------------------------------------------
 ;; Corpus loading and cursor resolution
@@ -43,6 +41,9 @@
   ([resource]
    (edn/read-string (slurp resource))))
 
+(def default-production-macros
+  "The production-macro table used by a case that does not override it, read from the corpus."
+  (:default-production-macros (read-corpus)))
 (defn- find-marker-indexes
   "Every UTF-16 index at which `text` contains the cursor marker."
   [text]
@@ -97,8 +98,8 @@
   "One corpus case with the marker removed, coordinates resolved, and macros defaulted.
 
    Result keys: `:id`, `:source`, `:cursor`, `:production-macros`, `:expected`, `:expect-error`,
-   `:pending`, and `:note` (when the case supplies them)."
-  [{:keys [id expected expect-error pending note production-macros] :as case}]
+   and `:note` (when the case supplies them)."
+  [{:keys [id expected expect-error note production-macros] :as case}]
   (let [{:keys [source cursor]} (->source-and-cursor case)]
     (cond-> {:id id
              :source source
@@ -106,7 +107,6 @@
              :production-macros (or production-macros default-production-macros)
              :expected (or expected {})}
       expect-error (assoc :expect-error expect-error)
-      pending (assoc :pending true)
       note (assoc :note note))))
 
 (defn corpus-cases
@@ -118,9 +118,9 @@
 ;; Structural validation
 ;; ---------------------------------------------------------------------------
 
-(defn- get-expected-key-errors
-  "Problems with the keys and enumerated values of `case`'s `:expected` map."
-  [{:keys [id expected]}]
+(defn- get-expected-shape-errors
+  "Problems with `case`'s success/error expectations."
+  [{:keys [id expected expect-error]}]
   (let [unknown (remove expected-keys (keys expected))]
     (cond-> []
       (seq unknown)
@@ -130,7 +130,13 @@
       (conj {:case id :problem :bad-kind :value (:kind expected)})
 
       (and (:side expected) (not (expected-sides (:side expected))))
-      (conj {:case id :problem :bad-side :value (:side expected)}))))
+      (conj {:case id :problem :bad-side :value (:side expected)})
+
+      (and expect-error (not (expected-errors expect-error)))
+      (conj {:case id :problem :unknown-expect-error :value expect-error})
+
+      (and expect-error (seq expected))
+      (conj {:case id :problem :success-and-error-expectations :expected expected :error expect-error}))))
 
 (defn- get-source-shape-errors
   "Problems with `case`'s cursor, source substrings, or production/caller-ns agreement.
@@ -141,20 +147,25 @@
   (let [lines (str/split source #"\n" -1)
         line-count (count lines)
         line (:line cursor)
+        column (:column cursor)
+        valid-cursor-shape? (and (map? cursor) (integer? line) (integer? column))
         line-text (if (and (pos-int? line) (<= line line-count))
                     (nth lines (dec line))
                     "")
         line-length (count-code-points line-text)
         invalid-cursor? (= :invalid-cursor expect-error)]
     (cond-> []
+      (not valid-cursor-shape?)
+      (conj {:case id :problem :invalid-cursor-shape :cursor cursor})
+
       (and (not invalid-cursor?)
            (or (not (pos-int? line))
                (> line line-count)))
       (conj {:case id :problem :cursor-line-out-of-bounds :cursor cursor :line-count line-count})
 
       (and (not invalid-cursor?)
-           (or (not (pos-int? (:column cursor)))
-               (> (:column cursor) (inc line-length))))
+           (or (not (pos-int? column))
+               (> column (inc line-length))))
       (conj {:case id :problem :cursor-column-out-of-bounds :cursor cursor :line-length line-length})
 
       (and (string? (:ns-form expected))
@@ -172,7 +183,7 @@
 (defn get-case-errors
   "Every structural problem with one resolved corpus case, as data. Empty means valid."
   [case]
-  (into (get-expected-key-errors case)
+  (into (get-expected-shape-errors case)
         (get-source-shape-errors case)))
 
 (defn get-corpus-errors

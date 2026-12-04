@@ -54,7 +54,7 @@
     (is (some #(= :ns-form-not-a-substring (:problem %)) errors))))
 
 (deftest invalid-cursor-expectation-suppresses-the-bounds-check
-  (let [base (first (corpus/corpus-cases))
+  (let [base (assoc (first (corpus/corpus-cases)) :expected {})
         invalid (assoc base
                        :cursor {:line 0 :column 0}
                        :expect-error :invalid-cursor)]
@@ -63,15 +63,24 @@
                 (:problem %))
               (corpus/get-case-errors (dissoc invalid :expect-error))))))
 
-(deftest no-reviewed-case-remains-pending
-  (is (empty? (filter :pending (corpus/corpus-cases)))))
-
-(deftest pending-cases-carry-a-note
-  (doseq [{:keys [id pending note]} (corpus/corpus-cases)
-          :when pending]
-    (testing id
-      (is (string? note))
-      (is (not (str/blank? note))))))
+(deftest error-expectations-are-structurally-validated
+  (let [base (assoc (first (corpus/corpus-cases)) :expected {})]
+    (testing "an unknown error keyword"
+      (let [errors (corpus/get-case-errors (assoc base :expect-error :unknown-error))]
+        (is (some #(= :unknown-expect-error (:problem %)) errors))))
+    (testing "success and error expectations together"
+      (let [case (assoc (first (corpus/corpus-cases)) :expect-error :unreadable-source)
+            errors (corpus/get-case-errors case)]
+        (is (some #(= :success-and-error-expectations (:problem %)) errors))))
+    (testing "a malformed explicit cursor is not hidden by an invalid-cursor expectation"
+      (let [case (assoc base
+                        :cursor {:line nil :column "1"}
+                        :expect-error :invalid-cursor)
+            errors (corpus/get-case-errors case)]
+        (is (some #(= :invalid-cursor-shape (:problem %)) errors))
+        (is (not-any? #(#{:cursor-line-out-of-bounds :cursor-column-out-of-bounds}
+                        (:problem %))
+                      errors))))))
 
 (deftest production-cases-have-a-consistent-expected-shape
   (doseq [{:keys [id expected]} (corpus/corpus-cases)
