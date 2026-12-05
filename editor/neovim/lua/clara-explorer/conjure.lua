@@ -36,10 +36,17 @@ function M.current_ns()
   return nil
 end
 
-local ESC = { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r" }
+local ESC =
+  { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r", ["\b"] = "\\b", ["\f"] = "\\f" }
 
 --- Serialize a Lua string as an EDN string literal.
-function M.edn_string(s) return ('"%s"'):format(s:gsub('[\\"\n\t\r]', ESC)) end
+-- Quotes, backslashes, and every C0 control character are escaped, so a whole
+-- buffer — tabs, CRLF, and stray control bytes included — survives the trip
+-- through `edn/read-string` unchanged.
+function M.edn_string(s)
+  local out = s:gsub('[%z\1-\31\\"]', function(c) return ESC[c] or ("\\u%04x"):format(c:byte()) end)
+  return '"' .. out .. '"'
+end
 
 --- Clojure `client/navigate` form: one `%s` slot for the EDN payload map.
 -- Kept as a single balanced-paren template (filled via `:format`) so the form
@@ -355,6 +362,11 @@ end
 -- its value through `on-result`/`cb`, but Conjure skips the request preview, so
 -- it never pops the log HUD. Every clara-explorer eval is passive — the result
 -- is surfaced via `vim.notify`/the picker/the jump path instead.
+--
+-- `opts.redact` is for a source-bearing request: the code holds a whole buffer,
+-- so no failure path keeps or shows it (or the nREPL stack trace, which can
+-- quote the form). The error names the exception class only; the operation's
+-- own `:invalid-cursor` / `:unreadable-source` arrive as values, not exceptions.
 function M.eval_edn(opts)
   local eval = eval_module()
   local bufnr = opts.bufnr or vim.api.nvim_get_current_buf()
@@ -390,6 +402,21 @@ function M.eval_edn(opts)
         -- exception is just logging and must not swallow the value that follows.
         local failed = (ex and ex ~= "") or eval_error
         if not failed then return end
+        if opts.redact then
+          M.record_error({
+            code = ";; source-context request redacted",
+            err = ";; nREPL error details redacted (the request carries a whole buffer)",
+            ex = ex or "eval failed",
+            summary = "",
+          })
+          finish(
+            opts.on_error or function() end,
+            "clara-explorer: source-context failed (" .. (ex or "eval failed") .. ")",
+            bufnr,
+            win
+          )
+          return
+        end
         local summary = M.err_summary(err)
         M.record_error({ code = opts.code, err = err or "", ex = ex or "eval failed", summary = summary })
         finish(
@@ -416,13 +443,23 @@ function M.eval_edn(opts)
   end)
   if not ok then
     M.debug_log("eval-edn threw: " .. tostring(thrown))
-    M.record_error({
-      code = opts.code,
-      err = tostring(thrown),
-      ex = "eval could not run",
-      summary = tostring(thrown),
-    })
-    finish(opts.on_error or function() end, "clara-explorer: " .. tostring(thrown), bufnr, win)
+    if opts.redact then
+      M.record_error({
+        code = ";; source-context request redacted",
+        err = ";; error details redacted (the request carries a whole buffer)",
+        ex = "eval could not run",
+        summary = "",
+      })
+      finish(opts.on_error or function() end, "clara-explorer: source-context could not run", bufnr, win)
+    else
+      M.record_error({
+        code = opts.code,
+        err = tostring(thrown),
+        ex = "eval could not run",
+        summary = tostring(thrown),
+      })
+      finish(opts.on_error or function() end, "clara-explorer: " .. tostring(thrown), bufnr, win)
+    end
   end
 end
 
@@ -680,6 +717,178 @@ function M.bb_eval(selection_edn, input_edn, cb, opts)
   argv[#argv + 1] = input_edn
   local ok, spawn_err = pcall(vim.system, argv, { text = true }, on_exit)
   if not ok then cb(nil, "clara-explorer: bb not found (" .. tostring(spawn_err) .. ")") end
+end
+
+-- ---------------------------------------------------------------------------
+-- Shared source context (structure and cursor)
+
+--- Serialize a production-macro table (`{defrule = "rule"}`) as the EDN map
+-- `{"defrule" :rule}` the shared source-context operation takes. Keys are
+-- sorted so the request is deterministic.
+function M.source_context_macros(macros)
+  local names = {}
+  for name in pairs(macros or {}) do
+    names[#names + 1] = name
+  end
+  table.sort(names)
+  local parts = {}
+  for _, name in ipairs(names) do
+    parts[#parts + 1] = M.edn_string(name) .. " :" .. macros[name]
+  end
+  return "{" .. table.concat(parts, " ") .. "}"
+end
+
+--- EDN request for shared navigation-context over SOURCE at LINE/COLUMN.
+-- SOURCE is the whole current buffer text (unsaved edits included); LINE and
+-- COLUMN are the contract's 1-based line and Unicode code-point column. The
+-- production-macro table is request data supplied by the caller.
+function M.source_context_request(source, line, column, macros)
+  return table.concat({
+    "{:source ",
+    M.edn_string(source),
+    " :cursor {:line ",
+    tostring(math.floor(line)),
+    " :column ",
+    tostring(math.floor(column)),
+    "} :production-macros ",
+    M.source_context_macros(macros),
+    "}",
+  })
+end
+
+--- Clojure form that answers a source-context request over nREPL.
+local SOURCE_CONTEXT_FORM = [[(do (require 'clara.explorer.server.client)
+     (clara.explorer.server.client/navigation-context %s))]]
+
+--- Largest UTF-8 byte size of one source literal sent over nREPL.
+-- The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
+-- and the compiler rejects a larger literal, which a 10K-line buffer is. 30000
+-- leaves room for the two ways modified UTF-8 grows: NUL doubles, and an
+-- astral character goes from 4 to 6 bytes.
+local SOURCE_CHUNK_BYTES = 30000
+
+--- Split SOURCE into character-aligned chunks within the nREPL literal limit.
+-- A chunk boundary never splits a character; each chunk's UTF-8 byte length is
+-- at most SOURCE_CHUNK_BYTES.
+function M.source_chunks(source)
+  local chunks = {}
+  local total = vim.fn.strchars(source)
+  local start = 0
+  while start < total do
+    local count = math.min(SOURCE_CHUNK_BYTES, total - start)
+    local chunk = vim.fn.strcharpart(source, start, count)
+    while #chunk > SOURCE_CHUNK_BYTES and count > 1 do
+      count = math.max(1, math.floor(count * SOURCE_CHUNK_BYTES / #chunk))
+      chunk = vim.fn.strcharpart(source, start, count)
+    end
+    chunks[#chunks + 1] = chunk
+    start = start + count
+  end
+  return chunks
+end
+
+--- Build the nREPL form for a source-context request over SOURCE.
+-- SOURCE is a `(str chunk ...)' of bounded literals, not one literal: a
+-- 10K-line buffer exceeds the JVM's class-file string-constant limit and a
+-- single large literal fails to compile.
+function M.source_context_code(source, line, column, macros)
+  local literals = {}
+  for _, chunk in ipairs(M.source_chunks(source)) do
+    literals[#literals + 1] = M.edn_string(chunk)
+  end
+  local request = table.concat({
+    "{:source (str ",
+    table.concat(literals, " "),
+    ") :cursor {:line ",
+    tostring(math.floor(line)),
+    " :column ",
+    tostring(math.floor(column)),
+    "} :production-macros ",
+    M.source_context_macros(macros),
+    "}",
+  })
+  return SOURCE_CONTEXT_FORM:format(request)
+end
+
+--- Answer REQUEST_EDN through `bb editor-client.bb --source-context`.
+-- The request is the whole buffer, so it goes to the subprocess on stdin —
+-- never argv, which has OS limits and is visible in the process list. Debug
+-- tracing records sizes and the exit status only, never the request or the
+-- response's `:ns-form`.
+function M.bb_source_context(request_edn, cb)
+  local script = M.bb_script()
+  M.debug_log("bb-source-context script=" .. script)
+  M.debug_log("bb-source-context request-bytes=" .. #request_edn)
+  if vim.fn.filereadable(script) ~= 1 then
+    cb(nil, "clara-explorer: editor-client.bb not found at " .. script)
+    return
+  end
+  local function on_exit(out)
+    vim.schedule(function()
+      M.debug_log(
+        "bb-source-context exit="
+          .. tostring(out.code)
+          .. " stdout-bytes="
+          .. #(out.stdout or "")
+          .. " stderr="
+          .. tostring(out.stderr)
+      )
+      if out.code ~= 0 then
+        local msg
+        if out.code then
+          msg = "clara-explorer: bb source-context failed (exit " .. out.code .. ")"
+        else
+          msg = "clara-explorer: bb source-context failed (terminated by signal " .. tostring(out.signal) .. ")"
+        end
+        local details = vim.trim(out.stderr or "")
+        if details ~= "" then msg = msg .. ": " .. details end
+        cb(nil, msg)
+        return
+      end
+      local result, err = edn.decode(out.stdout or "")
+      if err then
+        cb(nil, "clara-explorer: bb source-context returned invalid EDN: " .. err)
+        return
+      end
+      cb(result, nil)
+    end)
+  end
+  local ok, spawn_err = pcall(
+    vim.system,
+    { "bb", script, "--source-context" },
+    { text = true, stdin = request_edn },
+    on_exit
+  )
+  if not ok then cb(nil, "clara-explorer: bb not found (" .. tostring(spawn_err) .. ")") end
+end
+
+--- Answer the shared navigation context for SOURCE at LINE/COLUMN on TRANSPORT
+-- (`"bb"`, the default, or `"nrepl"`). MACROS is the production-macro table.
+-- `opts.origin_bufnr` is forwarded to the nREPL path; the bb path needs no
+-- buffer. The source is a whole buffer, so neither path logs it: bb receives it
+-- on stdin and nREPL as bounded literals.
+-- Mirrors `editor/emacs/clara-explorer.el`'s `clara-explorer--source-context`.
+function M.source_context(source, line, column, macros, cb, opts)
+  opts = opts or {}
+  if (opts.transport or "bb") == "bb" then
+    M.bb_source_context(M.source_context_request(source, line, column, macros), cb)
+    return
+  end
+  M.eval_edn({
+    code = M.source_context_code(source, line, column, macros),
+    origin_bufnr = opts.origin_bufnr,
+    passive = true,
+    redact = true,
+    on_value = function(value)
+      local result, err = edn.decode(value)
+      if err then
+        cb(nil, "clara-explorer: source-context returned invalid EDN: " .. err)
+        return
+      end
+      cb(result, nil)
+    end,
+    on_error = function(msg) cb(nil, msg) end,
+  })
 end
 
 return M

@@ -226,12 +226,18 @@ spell false as something else (e.g. the keyword `:false')."
            (cause (cl-find-if (lambda (l) (string-prefix-p "Caused by:" l)) lines)))
       (concat head (when cause (concat " | " cause))))))
 
-(defun clara-explorer--eval-edn (code conn)
+(defun clara-explorer--eval-edn (code conn &optional redact)
   "Eval Clojure CODE (a string) over CONN and parse the printed EDN result.
    On failure, logs the full nREPL stack trace (plus CODE) to the *Messages*
    buffer and signals a concise `user-error' with the exception class and
    root-cause message, so a navigation failure is never reduced to a bare
-   exception class."
+   exception class.
+
+   REDACT is for a source-bearing request: CODE holds a whole buffer, so neither
+   it nor the nREPL stack trace (which can quote the form) is logged or shown;
+   the error names the exception class only.  The operation's own failures are
+   values — `:invalid-cursor`, `:unreadable-source` — so this path is only for
+   a transport or shell bug."
   (let* ((resp (cider-nrepl-sync-request:eval code conn))
          (val  (nrepl-dict-get resp "value"))
          (ex   (nrepl-dict-get resp "ex"))
@@ -240,13 +246,15 @@ spell false as something else (e.g. the keyword `:false')."
     (cond
      (val (parseedn-read-str val))
      ((or ex err)
-      (when (and err (not (string-empty-p err)))
-        (message "clara-explorer nREPL error:\n%s\n--- code ---\n%s" err code))
-      (user-error "clara-explorer: %s%s"
-                  (or ex root "eval failed")
-                  (if-let* ((summary (clara-explorer--err-summary err)))
-                      (format " — %s" summary)
-                    "")))
+      (if redact
+          (user-error "clara-explorer: source-context failed (%s)" (or ex root "eval failed"))
+        (when (and err (not (string-empty-p err)))
+          (message "clara-explorer nREPL error:\n%s\n--- code ---\n%s" err code))
+        (user-error "clara-explorer: %s%s"
+                    (or ex root "eval failed")
+                    (if-let* ((summary (clara-explorer--err-summary err)))
+                        (format " — %s" summary)
+                      ""))))
      (t nil))))
 
 ;; ---------------------------------------------------------------------------
@@ -361,6 +369,137 @@ out and returns the result."
 (defun clara-explorer--bb-eval (selection-edn input-edn)
   "Run `bb editor-client.bb SELECTION-EDN INPUT-EDN' and parse the EDN result."
   (clara-explorer--bb-run (list selection-edn input-edn)))
+
+(defun clara-explorer--bb-run-stdin (args request-edn)
+  "Run `bb SCRIPT ARGS…' with REQUEST-EDN on a stdin pipe; parse its EDN.
+
+REQUEST-EDN is the whole source-bearing request, so it must never travel in
+ARGS: argv has OS limits and is visible in the process list.  A pipe — not
+`call-process-region', which writes its region to a temp file — keeps the
+buffer text off disk as well.  Signals `user-error' on a missing script or
+`bb', a non-zero exit, a timeout, or invalid EDN, and never echoes the request
+itself — only the subprocess's own stderr/stdout."
+  (let ((script (clara-explorer--bb-script))
+        (output (generate-new-buffer " *clara-explorer-bb-stdout*"))
+        (errors (generate-new-buffer " *clara-explorer-bb-stderr*")))
+    (unless (file-readable-p script)
+      (user-error "clara-explorer: editor-client.bb not found at %s" script))
+    (unwind-protect
+        (let ((process (condition-case err
+                           (make-process :name "clara-explorer-bb"
+                                         :command (cons "bb" (cons script args))
+                                         :connection-type 'pipe
+                                         :noquery t
+                                         :buffer output
+                                         :stderr errors)
+                         (file-error (user-error "clara-explorer: bb not found (%s)"
+                                                 (error-message-string err)))))
+              (deadline (+ (float-time) 60)))
+          (process-send-string process request-edn)
+          (process-send-eof process)
+          (while (and (process-live-p process) (< (float-time) deadline))
+            (accept-process-output process 0.1))
+          (when (process-live-p process)
+            (delete-process process)
+            (user-error "clara-explorer: bb source-context timed out"))
+          (let ((status (process-exit-status process)))
+            (unless (eql status 0)
+              (user-error "clara-explorer: bb failed (exit %s): %s"
+                          status
+                          (string-trim
+                           (concat (with-current-buffer errors (buffer-string))
+                                   (with-current-buffer output (buffer-string))))))
+            (with-current-buffer output
+              (condition-case err
+                  (parseedn-read-str (buffer-string))
+                (error (user-error "clara-explorer: bb returned invalid EDN: %s"
+                                   (error-message-string err)))))))
+      (kill-buffer output)
+      (kill-buffer errors))))
+
+(defun clara-explorer--source-context-macros-edn ()
+  "The configured production-macro table as EDN `{\"name\" :kind …}'."
+  (concat "{"
+          (mapconcat (lambda (pair)
+                       (format "%s :%s"
+                               (clara-explorer--edn-value (car pair))
+                               (symbol-name (cdr pair))))
+                     clara-explorer-production-macros
+                     " ")
+          "}"))
+
+(defconst clara-explorer--nrepl-source-chunk-bytes 30000
+  "Largest UTF-8 byte size of one source literal sent over nREPL.
+
+The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
+and the compiler rejects a larger literal.  A 10K-line buffer is well past
+that, so the request source is a `(str …)' of bounded chunks.  30000 leaves
+room for the two ways modified UTF-8 grows: NUL doubles, and an astral
+character goes from 4 to 6 bytes.")
+
+(defun clara-explorer--source-chunks (source)
+  "Split SOURCE into character-aligned chunks within the nREPL literal limit.
+A chunk boundary never splits a character; each chunk's UTF-8 byte length is
+at most `clara-explorer--nrepl-source-chunk-bytes'."
+  (let ((total (length source))
+        (start 0)
+        chunks)
+    (while (< start total)
+      (let* ((limit clara-explorer--nrepl-source-chunk-bytes)
+             (end (min total (+ start limit)))
+             (chunk (substring source start end)))
+        (while (and (> (string-bytes chunk) limit) (> end (1+ start)))
+          (setq end (max (1+ start) (floor (* end limit) (string-bytes chunk))))
+          (setq chunk (substring source start end)))
+        (push chunk chunks)
+        (setq start end)))
+    (nreverse chunks)))
+
+(defun clara-explorer--source-context-request (source line column)
+  "The EDN request for shared navigation-context over SOURCE at LINE/COLUMN.
+
+`source' is the whole current buffer text — unsaved edits included — and
+LINE/COLUMN are the contract's 1-based line and Unicode code-point column.
+The production-macro table is request data, read from
+`clara-explorer-production-macros'.  This is the bb transport's form: a
+single EDN map on stdin, where no compiler limit applies.  The nREPL form
+lives in `clara-explorer--source-context-code'."
+  (format "{:source %s :cursor {:line %d :column %d} :production-macros %s}"
+          (clara-explorer--edn-value source)
+          line column
+          (clara-explorer--source-context-macros-edn)))
+
+(defun clara-explorer--source-context-code (source line column)
+  "The Clojure form answering navigation-context over SOURCE at LINE/COLUMN.
+
+SOURCE is sent as `(str chunk …)' rather than one literal: a 10K-line buffer
+exceeds the JVM's 65535-byte class-file string-constant limit, and a single
+large literal fails to compile over nREPL."
+  (format (concat "((requiring-resolve "
+                  "'clara.explorer.server.client/navigation-context) "
+                  "{:source (str %s) :cursor {:line %d :column %d} "
+                  ":production-macros %s})")
+          (mapconcat #'clara-explorer--edn-value
+                     (clara-explorer--source-chunks source)
+                     " ")
+          line column
+          (clara-explorer--source-context-macros-edn)))
+
+(defun clara-explorer--bb-source-context (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --source-context'."
+  (clara-explorer--bb-run-stdin '("--source-context") request-edn))
+
+(defun clara-explorer--source-context (source line column &optional transport conn)
+  "Answer navigation-context for the whole SOURCE at LINE/COLUMN on TRANSPORT.
+
+TRANSPORT is `bb' or `nrepl' (default: the effective transport).  The source
+is a whole buffer, so this function never logs it; the bb path sends it over
+stdin and the nREPL path sends it as bounded literals."
+  (if (eq (or transport (clara-explorer--effective-transport) 'bb) 'bb)
+      (clara-explorer--bb-source-context
+       (clara-explorer--source-context-request source line column))
+    (clara-explorer--eval-edn (clara-explorer--source-context-code source line column)
+                              conn t)))
 
 ;; ---------------------------------------------------------------------------
 ;; Structural navigation

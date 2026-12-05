@@ -4,6 +4,7 @@
             [clara.explorer.server.client :as client]
             [clara.explorer.server.navigate :as navigate]
             [clara.explorer.server.serve :as server]
+            [clara.explorer.server.source-context :as source-context]
             [clara.explorer.analyze :as analyze]
             [clara.explorer.annotation-fixtures :as fixtures]
             [clara.explorer.annotations.merge :as ann.merge]
@@ -512,3 +513,43 @@
                     (fn [& _] (throw (ex-info "boom" {})))]
         (is (str/starts-with? (:error (client/fact-type-provenance input))
                               "internal error:"))))))
+
+;; ---------------------------------------------------------------------------
+;; Source navigation context — no registered system required
+;; ---------------------------------------------------------------------------
+
+(def ^:private source-context-macros
+  {"defrule" :rule
+   "defquery" :query})
+
+(deftest navigation-context-answers-from-source-alone
+  (let [source (str "(ns my.ns)\n"
+                    "(r/defrule foo\n"
+                    "  [?x <- Application]\n"
+                    "  => (insert! (->Result ?x)))\n")]
+    (is (= {:production "my.ns/foo"
+            :kind :rule
+            :side :lhs
+            :caller-ns "my.ns"
+            :ns-form "(ns my.ns)"
+            :token "Application"}
+           (client/navigation-context
+            {:source source
+             :cursor {:line 3 :column 10}
+             :production-macros source-context-macros})))))
+
+(deftest navigation-context-reports-stable-errors
+  (testing "an out-of-range cursor"
+    (is (= {:error :invalid-cursor}
+           (client/navigation-context
+            {:source "(ns my.ns)"
+             :cursor {:line 99 :column 1}
+             :production-macros source-context-macros}))))
+  (testing "an unexpected throw never surfaces a source-bearing message"
+    (with-redefs [source-context/->navigation-context
+                  (fn [_] (throw (ex-info "source fragment: (r/defrule secret" {})))]
+      (is (= {:error :source-context-failed}
+             (client/navigation-context
+              {:source "(ns my.ns)"
+               :cursor {:line 1 :column 1}
+               :production-macros source-context-macros}))))))

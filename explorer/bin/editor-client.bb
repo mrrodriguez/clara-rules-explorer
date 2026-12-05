@@ -7,6 +7,7 @@
 ;;   bb bin/editor-client.bb '<selection-edn>' '<navigate-input-edn>'
 ;;   bb bin/editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'
 ;;   bb bin/editor-client.bb --list-units '<registry-root>'
+;;   bb bin/editor-client.bb --source-context   # request EDN on stdin
 ;;
 ;; `--list-units` prints `[{:key :entry} …]` for every unit under the root, sorted by key:
 ;; `:key` is the display unit-key (`repo`, or `repo@<variant path>` for a variant), `:entry` the
@@ -37,6 +38,13 @@
 ;; here exactly as they do in the JVM client. A token the form cannot place still passes through
 ;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
 ;; bb loads no rule namespaces.
+;;
+;; `--source-context` answers `clara.explorer.server.source-context/->navigation-context`: pure
+;; source/cursor analysis, no registry unit, no composed analysis. Its request is a whole buffer,
+;; so it arrives as one EDN map on stdin — never argv, where it would hit `ARG_MAX` and appear in
+;; the process list — and it is printed on neither stdout nor stderr. The response keeps the
+;; operation's small context/error map; a failure outside the operation's own two error codes
+;; answers `{:error :source-context-failed}` plus the exception class on stderr.
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn])
 
@@ -47,6 +55,7 @@
          '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
          '[clara.explorer.artifacts.shared.registry :as shared-registry]
          '[clara.explorer.server.navigate :as navigate]
+         '[clara.explorer.server.source-context :as source-context]
          '[clara.explorer.server.tokens :as tokens])
 
 (defn- die [& msg]
@@ -55,6 +64,28 @@
 
 (defn- print-error [e]
   (prn {:error (or (.getMessage e) (str e))}))
+
+(defn- read-stdin-request
+  "Read one EDN map from stdin. The payload can be an entire buffer, so neither it nor a reader
+  error message is printed: `what` names the safe thing to report instead."
+  [what]
+  (try
+    (edn/read-string (slurp *in*))
+    (catch Throwable e
+      (die (format "Could not read %s from stdin: %s" what (.getName (class e)))))))
+
+(defn- run-source-context
+  "Answer `source-context/->navigation-context` from the request map on stdin. The request is the
+  whole current buffer; it stays out of output and diagnostics because only its size and cursor
+  are safe to report."
+  []
+  (let [input (read-stdin-request "source-context request")]
+    (try
+      (prn (source-context/->navigation-context input))
+      (catch Throwable e
+        (binding [*out* *err*]
+          (println (format "source-context failed: %s" (.getName (class e)))))
+        (prn {:error :source-context-failed})))))
 
 (defn- ->unit-dir
   "The persistence dir of one unit, mirroring `clara.explorer.artifacts.store/get-out-dir`:
@@ -221,6 +252,13 @@
     (let [[_ selection-edn input-edn] args]
       (read-args-and-run navigate/fact-type-provenance selection-edn input-edn
                          "usage: bb editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'"))
+
+    ;; Source structure: the request (a whole buffer) arrives on stdin, never argv.
+    (= flag "--source-context")
+    (do
+      (when (next args)
+        (die "usage: bb editor-client.bb --source-context < request.edn"))
+      (run-source-context))
 
     ;; Registry discovery: the editors shell out here rather than walking the tree themselves.
     (= flag "--list-units")

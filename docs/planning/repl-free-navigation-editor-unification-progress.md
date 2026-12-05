@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–2 complete and review 3 incorporated; step 3 unblocked**. This is a
+Status: **in progress — steps 0–3 complete and review 3 incorporated; step 4 unblocked**. This is a
 follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
@@ -11,11 +11,11 @@ Emacs Lisp and Lua.
 
 | Step | State |
 | --- | --- |
-| 0 — characterize current behavior and large-buffer costs | **done for the semantic corpus and reader baseline; live CIDER/Conjure transport measurement deferred to step 3** |
+| 0 — characterize current behavior and large-buffer costs | **done; live transport measurement moved to step 3 and recorded in §14.9** |
 | 1 — choose and prove the shared source reader | **spike done: edamame 1.4.27 chosen; review 1 accepted; decisions recorded in §14.3** |
 | 2 — shared navigation-context operation | **done, review 3 corrections landed (§14.7) — corpus passes on JVM and bb; policy and operation benchmarks recorded** |
-| 3 — bb and JVM transport shells | **pending — no longer blocked** |
-| 4 — migrate both editors and delete their structural parsers | **pending** |
+| 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
+| 4 — migrate both editors and delete their structural parsers | **pending — next** |
 | 5 — shared production-position lookup | **pending** |
 | 6 — optional source-root unification | **pending; separate slice** |
 | 7 — documentation and full verification | **pending** |
@@ -96,7 +96,7 @@ The transport-specific answer is:
 | Path | Assessment and requirement |
 | --- | --- |
 | bb | **Safe by design once stdin is used.** Putting a 1 MB source string in argv would risk `ARG_MAX` and is explicitly forbidden. Emacs uses a region-to-stdin process API; Neovim uses `vim.system`'s stdin support. stdout remains a small EDN result. |
-| nREPL | **Expected to be viable, but must be integration-tested in both CIDER and Conjure.** The request is an eval form containing one correctly escaped source string. nREPL has no small application-level source limit relevant here, but encoding time, process-filter behavior, HUD/logging behavior, and total parse latency need measurement. |
+| nREPL | **Viable with chunked literals; integration-tested in CIDER and Conjure at 10K lines (§14.9).** A single string literal above the JVM class-file constant limit (65 535 modified-UTF-8 bytes) fails to compile, so source travels as bounded `(str …)` chunks in one eval form. Encoding time, process-filter behavior, and total parse latency are recorded there. |
 | Editor memory | Manageable at the expected sizes, but avoid unnecessary concatenated copies. Neovim currently joins buffer lines into one string; the transport then creates an encoded request. Do not additionally base64-encode the payload or include it in diagnostic strings. |
 | Parser cost | Likely to dominate transport cost. Location metadata and a full-file AST can cost more than the source transfer. Benchmark before adding caching or streaming complexity. |
 
@@ -693,8 +693,6 @@ streaming loop run in interpreted babashka, but remains within an interactive bu
 sizes. Step 3 still must measure CIDER/Conjure end-to-end transport, logging safety, and cursor
 conversion.
 
-Step 3 is next.
-
 ### 14.7 Review 3 incorporation (done)
 
 [`repl-free-navigation-editor-unification-rev-3.md`](./repl-free-navigation-editor-unification-rev-3.md)
@@ -843,4 +841,88 @@ contain discarded forms, so its raw text is not automatically the parsed node's 
   and discarded keyword/string forms in selected branches on the LHS and RHS.
 - The full JVM and bb source-context suites, lint, reflection, formatting, and bb smoke checks pass.
 
-Step 3 is next.
+### 14.9 Step 3 — transport shells (done)
+
+Landed:
+
+- **bb entry point.** `bin/editor-client.bb --source-context` reads one
+  `NavigationContextInput` EDN map from **stdin** and prints one small EDN response. It needs no registry
+  selection and composes no analysis, so the editors spawn it without the unit prompt. A positional
+  argument after the flag is refused; `--list-units`, `--provenance`, and navigate are unchanged.
+- **JVM shell.** `clara.explorer.server.client/navigation-context` calls the same pure operation. It
+  needs no registered explorer system. Diagnostics log the cursor, source byte count, and macro
+  count on entry, then production/kind/side/token-presence — never source or `:ns-form`. An
+  unexpected throw answers `{:error :source-context-failed}`, a shell-level code added to
+  `schema/NavigationContextError`, so a bug cannot surface an exception message that quotes source.
+- **Emacs.** `clara-explorer--source-context` dispatches to
+  `clara-explorer--bb-source-context` or `clara-explorer--eval-edn`. The bb path uses
+  `make-process` with a **stdin pipe** (`process-send-string` + `process-send-eof`), not
+  `call-process-region`: the latter writes its region to a temp file, which would put buffer text on
+  disk. `clara-explorer--eval-edn` gained a `redact` flag used by the source-context path, so neither
+  the request nor the nREPL stack trace is written to *Messages* on failure.
+- **Neovim.** `conjure.bb_source_context` passes `stdin = request_edn` to `vim.system`; argv is exactly
+  `{bb, script, --source-context}`. `conjure.source_context` dispatches to it or to `conjure.eval_edn`
+  with `redact = true`, which keeps request text out of `:ClaraExplorerLastError`, the notify message,
+  and debug tracing (which records only request/response byte counts and exit status).
+
+#### 14.9.1 The nREPL string-constant limit (a real finding)
+
+A live CIDER request with a single 534 KB string literal failed with
+`Syntax error (IllegalArgumentException) compiling fn*`: the JVM class-file constant pool caps one
+modified-UTF-8 string at 65 535 bytes, so the source cannot be one literal in the eval form. The nREPL
+binding is otherwise fine — the same request succeeded once the source was sent as `(str chunk …)`.
+
+- Both editors now split source into character-aligned chunks whose **UTF-8** length is at most
+  30 000 bytes, then send them as separate literals in the one eval form. 30 000 leaves room for the
+  two growth cases in modified UTF-8: NUL doubles, and an astral character grows from 4 to 6 bytes.
+- This is one request, not one per chunk: the chunked literals are arguments to one `str`. bb keeps a
+  single EDN literal on stdin, where no compiler limit applies.
+- The first live CIDER failure also confirmed the old diagnostic path leaked the whole request into
+  *Messages*; that is what the `redact` flag now blocks. Conjure's error record had the same shape and
+  is redacted the same way.
+
+#### 14.9.2 Verification
+
+Explorer (`make test`, `make test-source-context-bb`, `make bb-smoke-test`, `make lint`,
+`make reflection-check`, `make format-check`): 637 tests / 5 983 assertions on the JVM, 21 / 1 900
+under bb, 0 failures. New `clara.explorer.server.editor-client-source-context-test` spawns a real bb
+process for: a small source, the 10K-line `realistic-10k` fixture, a hostile source (quotes,
+backslashes, control characters, and multibyte combining/astral text), the ~2 MB `argv-stress`
+fixture, an invalid cursor, and refusal of source passed in argv. New `client-test` cases pin the
+system-free JVM shell and the redacted failure code.
+
+Editors:
+
+- Emacs Tier 1: 163 tests, 0 unexpected, 8 skipped. Tier 2 (Eldev): 163/163, including the hostile
+  round-trip, chunk bounds, transport dispatch, redaction, and a real 10K-line bb request.
+  `make check-elisp` passes.
+- Neovim: `make check` passes — 284 successes across 7 spec files, 0 failures; new specs cover
+  request round-trip, chunk bounds, character-safe splitting, stdin/argv separation, decode/error
+  paths, redaction, and a real 10K-line bb request.
+
+Real editor transports, `realistic-10k` (10 003 lines, 534 184 source bytes, cursor on
+`::item-999`), one representative run each; medians move with machine load:
+
+| Editor | Transport | Request | Wall time | Result |
+| --- | --- | --- | ---: | --- |
+| Emacs (CIDER 2.0.1, Eldev) | bb subprocess | EDN on stdin | 446 ms | `big.ns/rule-999`, `:lhs`, `::item-999` |
+| Emacs (CIDER 2.0.1, Eldev) | nREPL 1.7.0 | chunked literals, one eval | 135 ms | same |
+| Neovim (Conjure, nvim 0.12) | bb subprocess | EDN on stdin | 238–243 ms | same |
+| Neovim (Conjure, nvim 0.12) | nREPL 1.7.0 | chunked literals, one eval | 108–139 ms | same |
+
+One Conjure nREPL run took ~2.5 s immediately after a CIDER run on the same server; repeated runs
+settled at 108–139 ms, so it is treated as load/GC noise rather than transport cost. The earlier
+per-stage operation table (§14.7.4) still holds for pure parse time.
+
+Source safety evidence:
+
+- argv: Emacs and Neovim unit tests assert the exact subprocess command contains only the flag; the
+  explorer test shows a positional source argument is refused.
+- stdout/stderr and server logs: after the live runs the nREPL console log contains no source marker
+  and no source lines; the bb response is a small context map.
+- editor logs/error buffers: redaction tests drive a failing nREPL eval and assert the source text is
+  absent from *Messages*, the notify text, and `:ClaraExplorerLastError`.
+
+Remaining known limit: a single editor-level request still carries the whole buffer, as §2.6
+requires; the nREPL path's chunking fixes the compiler limit without adding round trips. Step 4 is
+next.

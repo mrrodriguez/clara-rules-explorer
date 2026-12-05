@@ -881,3 +881,195 @@ describe("init.context offline", function()
     vim.api.nvim_buf_delete(bufnr, { force = true })
   end)
 end)
+
+describe("conjure.source_context_request", function()
+  local edn = require("clara-explorer.edn")
+
+  it("round-trips a hostile source, cursor, and macro table", function()
+    local source = 'quote" backslash\\ newline\ntab\tcontrol\1 cr\r\nmultibyte 日本語 😀 combining e'
+      .. string.char(0xCC, 0x81)
+    local request = conjure.source_context_request(source, 12, 34, { defrule = "rule", defquery = "query" })
+    local decoded, err = edn.decode(request)
+    assert.is_nil(err)
+    assert.are.same(source, decoded.source)
+    assert.are.same(12, decoded.cursor.line)
+    assert.are.same(34, decoded.cursor.column)
+    assert.are.same({ defrule = "rule", defquery = "query" }, decoded["production-macros"])
+  end)
+
+  it("sorts macro names so the request is deterministic", function()
+    local request = conjure.source_context_request("", 1, 1, { zeta = "rule", alpha = "query" })
+    assert.truthy(request:find('{"alpha" :query "zeta" :rule}', 1, true))
+  end)
+end)
+
+describe("conjure.source_context_code", function()
+  it("calls the client navigation-context fn with the request", function()
+    local code = conjure.source_context_code('a"b', 3, 4, { defrule = "rule" })
+    assert.truthy(code:find("clara.explorer.server.client/navigation-context", 1, true))
+    assert.truthy(code:find(':source (str "a\\"b") :cursor {:line 3 :column 4}', 1, true))
+  end)
+
+  it("chunks a 10K-line source into bounded literals", function()
+    local source = string.rep(";; filler\n", 10000)
+    local chunks = conjure.source_chunks(source)
+    assert.is_true(#chunks > 1)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+    end
+  end)
+
+  it("never splits a multibyte character", function()
+    local source = string.rep("日本語😀", 10000)
+    local chunks = conjure.source_chunks(source)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+      assert.truthy(vim.fn.strchars(chunk) > 0)
+    end
+  end)
+end)
+
+describe("conjure.source_context", function()
+  it("sends the source on stdin over bb", function()
+    local request
+    with_restore(conjure, "bb_source_context", function(edn_request, _cb) request = edn_request end, function()
+      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "bb" })
+    end)
+    assert.truthy(request:find(':source "x"', 1, true))
+    assert.is_nil(request:find("(:source (str", 1, true))
+  end)
+
+  it("sends bounded literals over nrepl", function()
+    local code
+    with_restore(conjure, "eval_edn", function(opts) code = opts.code end, function()
+      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "nrepl" })
+    end)
+    assert.truthy(code:find("navigation-context", 1, true))
+    assert.truthy(code:find(':source (str "x")', 1, true))
+  end)
+
+  it("redacts the source when the nREPL eval fails", function()
+    local source = "TOP-SECRET-SOURCE"
+    local got
+    with_restore(conjure, "last_error", nil, function()
+      stub_eval(function(opts) opts.cb({ err = "boom " .. source, ex = "clojure.lang.ExceptionInfo" }) end)
+      conjure.source_context(
+        source,
+        1,
+        1,
+        { defrule = "rule" },
+        function(result, err) got = { result = result, err = err } end,
+        { transport = "nrepl" }
+      )
+      assert.is_nil(got.result)
+      assert.truthy(got.err:find("source-context failed", 1, true))
+      assert.is_nil(got.err:find(source, 1, true))
+      assert.truthy(conjure.last_error.code:find("redacted", 1, true))
+      assert.is_nil(conjure.last_error.code:find(source, 1, true))
+      assert.is_nil(conjure.last_error.err:find(source, 1, true))
+    end)
+  end)
+end)
+
+describe("conjure.bb_source_context", function()
+  it("passes the request on stdin and keeps it out of argv and debug output", function()
+    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 2, 3, { defrule = "rule" })
+    local captured = {}
+    local logs = {}
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
+          with_restore(vim, "system", function(cmd, opts, on_exit)
+            captured.cmd = cmd
+            captured.opts = opts
+            captured.on_exit = on_exit
+            return {}
+          end, function()
+            conjure.bb_source_context(request, function() end)
+          end)
+        end)
+      end)
+    end)
+    assert.are.same({ "bb", "/p/editor-client.bb", "--source-context" }, captured.cmd)
+    assert.are.same(true, captured.opts.text)
+    assert.are.same(request, captured.opts.stdin)
+    for _, line in ipairs(logs) do
+      assert.is_nil(line:find("TOP-SECRET-SOURCE", 1, true))
+    end
+  end)
+
+  it("decodes the small response", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({
+            code = 0,
+            stdout = '{:production "ns/rule" :kind :rule :side :lhs :token "Application"}',
+            stderr = "",
+          })
+          return {}
+        end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.err)
+    assert.are.same("ns/rule", got.result.production)
+    assert.are.same("Application", got.result.token)
+  end)
+
+  it("reports a non-zero exit without the request", function()
+    local got
+    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 1, 1, {})
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({ code = 3, stdout = "", stderr = "boom" })
+          return {}
+        end, function()
+          conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("exit 3", 1, true))
+    assert.is_nil(got.err:find("TOP-SECRET-SOURCE", 1, true))
+  end)
+end)
+
+describe("conjure.bb_source_context integration", function()
+  it("answers a real 10K-line request through bb", function()
+    if vim.fn.executable("bb") ~= 1 then
+      pending("bb not on PATH")
+      return
+    end
+    local filler_lines = 10000
+    local filler = {}
+    for i = 1, filler_lines do
+      filler[i] = ";; filler line " .. i
+    end
+    local source = table.concat({
+      "(ns big.ns (:require [clara.rules :refer [defrule insert!]]))",
+      table.concat(filler, "\n"),
+      "(r/defrule target-rule",
+      "  [?x <- Application]",
+      "  => (insert! ?x))",
+      ';; hostile "quote" \\ backslash tab\t ctrl\1 日本語 😀',
+      "",
+    }, "\n")
+    local request = conjure.source_context_request(source, filler_lines + 3, 10, { defrule = "rule" })
+    local got
+    conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+    vim.wait(30000, function() return got ~= nil end, 50)
+    assert.is_not_nil(got, "bb source-context timed out")
+    assert.is_nil(got.err)
+    assert.are.same("big.ns/target-rule", got.result.production)
+    assert.are.same("Application", got.result.token)
+    assert.are.same("lhs", got.result.side)
+  end)
+end)
