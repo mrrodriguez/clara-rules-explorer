@@ -232,11 +232,12 @@
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
-(defn- source-bytes
-  "UTF-8 byte length of the request source, for safe diagnostics. The source itself is never logged:
-   it is a whole buffer."
-  [^String source]
-  (alength (.getBytes source "UTF-8")))
+(defn- get-source-byte-length
+  "UTF-8 byte length of a string source, or nil for malformed input. For safe diagnostics only:
+   the whole source buffer is never logged."
+  [source]
+  (when (string? source)
+    (alength (.getBytes ^String source java.nio.charset.StandardCharsets/UTF_8))))
 
 (s/defn navigation-context :- schema/NavigationContextResponse
   "Answers a `schema/NavigationContextInput` from the shared source-context operation: the
@@ -247,10 +248,11 @@
    is why neither the success log nor the failure path prints it: diagnostics carry only the
    cursor, byte count, and production-macro count. An unexpected throw answers
    `{:error :source-context-failed}` rather than an exception whose message might quote source."
-  [input :- schema/NavigationContextInput]
-  (let [{:keys [^String source cursor production-macros]} input]
-    (log/infof "navigation-context: cursor=%s bytes=%d macros=%d"
-               (pr-str cursor) (source-bytes source) (count production-macros))
+  [input]
+  (let [{:keys [source cursor production-macros]} input
+        source-byte-length (get-source-byte-length source)]
+    (log/infof "navigation-context: cursor=%s bytes=%s macros=%d"
+               (pr-str cursor) (or source-byte-length "n/a") (count production-macros))
     (try
       (let [result (source-context/->navigation-context input)]
         (if (:error result)
@@ -260,8 +262,8 @@
                      (contains? result :token)))
         result)
       (catch Throwable e
-        (log/errorf "navigation-context failed: cursor=%s bytes=%d class=%s"
-                    (pr-str cursor) (source-bytes source) (.getName (class e)))
+        (log/errorf "navigation-context failed: cursor=%s bytes=%s class=%s"
+                    (pr-str cursor) (or source-byte-length "n/a") (Class/.getName e))
         {:error :source-context-failed}))))
 
 (defn- jvm-runtime

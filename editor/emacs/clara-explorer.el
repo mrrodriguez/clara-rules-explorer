@@ -185,6 +185,28 @@ comment to end of line, repeatedly until point stops moving.  Uses
   "Look up KEY in a parseedn map (a hash-table)."
   (gethash key map))
 
+(defun clara-explorer--edn-string (value)
+  "Print string VALUE as an EDN string literal without using the Elisp printer.
+C0 controls are escaped explicitly, so `print-escape-control-characters' and
+`print-escape-nonascii' cannot change the wire format.  Non-ASCII characters
+remain literal UTF-8; text properties are discarded."
+  (let ((source (substring-no-properties value))
+        (index 0)
+        pieces)
+    (while (< index (length source))
+      (let ((character (aref source index)))
+        (push (cond
+               ((= character ?\\) "\\\\")
+               ((= character ?\") "\\\"")
+               ((= character 9) "\\t")
+               ((= character 10) "\\n")
+               ((= character 13) "\\r")
+               ((< character 32) (format "\\u%04x" character))
+               (t (char-to-string character)))
+              pieces))
+      (setq index (1+ index)))
+    (concat "\"" (apply #'concat (nreverse pieces)) "\"")))
+
 (defun clara-explorer--edn-value (x)
   "Print an elisp value X as an EDN literal string.
 A keyword-keyed plist prints as a nested map, and a vector prints element-wise,
@@ -195,7 +217,7 @@ are printed without their text properties: `prin1-to-string' would emit
   (cond
    ((null x) "nil")
    ((eq x t) "true")
-   ((stringp x) (prin1-to-string (substring-no-properties x)))
+   ((stringp x) (clara-explorer--edn-string x))
    ((symbolp x) (substring-no-properties (symbol-name x)))
    ((vectorp x) (concat "[" (mapconcat #'clara-explorer--edn-value x " ") "]"))
    ((keywordp (car-safe x)) (clara-explorer--edn-map x))
@@ -247,7 +269,7 @@ spell false as something else (e.g. the keyword `:false')."
      (val (parseedn-read-str val))
      ((or ex err)
       (if redact
-          (user-error "clara-explorer: source-context failed (%s)" (or ex root "eval failed"))
+          (user-error "clara-explorer: source request failed (%s)" (or ex root "eval failed"))
         (when (and err (not (string-empty-p err)))
           (message "clara-explorer nREPL error:\n%s\n--- code ---\n%s" err code))
         (user-error "clara-explorer: %s%s"
@@ -379,43 +401,47 @@ ARGS: argv has OS limits and is visible in the process list.  A pipe — not
 buffer text off disk as well.  Signals `user-error' on a missing script or
 `bb', a non-zero exit, a timeout, or invalid EDN, and never echoes the request
 itself — only the subprocess's own stderr/stdout."
-  (let ((script (clara-explorer--bb-script))
-        (output (generate-new-buffer " *clara-explorer-bb-stdout*"))
-        (errors (generate-new-buffer " *clara-explorer-bb-stderr*")))
+  (let ((script (clara-explorer--bb-script)))
     (unless (file-readable-p script)
       (user-error "clara-explorer: editor-client.bb not found at %s" script))
-    (unwind-protect
-        (let ((process (condition-case err
-                           (make-process :name "clara-explorer-bb"
-                                         :command (cons "bb" (cons script args))
-                                         :connection-type 'pipe
-                                         :noquery t
-                                         :buffer output
-                                         :stderr errors)
-                         (file-error (user-error "clara-explorer: bb not found (%s)"
-                                                 (error-message-string err)))))
-              (deadline (+ (float-time) 60)))
-          (process-send-string process request-edn)
-          (process-send-eof process)
-          (while (and (process-live-p process) (< (float-time) deadline))
-            (accept-process-output process 0.1))
-          (when (process-live-p process)
-            (delete-process process)
-            (user-error "clara-explorer: bb source-context timed out"))
-          (let ((status (process-exit-status process)))
-            (unless (eql status 0)
-              (user-error "clara-explorer: bb failed (exit %s): %s"
-                          status
-                          (string-trim
-                           (concat (with-current-buffer errors (buffer-string))
-                                   (with-current-buffer output (buffer-string))))))
-            (with-current-buffer output
-              (condition-case err
-                  (parseedn-read-str (buffer-string))
-                (error (user-error "clara-explorer: bb returned invalid EDN: %s"
-                                   (error-message-string err)))))))
-      (kill-buffer output)
-      (kill-buffer errors))))
+    (let ((output (generate-new-buffer " *clara-explorer-bb-stdout*"))
+          (errors (generate-new-buffer " *clara-explorer-bb-stderr*"))
+          process)
+      (unwind-protect
+          (let ((deadline (+ (float-time) 60)))
+            (setq process
+                  (condition-case err
+                      (make-process :name "clara-explorer-bb"
+                                    :command (cons "bb" (cons script args))
+                                    :connection-type 'pipe
+                                    :coding 'utf-8-unix
+                                    :noquery t
+                                    :buffer output
+                                    :stderr errors)
+                    (file-error (user-error "clara-explorer: bb not found (%s)"
+                                            (error-message-string err)))))
+            (process-send-string process request-edn)
+            (process-send-eof process)
+            (while (and (process-live-p process) (< (float-time) deadline))
+              (accept-process-output process 0.1))
+            (when (process-live-p process)
+              (user-error "clara-explorer: bb source request timed out"))
+            (let ((status (process-exit-status process)))
+              (unless (eql status 0)
+                (user-error "clara-explorer: bb failed (exit %s): %s"
+                            status
+                            (string-trim
+                             (concat (with-current-buffer errors (buffer-string))
+                                     (with-current-buffer output (buffer-string))))))
+              (with-current-buffer output
+                (condition-case err
+                    (parseedn-read-str (buffer-string))
+                  (error (user-error "clara-explorer: bb returned invalid EDN: %s"
+                                     (error-message-string err)))))))
+        (when (and process (process-live-p process))
+          (delete-process process))
+        (kill-buffer output)
+        (kill-buffer errors)))))
 
 (defun clara-explorer--source-context-macros-edn ()
   "The configured production-macro table as EDN `{\"name\" :kind …}'."
@@ -449,7 +475,9 @@ at most `clara-explorer--nrepl-source-chunk-bytes'."
              (end (min total (+ start limit)))
              (chunk (substring source start end)))
         (while (and (> (string-bytes chunk) limit) (> end (1+ start)))
-          (setq end (max (1+ start) (floor (* end limit) (string-bytes chunk))))
+          (setq end (+ start
+                       (max 1 (floor (* (- end start) limit)
+                                     (string-bytes chunk)))))
           (setq chunk (substring source start end)))
         (push chunk chunks)
         (setq start end)))
@@ -495,7 +523,7 @@ large literal fails to compile over nREPL."
 TRANSPORT is `bb' or `nrepl' (default: the effective transport).  The source
 is a whole buffer, so this function never logs it; the bb path sends it over
 stdin and the nREPL path sends it as bounded literals."
-  (if (eq (or transport (clara-explorer--effective-transport) 'bb) 'bb)
+  (if (eq (or transport (clara-explorer--effective-transport conn) 'bb) 'bb)
       (clara-explorer--bb-source-context
        (clara-explorer--source-context-request source line column))
     (clara-explorer--eval-edn (clara-explorer--source-context-code source line column)

@@ -45,18 +45,16 @@
 ;; the process list — and it is printed on neither stdout nor stderr. The response keeps the
 ;; operation's small context/error map; a failure outside the operation's own two error codes
 ;; answers `{:error :source-context-failed}` plus the exception class on stderr.
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as cp]
+         '[babashka.fs :as fs]
          '[clojure.edn :as edn])
 
-(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
+(def ^:private server-root
+  (fs/parent (fs/parent (fs/canonicalize *file*))))
 
-(require '[clara.explorer.artifacts.layout :as layout]
-         '[clara.explorer.artifacts.shared.compose :as shared-compose]
-         '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
-         '[clara.explorer.artifacts.shared.registry :as shared-registry]
-         '[clara.explorer.server.navigate :as navigate]
-         '[clara.explorer.server.source-context :as source-context]
-         '[clara.explorer.server.tokens :as tokens])
+(cp/add-classpath (str (fs/path server-root "src")))
+
+(require '[clara.explorer.server.source-context :as source-context])
 
 (defn- die [& msg]
   (binding [*out* *err*] (apply println msg))
@@ -70,7 +68,10 @@
   error message is printed: `what` names the safe thing to report instead."
   [what]
   (try
-    (edn/read-string (slurp *in*))
+    (let [input (edn/read-string (slurp *in*))]
+      (when-not (map? input)
+        (die (format "%s must be one EDN map" what)))
+      input)
     (catch Throwable e
       (die (format "Could not read %s from stdin: %s" what (.getName (class e)))))))
 
@@ -86,6 +87,23 @@
         (binding [*out* *err*]
           (println (format "source-context failed: %s" (.getName (class e)))))
         (prn {:error :source-context-failed})))))
+
+;; Source context needs only bb's built-in edamame and this source file. Handle it before
+;; bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
+(when (= "--source-context" (first *command-line-args*))
+  (when (next *command-line-args*)
+    (die "usage: bb editor-client.bb --source-context < request.edn"))
+  (run-source-context)
+  (System/exit 0))
+
+(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
+
+(require '[clara.explorer.artifacts.layout :as layout]
+         '[clara.explorer.artifacts.shared.compose :as shared-compose]
+         '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
+         '[clara.explorer.artifacts.shared.registry :as shared-registry]
+         '[clara.explorer.server.navigate :as navigate]
+         '[clara.explorer.server.tokens :as tokens])
 
 (defn- ->unit-dir
   "The persistence dir of one unit, mirroring `clara.explorer.artifacts.store/get-out-dir`:
@@ -252,13 +270,6 @@
     (let [[_ selection-edn input-edn] args]
       (read-args-and-run navigate/fact-type-provenance selection-edn input-edn
                          "usage: bb editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'"))
-
-    ;; Source structure: the request (a whole buffer) arrives on stdin, never argv.
-    (= flag "--source-context")
-    (do
-      (when (next args)
-        (die "usage: bb editor-client.bb --source-context < request.edn"))
-      (run-source-context))
 
     ;; Registry discovery: the editors shell out here rather than walking the tree themselves.
     (= flag "--list-units")

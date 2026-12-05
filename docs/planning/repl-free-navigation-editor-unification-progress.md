@@ -690,8 +690,8 @@ Tests and verification:
 The reader-only `parse-string-all` table remains in the benchmark output as a baseline; the
 operation table is the one that matters for editor latency. bb is slower because the scanner and
 streaming loop run in interpreted babashka, but remains within an interactive budget for the tested
-sizes. Step 3 still must measure CIDER/Conjure end-to-end transport, logging safety, and cursor
-conversion.
+sizes. End-to-end CIDER/Conjure transport and logging safety are measured in §14.9. Native cursor
+conversion belongs to the step-4 editor adapters.
 
 ### 14.7 Review 3 incorporation (done)
 
@@ -814,7 +814,7 @@ run on forms that contain such constructs. bb did move, and it moved further tha
 removal alone can explain (an earlier run of the same implementation was ~25 % slower across every
 fixture), so treat the bb delta as load-dependent rather than as a measured speed-up. As §4 of the
 review says, this is not yet the interactive budget — step 3 still owes end-to-end stdin/nREPL
-measurement, logging safety, and cursor conversion.
+measurement and logging safety; native cursor conversion remains a step-4 adapter responsibility.
 
 Remaining known limits, deliberately not fixed here:
 
@@ -883,22 +883,19 @@ binding is otherwise fine — the same request succeeded once the source was sen
 
 #### 14.9.2 Verification
 
-Explorer (`make test`, `make test-source-context-bb`, `make bb-smoke-test`, `make lint`,
-`make reflection-check`, `make format-check`): 637 tests / 5 983 assertions on the JVM, 21 / 1 900
-under bb, 0 failures. New `clara.explorer.server.editor-client-source-context-test` spawns a real bb
-process for: a small source, the 10K-line `realistic-10k` fixture, a hostile source (quotes,
-backslashes, control characters, and multibyte combining/astral text), the ~2 MB `argv-stress`
-fixture, an invalid cursor, and refusal of source passed in argv. New `client-test` cases pin the
-system-free JVM shell and the redacted failure code.
+All explorer gates pass on JVM and bb. New
+`clara.explorer.server.editor-client-source-context-test` spawns a real bb process for: a small
+source, the 10K-line `realistic-10k` fixture, a hostile source (quotes, backslashes, control
+characters, and multibyte combining/astral text), the ~2 MB `argv-stress` fixture, an invalid cursor,
+and refusal of source passed in argv. New `client-test` cases pin the system-free JVM shell and the
+redacted failure code.
 
 Editors:
 
-- Emacs Tier 1: 163 tests, 0 unexpected, 8 skipped. Tier 2 (Eldev): 163/163, including the hostile
-  round-trip, chunk bounds, transport dispatch, redaction, and a real 10K-line bb request.
-  `make check-elisp` passes.
-- Neovim: `make check` passes — 284 successes across 7 spec files, 0 failures; new specs cover
-  request round-trip, chunk bounds, character-safe splitting, stdin/argv separation, decode/error
-  paths, redaction, and a real 10K-line bb request.
+- Emacs Tier 1 and Tier 2 pass, including the hostile round-trip, chunk bounds, transport dispatch,
+  redaction, and a real 10K-line bb request. `make check-elisp` passes.
+- Neovim `make check` passes; new specs cover request round-trip, chunk bounds, character-safe
+  splitting, stdin/argv separation, decode/error paths, redaction, and a real 10K-line bb request.
 
 Real editor transports, `realistic-10k` (10 003 lines, 534 184 source bytes, cursor on
 `::item-999`), one representative run each; medians move with machine load:
@@ -926,3 +923,33 @@ Source safety evidence:
 Remaining known limit: a single editor-level request still carries the whole buffer, as §2.6
 requires; the nREPL path's chunking fixes the compiler limit without adding round trips. Step 4 is
 next.
+
+### 14.10 Transport hardening and handoff (done)
+
+The transport shells now cover the failure modes found in their first integration pass:
+
+- Emacs chunk scaling uses each chunk's length, so multibyte input produces a small bounded set of
+  literals rather than thousands of one-character chunks. Both editors' multibyte suites assert the
+  expected chunk count and exact source reconstruction.
+- Both editors serialize every C0 control as EDN-safe text (`\u0008` and `\u000c` included),
+  independent of Emacs printer settings. The bb pipe explicitly uses UTF-8 without EOL translation,
+  and empty/NUL-containing sources have coverage.
+- Neovim chunking is a linear UTF-8 byte-boundary walk, and synchronous nREPL throws are redacted
+  from debug logs as well as callbacks and `:ClaraExplorerLastError`.
+- JVM diagnostics compute source byte length only for string input and only once; client argument
+  schema validation cannot throw a source-bearing error before the safe shell. Tests prove the
+  system-free path, malformed-input behavior, and log redaction.
+- bb `--source-context` exits before `bootstrap.bb` and artifact/navigation loading, adds only
+  `explorer/src` to bb's classpath, and requires one EDN map on stdin. Empty, scalar, and malformed
+  input fail non-zero without quoting the payload.
+- Emacs allocates bb buffers only after validating the script, cleans up a live process on every
+  exit path, and forwards the connection when resolving transport.
+- Redacted nREPL diagnostics use source-bearing wording rather than naming navigation-context, so
+  the step-5 position operation can share the same eval helpers. Neovim's source-context form uses
+  `requiring-resolve`, matching the other JVM calls.
+
+Step 4 explicitly owns the native cursor adapters: Emacs point offsets from
+`line-beginning-position`, Neovim `charidx`/`byteidx`, and tab + astral round-trip tests. Those
+adapters were not part of the step-3 transport primitives.
+
+Step 4 is next.

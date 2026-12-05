@@ -36,8 +36,7 @@ function M.current_ns()
   return nil
 end
 
-local ESC =
-  { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r", ["\b"] = "\\b", ["\f"] = "\\f" }
+local ESC = { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r" }
 
 --- Serialize a Lua string as an EDN string literal.
 -- Quotes, backslashes, and every C0 control character are escaped, so a whole
@@ -404,14 +403,14 @@ function M.eval_edn(opts)
         if not failed then return end
         if opts.redact then
           M.record_error({
-            code = ";; source-context request redacted",
+            code = ";; source-bearing request redacted",
             err = ";; nREPL error details redacted (the request carries a whole buffer)",
             ex = ex or "eval failed",
             summary = "",
           })
           finish(
             opts.on_error or function() end,
-            "clara-explorer: source-context failed (" .. (ex or "eval failed") .. ")",
+            "clara-explorer: source request failed (" .. (ex or "eval failed") .. ")",
             bufnr,
             win
           )
@@ -442,15 +441,15 @@ function M.eval_edn(opts)
     end
   end)
   if not ok then
-    M.debug_log("eval-edn threw: " .. tostring(thrown))
+    if not opts.redact then M.debug_log("eval-edn threw: " .. tostring(thrown)) end
     if opts.redact then
       M.record_error({
-        code = ";; source-context request redacted",
+        code = ";; source-bearing request redacted",
         err = ";; error details redacted (the request carries a whole buffer)",
         ex = "eval could not run",
         summary = "",
       })
-      finish(opts.on_error or function() end, "clara-explorer: source-context could not run", bufnr, win)
+      finish(opts.on_error or function() end, "clara-explorer: source request could not run", bufnr, win)
     else
       M.record_error({
         code = opts.code,
@@ -757,8 +756,7 @@ function M.source_context_request(source, line, column, macros)
 end
 
 --- Clojure form that answers a source-context request over nREPL.
-local SOURCE_CONTEXT_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/navigation-context %s))]]
+local SOURCE_CONTEXT_FORM = [[((requiring-resolve 'clara.explorer.server.client/navigation-context) %s)]]
 
 --- Largest UTF-8 byte size of one source literal sent over nREPL.
 -- The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
@@ -772,17 +770,19 @@ local SOURCE_CHUNK_BYTES = 30000
 -- at most SOURCE_CHUNK_BYTES.
 function M.source_chunks(source)
   local chunks = {}
-  local total = vim.fn.strchars(source)
-  local start = 0
-  while start < total do
-    local count = math.min(SOURCE_CHUNK_BYTES, total - start)
-    local chunk = vim.fn.strcharpart(source, start, count)
-    while #chunk > SOURCE_CHUNK_BYTES and count > 1 do
-      count = math.max(1, math.floor(count * SOURCE_CHUNK_BYTES / #chunk))
-      chunk = vim.fn.strcharpart(source, start, count)
+  local start = 1
+  while start <= #source do
+    local finish = math.min(#source, start + SOURCE_CHUNK_BYTES - 1)
+    local following = source:byte(finish + 1)
+    -- If the next byte is a UTF-8 continuation, the candidate ends inside a
+    -- code point. Back up to before its lead byte. This is a linear byte walk,
+    -- handles NUL, and avoids strchars/strcharpart rescanning the prefix.
+    while following and following >= 0x80 and following <= 0xBF do
+      finish = finish - 1
+      following = source:byte(finish + 1)
     end
-    chunks[#chunks + 1] = chunk
-    start = start + count
+    chunks[#chunks + 1] = source:sub(start, finish)
+    start = finish + 1
   end
   return chunks
 end

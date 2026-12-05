@@ -888,6 +888,7 @@ describe("conjure.source_context_request", function()
   it("round-trips a hostile source, cursor, and macro table", function()
     local source = 'quote" backslash\\ newline\ntab\tcontrol\1 cr\r\nmultibyte 日本語 😀 combining e'
       .. string.char(0xCC, 0x81)
+      .. string.char(0, 8, 12)
     local request = conjure.source_context_request(source, 12, 34, { defrule = "rule", defquery = "query" })
     local decoded, err = edn.decode(request)
     assert.is_nil(err)
@@ -920,14 +921,27 @@ describe("conjure.source_context_code", function()
     end
   end)
 
-  it("never splits a multibyte character", function()
-    local source = string.rep("日本語😀", 10000)
+  it("never splits a multibyte character or collapses its chunk count", function()
+    local source = string.rep("日本語😀", 15000)
     local chunks = conjure.source_chunks(source)
+    assert.are.same(7, #chunks)
     assert.are.same(source, table.concat(chunks))
     for _, chunk in ipairs(chunks) do
       assert.is_true(#chunk <= 30000)
       assert.truthy(vim.fn.strchars(chunk) > 0)
     end
+  end)
+
+  it("handles NUL and empty sources without Vim string APIs", function()
+    local source = "a\0" .. string.rep("日本語😀", 15000) .. "\0z"
+    local chunks = conjure.source_chunks(source)
+    assert.are.same(7, #chunks)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+    end
+    assert.are.same({}, conjure.source_chunks(""))
+    assert.truthy(conjure.source_context_code("", 1, 1, {}):find(":source (str )", 1, true))
   end)
 end)
 
@@ -938,7 +952,7 @@ describe("conjure.source_context", function()
       conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "bb" })
     end)
     assert.truthy(request:find(':source "x"', 1, true))
-    assert.is_nil(request:find("(:source (str", 1, true))
+    assert.is_nil(request:find(":source (str", 1, true))
   end)
 
   it("sends bounded literals over nrepl", function()
@@ -964,12 +978,39 @@ describe("conjure.source_context", function()
         { transport = "nrepl" }
       )
       assert.is_nil(got.result)
-      assert.truthy(got.err:find("source-context failed", 1, true))
+      assert.truthy(got.err:find("source request failed", 1, true))
       assert.is_nil(got.err:find(source, 1, true))
       assert.truthy(conjure.last_error.code:find("redacted", 1, true))
       assert.is_nil(conjure.last_error.code:find(source, 1, true))
       assert.is_nil(conjure.last_error.err:find(source, 1, true))
     end)
+  end)
+
+  it("redacts a synchronous eval throw from debug output and errors", function()
+    local source = "TOP-SECRET-SOURCE"
+    local logs = {}
+    local got
+    with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
+      with_restore(conjure, "last_error", nil, function()
+        stub_eval(function() error(source) end)
+        conjure.source_context(
+          source,
+          1,
+          1,
+          { defrule = "rule" },
+          function(result, err) got = { result = result, err = err } end,
+          { transport = "nrepl" }
+        )
+      end)
+    end)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("source request could not run", 1, true))
+    assert.is_nil(got.err:find(source, 1, true))
+    for _, line in ipairs(logs) do
+      assert.is_nil(line:find(source, 1, true))
+    end
+    assert.is_nil(conjure.last_error.code:find(source, 1, true))
+    assert.is_nil(conjure.last_error.err:find(source, 1, true))
   end)
 end)
 
@@ -1020,6 +1061,36 @@ describe("conjure.bb_source_context", function()
     assert.is_nil(got.err)
     assert.are.same("ns/rule", got.result.production)
     assert.are.same("Application", got.result.token)
+  end)
+
+  it("reports invalid response EDN", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({ code = 0, stdout = "{:broken", stderr = "" })
+          return {}
+        end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("invalid EDN", 1, true))
+  end)
+
+  it("reports a spawn failure", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function() error("spawn failed") end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("spawn failed", 1, true))
   end)
 
   it("reports a non-zero exit without the request", function()

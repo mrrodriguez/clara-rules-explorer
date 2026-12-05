@@ -87,14 +87,15 @@
    (s/optional-key :token) s/Str})
 
 (s/defschema NavigationContextError
-  "A failed navigation-context response. `->navigation-context` itself answers only
-   `:invalid-cursor` and `:unreadable-source`; a transport shell adds `:source-context-failed`
-   when the operation throws unexpectedly, so a bug cannot surface a source-bearing exception
-   message."
+  "A failed navigation-context response. `clara.explorer.server.source-context/->navigation-context`
+   itself answers only `:invalid-cursor` and `:unreadable-source`; a transport shell adds
+   `:source-context-failed` when the operation throws unexpectedly, so a bug cannot surface a
+   source-bearing exception message."
   {:error (s/enum :invalid-cursor :unreadable-source :source-context-failed)})
 
 (s/defschema NavigationContextResponse
-  "A `->navigation-context` result: a `NavigationContext` or a stable error code."
+  "A `clara.explorer.server.source-context/->navigation-context` result: a `NavigationContext`
+   or a stable error code."
   (s/conditional #(contains? % :error) NavigationContextError
                  #(not (contains? % :error)) NavigationContext))
 

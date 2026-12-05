@@ -1126,13 +1126,14 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
 
 (ert-deftest bb-source-context-uses-stdin-not-argv ()
   "The whole-buffer request must arrive on a stdin pipe; argv carries only the op flag."
-  (let (captured-command captured-connection captured-request)
+  (let (captured-command captured-connection captured-coding captured-request)
     (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
               ((symbol-function 'file-readable-p) (lambda (_f) t))
               ((symbol-function 'make-process)
                (lambda (&rest plist)
                  (setq captured-command (plist-get plist :command))
                  (setq captured-connection (plist-get plist :connection-type))
+                 (setq captured-coding (plist-get plist :coding))
                  (with-current-buffer (plist-get plist :buffer)
                    (insert "{:kind :rule}"))
                  'fake-process))
@@ -1147,12 +1148,16 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
                      (clara-explorer--bb-source-context "{:source \"…\"}"))))
     (should (equal '("bb" "/p/editor-client.bb" "--source-context") captured-command))
     (should (eq 'pipe captured-connection))
+    (should (eq 'utf-8-unix captured-coding))
     (should (equal "{:source \"…\"}" captured-request))))
 
 (ert-deftest source-context-request-round-trips-hostile-source ()
   "Quotes, backslashes, control characters, CRLF, and multibyte text survive EDN."
   (skip-unless (test-helper--parseedn-real-p))
-  (let* ((source (concat "quote\" backslash\\ newline\ntab\tcontrol\u0001 cr\r\n"
+  (let* ((print-escape-control-characters t)
+         (print-escape-nonascii t)
+         (source (concat "quote\" backslash\\ newline\ntab\tcontrol\u0001 cr\r\n"
+                         "nul\u0000 backspace\u0008 formfeed\u000c\n"
                          "multibyte 日本語 😀 combining e\u0301"))
          (request (clara-explorer--source-context-request source 12 34))
          (parsed (parseedn-read-str request))
@@ -1164,6 +1169,12 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
     (should (eq :rule (gethash "defrule" macros)))
     (should (eq :query (gethash "defquery" macros)))))
 
+(ert-deftest source-context-request-accepts-empty-source ()
+  (skip-unless (test-helper--parseedn-real-p))
+  (let ((parsed (parseedn-read-str
+                 (clara-explorer--source-context-request "" 1 1))))
+    (should (equal "" (gethash :source parsed)))))
+
 (defun clara-explorer-test--large-source (filler-lines)
   "A namespace with FILLER-LINES comment lines before one rule block.
 The trailing comment carries transfer-hostile text — quotes, backslashes,
@@ -1173,7 +1184,8 @@ the whole source survives encoding, not just the prefix the reader reaches."
           (mapconcat (lambda (i) (format ";; filler line %d" i))
                      (number-sequence 1 filler-lines) "\n")
           "\n(r/defrule target-rule\n  [?x <- Application]\n  => (insert! ?x))\n"
-          ";; hostile \"quote\" \\ backslash tab\t ctrl\u0001 日本語 😀\n"))
+          ";; hostile \"quote\" \\ backslash tab\t ctrl\u0001"
+          " nul\u0000 backspace\u0008 formfeed\u000c 日本語 😀\n"))
 
 (ert-deftest source-context-bb-answers-a-10k-line-source ()
   "A real 10K-line request through `bb editor-client.bb --source-context'."
@@ -1189,6 +1201,16 @@ the whole source survives encoding, not just the prefix the reader reaches."
     (should (equal "big.ns/target-rule" (gethash :production ctx)))
     (should (eq :lhs (gethash :side ctx)))
     (should (equal "Application" (gethash :token ctx)))))
+
+(ert-deftest source-context-code-chunks-multibyte-source-in-linear-count ()
+  "Multibyte input must not shrink every chunk to one character."
+  (let* ((source (apply #'concat (make-list 15000 "日本語😀")))
+         (chunks (clara-explorer--source-chunks source)))
+    (should (= 7 (length chunks)))
+    (should (equal source (apply #'concat chunks)))
+    (dolist (chunk chunks)
+      (should (<= (string-bytes chunk)
+                  clara-explorer--nrepl-source-chunk-bytes)))))
 
 (ert-deftest source-context-code-calls-the-client-fn ()
   (let ((code (clara-explorer--source-context-code "a\"b" 3 4)))
@@ -1227,6 +1249,16 @@ the whole source survives encoding, not just the prefix the reader reaches."
       (should (string-match-p (regexp-quote ":source (str \"x\")") nrepl-code))
       (should (eq t nrepl-redact)))))
 
+(ert-deftest source-context-forwards-connection-to-effective-transport ()
+  (let (seen-conn)
+    (cl-letf (((symbol-function 'clara-explorer--effective-transport)
+               (lambda (conn) (setq seen-conn conn) 'bb))
+              ((symbol-function 'clara-explorer--bb-source-context)
+               (lambda (_request) '(:bb t))))
+      (should (equal '(:bb t)
+                     (clara-explorer--source-context "x" 1 1 nil 'conn)))
+      (should (eq 'conn seen-conn)))))
+
 (ert-deftest source-context-nrepl-failure-redacts-the-source ()
   (let (messages)
     (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
@@ -1236,9 +1268,39 @@ the whole source survives encoding, not just the prefix the reader reaches."
                        "err" "boom TOP-SECRET-SOURCE")))
               ((symbol-function 'message)
                (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
-      (should-error (clara-explorer--source-context "TOP-SECRET-SOURCE" 1 1 'nrepl))
+      (let ((failure (should-error
+                      (clara-explorer--source-context "TOP-SECRET-SOURCE" 1 1 'nrepl))))
+        (should-not (string-match-p "TOP-SECRET-SOURCE"
+                                    (error-message-string failure))))
       (dolist (msg messages)
         (should-not (string-match-p "TOP-SECRET-SOURCE" msg))))))
+
+(ert-deftest bb-run-stdin-missing-script-allocates-no-temporary-buffers ()
+  (let (created)
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/missing/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) nil))
+              ((symbol-function 'generate-new-buffer)
+               (lambda (name)
+                   (let ((buffer (get-buffer-create name)))
+                     (push buffer created)
+                     buffer))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should (= 0 (length created)))
+      (dolist (buffer created)
+        (should-not (buffer-live-p buffer))))))
+
+(ert-deftest bb-run-stdin-send-failure-deletes-live-process ()
+  (let ((deleted nil))
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) t))
+              ((symbol-function 'make-process) (lambda (&rest _plist) 'fake-process))
+              ((symbol-function 'process-send-string)
+               (lambda (_process _request) (error "send failed")))
+              ((symbol-function 'process-live-p) (lambda (_process) t))
+              ((symbol-function 'delete-process)
+               (lambda (_process) (setq deleted t))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should deleted))))
 
 (ert-deftest bb-script-uses-captured-directory ()
   "`clara-explorer--bb-script' must not depend on the navigation-time buffer."
