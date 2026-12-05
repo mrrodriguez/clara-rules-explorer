@@ -207,7 +207,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-app-facts.AllGivenDocumentsMe-5i4flqd7",
-			"ids": [17],
+			"ids": [19],
 			"inserted-from": [
 				{
 					"facts": [
@@ -234,7 +234,7 @@
 									}
 								]
 							},
-							"id": 17,
+							"id": 19,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-collect-doc-meta-t1ktwuz1",
@@ -2650,6 +2650,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -2691,6 +2697,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -2781,6 +2793,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -2822,6 +2840,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -2910,6 +2934,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -2951,6 +2981,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3039,6 +3075,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3080,6 +3122,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3168,6 +3216,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3209,6 +3263,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3297,6 +3357,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3338,6 +3404,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3426,6 +3498,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3467,6 +3545,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3555,6 +3639,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3596,6 +3686,153 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+									"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"message": "All required documents found",
+								"status": "pass"
+							},
+							"id": 10,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-app-has-all-require-1fxufggi",
+									"name": "clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+									"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "query"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-retract-sta-hc4ev579",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-retract-stale-notice",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-denied-bkxk5om8",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-pending-lnczavqf",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan_app_facts",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3684,6 +3921,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3725,6 +3968,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3813,6 +4062,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3854,6 +4109,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -3946,6 +4207,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -3987,6 +4254,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -4075,6 +4348,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4116,6 +4395,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -4204,6 +4489,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4245,6 +4536,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -4333,6 +4630,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4374,6 +4677,12 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -4462,6 +4771,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4503,6 +4818,153 @@
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+									"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"message": "All required documents found",
+								"status": "pass"
+							},
+							"id": 10,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-app-has-all-require-1fxufggi",
+									"name": "clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+									"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "query"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-retract-sta-hc4ev579",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-retract-stale-notice",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-denied-bkxk5om8",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-pending-lnczavqf",
+									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "rule"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan_app_facts",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+									"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+									"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 									"ns": "clara.explorer.test.rules.loan-doc-rules",
 									"type": "rule"
 								},
@@ -4593,6 +5055,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4638,6 +5106,12 @@
 									"type": "rule"
 								},
 								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 									"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 									"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -4671,7 +5145,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-app-facts.FraudCheck-l3x8s9n4",
-			"ids": [13],
+			"ids": [14],
 			"inserted-from": [
 				{
 					"facts": [
@@ -4683,7 +5157,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 13,
+							"id": 14,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -4739,7 +5213,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 13,
+							"id": 14,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -4794,7 +5268,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 13,
+							"id": 14,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -4849,7 +5323,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 13,
+							"id": 14,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -4908,7 +5382,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 13,
+							"id": 14,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -5898,7 +6372,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-app-facts.IdentityCheck-s788pgmm",
-			"ids": [12],
+			"ids": [13],
 			"inserted-from": [
 				{
 					"facts": [
@@ -5910,7 +6384,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 12,
+							"id": 13,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -5966,7 +6440,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 12,
+							"id": 13,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -6021,7 +6495,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 12,
+							"id": 13,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -6076,7 +6550,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 12,
+							"id": 13,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -6135,7 +6609,7 @@
 								"message": null,
 								"status": "pass"
 							},
-							"id": 12,
+							"id": 13,
 							"inserted-from": [],
 							"is-root": true,
 							"matches-condition-of": [
@@ -6364,7 +6838,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6447,7 +6921,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6496,7 +6970,7 @@
 			],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-app-rules.ApplicationOutcome-5581t3ft",
-			"ids": [14],
+			"ids": [15],
 			"inserted-from": [
 				{
 					"facts": [
@@ -6535,7 +7009,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6620,7 +7094,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6703,7 +7177,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6791,7 +7265,7 @@
 								],
 								"status": "approved"
 							},
-							"id": 14,
+							"id": 15,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -6839,12 +7313,388 @@
 				}
 			]
 		},
+		"clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg": {
+			"blocking-candidate-of": [],
+			"blocks-condition-of": [],
+			"count": 1,
+			"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+			"ids": [16],
+			"inserted-from": [
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 16,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [],
+							"supports-results-of": [],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"matches-condition-of": [],
+			"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit",
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"supports-insertions-of": [],
+			"supports-results-of": []
+		},
+		"clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1": {
+			"blocking-candidate-of": [],
+			"blocks-condition-of": [],
+			"count": 1,
+			"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+			"ids": [12],
+			"inserted-from": [
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 12,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"matches-condition-of": [
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 12,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 12,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "query"
+				}
+			],
+			"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary",
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"supports-insertions-of": [
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 12,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"supports-results-of": [
+				{
+					"facts": [
+						{
+							"blocking-candidate-of": [],
+							"blocks-condition-of": [],
+							"data": {
+								"app-id": "app-1",
+								"status": "pass"
+							},
+							"id": 12,
+							"inserted-from": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+									"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"is-root": false,
+							"matches-condition-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								},
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"supports-insertions-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+									"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-doc-rules",
+									"type": "rule"
+								}
+							],
+							"supports-results-of": [
+								{
+									"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+									"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+									"ns": "clara.explorer.test.rules.loan-app-rules",
+									"type": "query"
+								}
+							],
+							"type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "query"
+				}
+			]
+		},
 		"clara.explorer.test.rules.loan-doc-rules.AllIdCardGivenDocum-sclvnog1": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-doc-rules.AllIdCardGivenDocum-sclvnog1",
-			"ids": [18],
+			"ids": [20],
 			"inserted-from": [
 				{
 					"facts": [
@@ -6860,7 +7710,7 @@
 									}
 								]
 							},
-							"id": 18,
+							"id": 20,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-collect-app-id-card-l2g2xv9f",
@@ -6898,7 +7748,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-doc-rules.AuditTrail-gcizek4k",
-			"ids": [19],
+			"ids": [21],
 			"inserted-from": [
 				{
 					"facts": [
@@ -6910,7 +7760,7 @@
 								"app-id": "app-1",
 								"timestamp": 1767225600000
 							},
-							"id": 19,
+							"id": 21,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
@@ -6948,7 +7798,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "clara.explorer.test.rules.loan-doc-rules.ComplianceReview-c7n3ao6o",
-			"ids": [20],
+			"ids": [22],
 			"inserted-from": [
 				{
 					"facts": [
@@ -6960,7 +7810,7 @@
 								"reviewer": "automated-review",
 								"status": "pass"
 							},
-							"id": 20,
+							"id": 22,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
@@ -6998,7 +7848,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "compliance-review-result-84o5ao5k",
-			"ids": [15],
+			"ids": [17],
 			"inserted-from": [
 				{
 					"facts": [
@@ -7010,7 +7860,7 @@
 								"reviewer": "metadata-review",
 								"status": "pass"
 							},
-							"id": 15,
+							"id": 17,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
@@ -7048,7 +7898,7 @@
 			"blocks-condition-of": [],
 			"count": 1,
 			"id": "digest-doc-meta-h7qkjgug",
-			"ids": [16],
+			"ids": [18],
 			"inserted-from": [
 				{
 					"facts": [
@@ -7056,7 +7906,7 @@
 							"blocking-candidate-of": [],
 							"blocks-condition-of": [],
 							"data": "#'clara.explorer.test.rules.loan-doc-rules/digest-doc-meta",
-							"id": 16,
+							"id": 18,
 							"inserted-from": [
 								{
 									"id": "clara.explorer.test.rules.loan-doc-rules-digest-doc-meta-rul-beccrr9b",
@@ -7565,7 +8415,7 @@
 		}
 	},
 	"fact-types": {
-		"total-count": 20,
+		"total-count": 22,
 		"types": [
 			{
 				"count": 1,
@@ -7617,9 +8467,21 @@
 			},
 			{
 				"count": 1,
+				"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+				"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit",
+				"ns": "clara.explorer.test.rules.loan-doc-rules"
+			},
+			{
+				"count": 1,
 				"id": "clara.explorer.test.rules.loan-doc-rules.ComplianceReview-c7n3ao6o",
 				"name": "clara.explorer.test.rules.loan_doc_rules.ComplianceReview",
 				"ns": "clara.explorer.test.rules.loan_doc_rules"
+			},
+			{
+				"count": 1,
+				"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+				"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary",
+				"ns": "clara.explorer.test.rules.loan-doc-rules"
 			},
 			{
 				"count": 1,
@@ -8234,6 +9096,12 @@
 					"type": "rule"
 				},
 				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
 					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 					"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -8275,6 +9143,12 @@
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 					"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 					"ns": "clara.explorer.test.rules.loan-doc-rules",
 					"type": "rule"
 				},
@@ -8337,46 +9211,53 @@
 			"blocks-condition-of": [],
 			"data": {
 				"app-id": "app-1",
-				"message": null,
 				"status": "pass"
 			},
 			"id": 12,
-			"inserted-from": [],
-			"is-root": true,
+			"inserted-from": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"is-root": false,
 			"matches-condition-of": [
 				{
-					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
-					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
-					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
 					"type": "rule"
 				},
 				{
-					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-denied-bkxk5om8",
-					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?",
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
 					"ns": "clara.explorer.test.rules.loan-app-rules",
-					"type": "rule"
-				},
-				{
-					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-pending-lnczavqf",
-					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?",
-					"ns": "clara.explorer.test.rules.loan-app-rules",
-					"type": "rule"
+					"type": "query"
 				}
 			],
-			"ns": "clara.explorer.test.rules.loan_app_facts",
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
 			"supports-insertions-of": [
 				{
-					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
-					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
-					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
 					"type": "rule"
 				}
 			],
-			"supports-results-of": [],
+			"supports-results-of": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "query"
+				}
+			],
 			"type": {
-				"id": "clara.explorer.test.rules.loan-app-facts.IdentityCheck-s788pgmm",
+				"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
 				"known": true,
-				"name": "clara.explorer.test.rules.loan_app_facts.IdentityCheck"
+				"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
 			}
 		},
 		"13": {
@@ -8421,12 +9302,59 @@
 			],
 			"supports-results-of": [],
 			"type": {
+				"id": "clara.explorer.test.rules.loan-app-facts.IdentityCheck-s788pgmm",
+				"known": true,
+				"name": "clara.explorer.test.rules.loan_app_facts.IdentityCheck"
+			}
+		},
+		"14": {
+			"blocking-candidate-of": [],
+			"blocks-condition-of": [],
+			"data": {
+				"app-id": "app-1",
+				"message": null,
+				"status": "pass"
+			},
+			"id": 14,
+			"inserted-from": [],
+			"is-root": true,
+			"matches-condition-of": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "rule"
+				},
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-denied-bkxk5om8",
+					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "rule"
+				},
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-pending-lnczavqf",
+					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "rule"
+				}
+			],
+			"ns": "clara.explorer.test.rules.loan_app_facts",
+			"supports-insertions-of": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "rule"
+				}
+			],
+			"supports-results-of": [],
+			"type": {
 				"id": "clara.explorer.test.rules.loan-app-facts.FraudCheck-l3x8s9n4",
 				"known": true,
 				"name": "clara.explorer.test.rules.loan_app_facts.FraudCheck"
 			}
 		},
-		"14": {
+		"15": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [
 				{
@@ -8461,7 +9389,7 @@
 				],
 				"status": "approved"
 			},
-			"id": 14,
+			"id": 15,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -8501,7 +9429,34 @@
 				"name": "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome"
 			}
 		},
-		"15": {
+		"16": {
+			"blocking-candidate-of": [],
+			"blocks-condition-of": [],
+			"data": {
+				"app-id": "app-1",
+				"status": "pass"
+			},
+			"id": 16,
+			"inserted-from": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"is-root": false,
+			"matches-condition-of": [],
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"supports-insertions-of": [],
+			"supports-results-of": [],
+			"type": {
+				"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+				"known": true,
+				"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"
+			}
+		},
+		"17": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": {
@@ -8509,7 +9464,7 @@
 				"reviewer": "metadata-review",
 				"status": "pass"
 			},
-			"id": 15,
+			"id": 17,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
@@ -8529,11 +9484,11 @@
 				"name": ":compliance-review-result"
 			}
 		},
-		"16": {
+		"18": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": "#'clara.explorer.test.rules.loan-doc-rules/digest-doc-meta",
-			"id": 16,
+			"id": 18,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-digest-doc-meta-rul-beccrr9b",
@@ -8553,7 +9508,7 @@
 				"name": ":digest-doc-meta"
 			}
 		},
-		"17": {
+		"19": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": {
@@ -8576,7 +9531,7 @@
 					}
 				]
 			},
-			"id": 17,
+			"id": 19,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-collect-doc-meta-t1ktwuz1",
@@ -8596,7 +9551,7 @@
 				"name": "clara.explorer.test.rules.loan_app_facts.AllGivenDocumentsMeta"
 			}
 		},
-		"18": {
+		"20": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": {
@@ -8608,7 +9563,7 @@
 					}
 				]
 			},
-			"id": 18,
+			"id": 20,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-collect-app-id-card-l2g2xv9f",
@@ -8628,7 +9583,7 @@
 				"name": "clara.explorer.test.rules.loan_doc_rules.AllIdCardGivenDocuments"
 			}
 		},
-		"19": {
+		"21": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": {
@@ -8636,7 +9591,7 @@
 				"app-id": "app-1",
 				"timestamp": 1767225600000
 			},
-			"id": 19,
+			"id": 21,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
@@ -8656,7 +9611,7 @@
 				"name": "clara.explorer.test.rules.loan_doc_rules.AuditTrail"
 			}
 		},
-		"20": {
+		"22": {
 			"blocking-candidate-of": [],
 			"blocks-condition-of": [],
 			"data": {
@@ -8664,7 +9619,7 @@
 				"reviewer": "automated-review",
 				"status": "pass"
 			},
-			"id": 20,
+			"id": 22,
 			"inserted-from": [
 				{
 					"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
@@ -8748,7 +9703,7 @@
 							],
 							"status": "approved"
 						},
-						"id": 14,
+						"id": 15,
 						"inserted-from": [
 							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -8786,6 +9741,75 @@
 							"id": "clara.explorer.test.rules.loan-app-rules.ApplicationOutcome-5581t3ft",
 							"known": true,
 							"name": "clara.explorer.test.rules.loan_app_rules.ApplicationOutcome"
+						}
+					}
+				}
+			]
+		},
+		"clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj": {
+			"matches": [
+				{
+					"bindings": [
+						{
+							"?app-id": "app-1",
+							"?summary": {
+								"app-id": "app-1",
+								"status": "pass"
+							}
+						}
+					],
+					"fact": {
+						"blocking-candidate-of": [],
+						"blocks-condition-of": [],
+						"data": {
+							"app-id": "app-1",
+							"status": "pass"
+						},
+						"id": 12,
+						"inserted-from": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							}
+						],
+						"is-root": false,
+						"matches-condition-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+								"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+								"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "query"
+							}
+						],
+						"ns": "clara.explorer.test.rules.loan-doc-rules",
+						"supports-insertions-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+								"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							}
+						],
+						"supports-results-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+								"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "query"
+							}
+						],
+						"type": {
+							"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+							"known": true,
+							"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
 						}
 					}
 				}
@@ -8860,6 +9884,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -8901,6 +9931,12 @@
 							{
 								"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 								"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 								"ns": "clara.explorer.test.rules.loan-doc-rules",
 								"type": "rule"
 							},
@@ -8971,7 +10007,7 @@
 						],
 						"status": "approved"
 					},
-					"id": 14,
+					"id": 15,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
@@ -9199,6 +10235,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -9244,6 +10286,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -9279,7 +10327,7 @@
 							"message": null,
 							"status": "pass"
 						},
-						"id": 12,
+						"id": 13,
 						"inserted-from": [],
 						"is-root": true,
 						"matches-condition-of": [
@@ -9333,7 +10381,7 @@
 							"message": null,
 							"status": "pass"
 						},
-						"id": 13,
+						"id": 14,
 						"inserted-from": [],
 						"is-root": true,
 						"matches-condition-of": [
@@ -9441,6 +10489,12 @@
 							"type": "rule"
 						},
 						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+							"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						},
+						{
 							"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 							"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 							"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -9482,6 +10536,12 @@
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 							"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						},
+						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+							"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 							"ns": "clara.explorer.test.rules.loan-doc-rules",
 							"type": "rule"
 						},
@@ -10538,7 +11598,7 @@
 							}
 						]
 					},
-					"id": 18,
+					"id": 20,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-collect-app-id-card-l2g2xv9f",
@@ -11023,7 +12083,7 @@
 							}
 						]
 					},
-					"id": 17,
+					"id": 19,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-collect-doc-meta-t1ktwuz1",
@@ -11468,7 +12528,7 @@
 					"blocking-candidate-of": [],
 					"blocks-condition-of": [],
 					"data": "#'clara.explorer.test.rules.loan-doc-rules/digest-doc-meta",
-					"id": 16,
+					"id": 18,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-digest-doc-meta-rul-beccrr9b",
@@ -11591,6 +12651,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11636,6 +12702,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11673,7 +12745,7 @@
 						"app-id": "app-1",
 						"timestamp": 1767225600000
 					},
-					"id": 19,
+					"id": 21,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
@@ -11757,6 +12829,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11802,6 +12880,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11835,7 +12919,7 @@
 						"reviewer": "metadata-review",
 						"status": "pass"
 					},
-					"id": 15,
+					"id": 17,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
@@ -11919,6 +13003,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11964,6 +13054,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -11997,7 +13093,7 @@
 						"reviewer": "automated-review",
 						"status": "pass"
 					},
-					"id": 20,
+					"id": 22,
 					"inserted-from": [
 						{
 							"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
@@ -12081,6 +13177,12 @@
 								"type": "rule"
 							},
 							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
 								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 								"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -12122,6 +13224,12 @@
 							{
 								"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
 								"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 								"ns": "clara.explorer.test.rules.loan-doc-rules",
 								"type": "rule"
 							},
@@ -12195,6 +13303,304 @@
 				}
 			],
 			"matches": []
+		},
+		"clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq": {
+			"inserted-facts": [
+				{
+					"blocking-candidate-of": [],
+					"blocks-condition-of": [],
+					"data": {
+						"app-id": "app-1",
+						"status": "pass"
+					},
+					"id": 16,
+					"inserted-from": [
+						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+							"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						}
+					],
+					"is-root": false,
+					"matches-condition-of": [],
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"supports-insertions-of": [],
+					"supports-results-of": [],
+					"type": {
+						"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+						"known": true,
+						"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"
+					}
+				}
+			],
+			"matches": [
+				{
+					"bindings": [
+						{
+							"?summary": {
+								"app-id": "app-1",
+								"status": "pass"
+							}
+						}
+					],
+					"fact": {
+						"blocking-candidate-of": [],
+						"blocks-condition-of": [],
+						"data": {
+							"app-id": "app-1",
+							"status": "pass"
+						},
+						"id": 12,
+						"inserted-from": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							}
+						],
+						"is-root": false,
+						"matches-condition-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+								"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+								"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "query"
+							}
+						],
+						"ns": "clara.explorer.test.rules.loan-doc-rules",
+						"supports-insertions-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+								"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							}
+						],
+						"supports-results-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+								"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "query"
+							}
+						],
+						"type": {
+							"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+							"known": true,
+							"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+						}
+					}
+				}
+			]
+		},
+		"clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl": {
+			"inserted-facts": [
+				{
+					"blocking-candidate-of": [],
+					"blocks-condition-of": [],
+					"data": {
+						"app-id": "app-1",
+						"status": "pass"
+					},
+					"id": 12,
+					"inserted-from": [
+						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+							"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						}
+					],
+					"is-root": false,
+					"matches-condition-of": [
+						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+							"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						},
+						{
+							"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+							"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+							"ns": "clara.explorer.test.rules.loan-app-rules",
+							"type": "query"
+						}
+					],
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"supports-insertions-of": [
+						{
+							"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+							"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+							"ns": "clara.explorer.test.rules.loan-doc-rules",
+							"type": "rule"
+						}
+					],
+					"supports-results-of": [
+						{
+							"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+							"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+							"ns": "clara.explorer.test.rules.loan-app-rules",
+							"type": "query"
+						}
+					],
+					"type": {
+						"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+						"known": true,
+						"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+					}
+				}
+			],
+			"matches": [
+				{
+					"bindings": [
+						{
+							"?app-id": "app-1",
+							"?status": "pass"
+						}
+					],
+					"fact": {
+						"blocking-candidate-of": [],
+						"blocks-condition-of": [],
+						"data": {
+							"app-id": "app-1",
+							"message": "All required documents found",
+							"status": "pass"
+						},
+						"id": 10,
+						"inserted-from": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-app-has-all-require-1fxufggi",
+								"name": "clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							}
+						],
+						"is-root": false,
+						"matches-condition-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+								"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "query"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-retract-sta-hc4ev579",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-retract-stale-notice",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+								"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-denied-bkxk5om8",
+								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-denied?",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-pending-lnczavqf",
+								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-pending?",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "rule"
+							}
+						],
+						"ns": "clara.explorer.test.rules.loan_app_facts",
+						"supports-insertions-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-p70cmhrc",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-review",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-comp-ai2s224a",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-compliance-metadata",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-dynamic-insert-audi-qwv47w4g",
+								"name": "clara.explorer.test.rules.loan-doc-rules/dynamic-insert-audit-trail",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-check-count-q1svbgsf",
+								"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+								"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "rule"
+							},
+							{
+								"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
+								"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
+								"ns": "clara.explorer.test.rules.loan-app-rules",
+								"type": "rule"
+							}
+						],
+						"supports-results-of": [
+							{
+								"id": "clara.explorer.test.rules.loan-doc-rules-find-document-check-3e151gkt",
+								"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
+								"ns": "clara.explorer.test.rules.loan-doc-rules",
+								"type": "query"
+							}
+						],
+						"type": {
+							"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+							"known": true,
+							"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+						}
+					}
+				}
+			]
 		}
 	}
 }

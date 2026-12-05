@@ -937,6 +937,12 @@
 					"type": "rule"
 				},
 				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				},
+				{
 					"id": "clara.explorer.test.rules.loan-app-rules-app-outcome-approve-9ufw452t",
 					"name": "clara.explorer.test.rules.loan-app-rules/app-outcome-approved?",
 					"ns": "clara.explorer.test.rules.loan-app-rules",
@@ -1313,6 +1319,56 @@
 			],
 			"name": ":doc-check-count-satisfies-min",
 			"ns": null,
+			"retracted-by-rules": [],
+			"used-by-queries": [],
+			"used-by-rules": []
+		},
+		{
+			"ancestors": [],
+			"descendants": [],
+			"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+			"inserted-by-rules": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary",
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"retracted-by-rules": [],
+			"used-by-queries": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "query"
+				}
+			],
+			"used-by-rules": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			]
+		},
+		{
+			"ancestors": [],
+			"descendants": [],
+			"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+			"inserted-by-rules": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit",
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
 			"retracted-by-rules": [],
 			"used-by-queries": [],
 			"used-by-rules": []
@@ -4215,6 +4271,61 @@
 					"type": "rule"
 				}
 			]
+		},
+		{
+			"doc": null,
+			"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+			"lhs": [
+				{
+					"args": "[\n{:keys [app-id]}\n]",
+					"bindings": {
+						"binding-keys": [],
+						"new-bindings": ["?app-id"]
+					},
+					"constraints": "[\n(= ?app-id app-id)\n]",
+					"fact-binding": "?summary",
+					"type": {
+						"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+						"known": true,
+						"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+					}
+				}
+			],
+			"lhs-form": "[:?summary\n <-\n :clara.explorer.test.rules.loan-doc-rules/doc-verification-summary\n [{:keys [app-id]}]\n (= ?app-id app-id)]\n",
+			"lhs-types": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+					"known": true,
+					"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+				}
+			],
+			"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+			"notes": null,
+			"ns": "clara.explorer.test.rules.loan-app-rules",
+			"params": ["?app-id"],
+			"props": {},
+			"upstream": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			]
 		}
 	],
 	"rules": [
@@ -5214,6 +5325,26 @@
 					"name": "clara.explorer.test.rules.loan-doc-rules/find-document-check",
 					"ns": "clara.explorer.test.rules.loan-doc-rules",
 					"type": "query"
+				},
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
 				}
 			],
 			"dynamic-insert-types-detected": {
@@ -5972,6 +6103,229 @@
 						}
 					],
 					"name": "clara.explorer.test.rules.loan-doc-rules/doc-check-count",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			]
+		},
+		{
+			"doc": null,
+			"downstream": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-rules-find-doc-verificati-g98y58gj",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-app-rules/find-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-app-rules",
+					"type": "query"
+				},
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			],
+			"dynamic-insert-types-detected": {
+				"callsites": [
+					{
+						"filename": "clara/explorer/test/rules/loan_doc_rules.clj",
+						"ns": "clara.explorer.test.rules.loan-doc-rules",
+						"provenance-chain": [
+							{
+								"label": "rule",
+								"sym": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification"
+							},
+							{
+								"label": "boundary",
+								"sym": "clara.rules/insert!"
+							}
+						],
+						"source-str": "(with-meta {:app-id ?app-id, :status ?status} {:type :clara.explorer.test.rules.loan-doc-rules/doc-verification-summary})",
+						"status": "none",
+						"via": {
+							"boundary-in-var": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+							"boundary-var-name-sym": "clara.rules/insert!"
+						}
+					}
+				],
+				"resolution": "none"
+			},
+			"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+			"insert-types": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+					"known": true,
+					"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+				}
+			],
+			"lhs": [
+				{
+					"bindings": {
+						"binding-keys": [],
+						"new-bindings": ["?app-id", "?status"]
+					},
+					"constraints": "[\n(= ?app-id app-id)\n\n(= ?status status)\n]",
+					"type": {
+						"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+						"known": true,
+						"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+					}
+				}
+			],
+			"lhs-form": "[clara.explorer.test.rules.loan_app_facts.DocumentCheck\n (= ?app-id app-id)\n (= ?status status)]\n",
+			"lhs-types": [
+				{
+					"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+					"known": true,
+					"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+				}
+			],
+			"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
+			"notes": null,
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"props": {
+				"insert-types": ["clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"]
+			},
+			"retract-types": [],
+			"rhs-form": "(do\n (r/insert!\n  (with-meta\n   {:app-id ?app-id, :status ?status}\n   {:type\n    :clara.explorer.test.rules.loan-doc-rules/doc-verification-summary})))\n",
+			"sink-rule": false,
+			"source-rule": false,
+			"upstream": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-app-has-all-require-1fxufggi",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-app-facts.DocumentCheck-n1ok3nmk",
+								"known": true,
+								"name": "clara.explorer.test.rules.loan_app_facts.DocumentCheck"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-doc-rules/app-has-all-required-docs",
+					"ns": "clara.explorer.test.rules.loan-doc-rules",
+					"type": "rule"
+				}
+			]
+		},
+		{
+			"doc": null,
+			"dynamic-insert-types-detected": {
+				"callsites": [
+					{
+						"filename": "clara/explorer/test/rules/loan_doc_rules.clj",
+						"ns": "clara.explorer.test.rules.loan-doc-rules",
+						"provenance-chain": [
+							{
+								"label": "rule",
+								"sym": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary"
+							},
+							{
+								"label": "boundary",
+								"sym": "clara.rules/insert!"
+							}
+						],
+						"source-str": "(with-meta {:app-id (:app-id ?summary), :status (:status ?summary)} {:type :clara.explorer.test.rules.loan-doc-rules/doc-verification-audit})",
+						"status": "none",
+						"via": {
+							"boundary-in-var": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+							"boundary-var-name-sym": "clara.rules/insert!"
+						}
+					}
+				],
+				"resolution": "none"
+			},
+			"id": "clara.explorer.test.rules.loan-doc-rules-record-doc-verifica-98hnhasq",
+			"insert-types": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-au-eprslmeg",
+					"known": true,
+					"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"
+				}
+			],
+			"lhs": [
+				{
+					"bindings": {
+						"binding-keys": [],
+						"new-bindings": []
+					},
+					"constraints": "[\n]",
+					"fact-binding": "?summary",
+					"type": {
+						"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+						"known": true,
+						"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+					}
+				}
+			],
+			"lhs-form": "[:?summary\n <-\n :clara.explorer.test.rules.loan-doc-rules/doc-verification-summary]\n",
+			"lhs-types": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+					"known": true,
+					"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+				}
+			],
+			"name": "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary",
+			"notes": null,
+			"ns": "clara.explorer.test.rules.loan-doc-rules",
+			"props": {
+				"insert-types": ["clara.explorer.test.rules.loan-doc-rules/doc-verification-audit"]
+			},
+			"retract-types": [],
+			"rhs-form": "(do\n (r/insert!\n  (with-meta\n   {:app-id (:app-id ?summary), :status (:status ?summary)}\n   {:type\n    :clara.explorer.test.rules.loan-doc-rules/doc-verification-audit})))\n",
+			"sink-rule": true,
+			"source-rule": false,
+			"upstream": [
+				{
+					"id": "clara.explorer.test.rules.loan-doc-rules-summarize-doc-verif-n6say3yl",
+					"match": [
+						{
+							"consumer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							},
+							"producer-type": {
+								"id": "clara.explorer.test.rules.loan-doc-rules-doc-verification-su-83tu63h1",
+								"known": true,
+								"name": ":clara.explorer.test.rules.loan-doc-rules/doc-verification-summary"
+							}
+						}
+					],
+					"name": "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification",
 					"ns": "clara.explorer.test.rules.loan-doc-rules",
 					"type": "rule"
 				}
@@ -6902,9 +7256,9 @@
 		}
 	],
 	"summary": {
-		"fact-type-count": 37,
-		"query-count": 2,
-		"rule-count": 19,
+		"fact-type-count": 39,
+		"query-count": 3,
+		"rule-count": 21,
 		"working-memory-available": true
 	}
 }

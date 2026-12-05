@@ -145,9 +145,79 @@ describe("jump.ns_name_from_text", function()
     function() assert.are.same("my.ns", jump.ns_name_from_text(";; (ns old.ns)\n(ns my.ns)")) end
   )
 
+  it(
+    "reads a `clojure.core/ns` form",
+    function() assert.are.same("my.ns", jump.ns_name_from_text("(clojure.core/ns my.ns)")) end
+  )
+
   it("returns nil when there is no ns form", function()
     assert.is_nil(jump.ns_name_from_text("(+ 1 2)"))
     assert.is_nil(jump.ns_name_from_text(nil))
+  end)
+end)
+
+describe("jump.ns_form_from_text", function()
+  it("V5 — keeps metadata, docstring, requires, and reader conditionals as written", function()
+    local text = table.concat({
+      ";; header",
+      "(ns ^:no-doc my.ns",
+      '  "A docstring with a ; semi and a ( paren."',
+      "  (:require [a.b :as ab]",
+      "            #?(:clj [c.d :as cd] :cljs [e.f :as cd]))",
+      "  (:import (java.util Date)))",
+      "",
+      "(defn f [] 1)",
+    }, "\n")
+    assert.are.same(
+      table.concat({
+        "(ns ^:no-doc my.ns",
+        '  "A docstring with a ; semi and a ( paren."',
+        "  (:require [a.b :as ab]",
+        "            #?(:clj [c.d :as cd] :cljs [e.f :as cd]))",
+        "  (:import (java.util Date)))",
+      }, "\n"),
+      jump.ns_form_from_text(text)
+    )
+  end)
+
+  it(
+    "skips a commented-out ns form",
+    function() assert.are.same("(ns my.ns)", jump.ns_form_from_text(";; (ns old.ns)\n(ns my.ns)\n(def x 1)")) end
+  )
+
+  it("reads an indented and a `clojure.core/ns` header", function()
+    assert.are.same("(ns my.ns)", jump.ns_form_from_text("  (ns my.ns)\n(def x 1)"))
+    assert.are.same("(clojure.core/ns my.ns)", jump.ns_form_from_text("(clojure.core/ns my.ns)"))
+  end)
+
+  it("rejects a match inside a string, a comment, or a nested form", function()
+    local text = table.concat({
+      '"not an ns:',
+      '  (ns fake.ns)"',
+      ";; (ns also.fake)",
+      "(comment (ns nested.ns))",
+      "(ns real.ns)",
+    }, "\n")
+    assert.are.same("(ns real.ns)", jump.ns_form_from_text(text))
+    assert.is_nil(jump.ns_form_from_text('"only a string: (ns fake.ns)"'))
+    assert.is_nil(jump.ns_form_from_text("(comment (ns nested.ns))"))
+  end)
+
+  it(
+    "returns nil for an unclosed form",
+    function() assert.is_nil(jump.ns_form_from_text("(ns unclosed.ns (:require [a.b :as b])")) end
+  )
+
+  it("returns nil when there is no ns form", function()
+    assert.is_nil(jump.ns_form_from_text("(+ 1 2)"))
+    assert.is_nil(jump.ns_form_from_text(nil))
+  end)
+
+  it("returns the full form text of a buffer", function()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "(ns my.ns)", "(defn f [] 1)" })
+    assert.are.same("(ns my.ns)", jump.ns_form_of_buffer(buf))
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
 
@@ -189,6 +259,38 @@ describe("jump.locate", function()
     assert.is_false(evaluated)
     assert.is_nil(reason)
     assert.are.same({ path = file }, location)
+  end)
+
+  it("offline, derives the default source root from the origin buffer's project", function()
+    local root = scratch("offline-root/checkouts")
+    local project = root .. "/project-a"
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local origin_path = write_file(project .. "/src/other_app/core.clj", { "(ns other-app.core)" })
+    local target_path = write_file(project .. "/src/my_app/rules.clj", {
+      "(ns my-app.rules)",
+      "(r/defrule my-rule [A] => 1)",
+    })
+    local target = { name = "my-app.rules/my-rule", ns = "my-app.rules" }
+    -- The origin visits a *different* file, so the open-buffer step cannot answer
+    -- and the source-root walk has to find the target on its own.
+    local origin = buffer_visiting(origin_path, { "(ns other-app.core)" })
+    vim.api.nvim_set_current_buf(origin)
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(vim.g, "clara_explorer_source_roots", nil, function()
+        with_restore(jump, "project_dir_cache", nil, function()
+          local location, reason
+          jump.locate(target, {}, function(loc, why)
+            location, reason = loc, why
+          end)
+          assert.is_nil(reason)
+          assert.are.same({ path = target_path }, location)
+          local explicit
+          jump.locate(target, { origin_bufnr = origin }, function(loc) explicit = loc end)
+          assert.are.same({ path = target_path }, explicit, "an explicit origin answers the same")
+        end)
+      end)
+    end)
+    vim.api.nvim_buf_delete(origin, { force = true })
   end)
 
   it("J3 uses an open buffer whose ns form names the namespace when the REPL fails", function()
@@ -279,6 +381,66 @@ describe("jump.locate", function()
   it("reports a missing target", function()
     local _, reason = locate(nil, function() end)
     assert.truthy(reason:find("cannot resolve source", 1, true))
+  end)
+end)
+
+describe("jump.project_dir", function()
+  it("offline, falls back to the origin buffer's project root, even for a named non-file buffer", function()
+    local project = scratch("project-dir/proj")
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local path = write_file(project .. "/src/my/ns.clj", { "(ns my.ns)" })
+    local buf = buffer_visiting(path, { "(ns my.ns)" })
+    -- `buffer_visiting` makes a `nofile` buffer.  `vim.fs.root` answers the
+    -- process cwd for such a buffer, so its own path has to be used.
+    assert.are.same("nofile", vim.bo[buf].buftype)
+    with_restore(jump, "project_dir_cache", nil, function()
+      local got
+      jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) got = dir end)
+      assert.are.same(project, got)
+    end)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("returns nil for unnamed and URI buffers instead of resolving against process cwd", function()
+    local names = { "", "clara-explorer://provenance", "zipfile:///repo/lib.jar::my/ns.clj", "term://.//1:sh" }
+    for _, name in ipairs(names) do
+      local buf = vim.api.nvim_create_buf(false, true)
+      if name ~= "" then vim.api.nvim_buf_set_name(buf, name) end
+      with_restore(jump, "project_dir_cache", nil, function()
+        local got = "unset"
+        jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) got = dir end)
+        assert.is_nil(got, name)
+      end)
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end)
+
+  it("caches the REPL's answer while connected, and ignores a stale cache once disconnected", function()
+    local project = scratch("project-dir/offline-after-cache")
+    write_file(project .. "/deps.edn", { "{:deps {}}" })
+    local path = write_file(project .. "/src/my/ns.clj", { "(ns my.ns)" })
+    local buf = buffer_visiting(path, { "(ns my.ns)" })
+    local asked = 0
+    with_restore(jump, "project_dir_cache", nil, function()
+      with_restore(conjure, "connected", function() return true end, function()
+        jump.project_dir(0, function(opts)
+          asked = asked + 1
+          opts.on_value([["/repl/project"]])
+        end, function(dir) assert.are.same("/repl/project", dir) end)
+        jump.project_dir(
+          0,
+          function() error("must use the cache") end,
+          function(dir) assert.are.same("/repl/project", dir) end
+        )
+      end)
+      with_restore(conjure, "connected", function() return false end, function()
+        local offline_dir
+        jump.project_dir(buf, function(opts) opts.on_error("no repl") end, function(dir) offline_dir = dir end)
+        assert.are.same(project, offline_dir)
+      end)
+    end)
+    assert.are.same(1, asked)
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
 
@@ -374,6 +536,32 @@ describe("jump.show", function()
     )
     assert.are.same(win_a, vim.api.nvim_get_current_win())
     assert.are.same({ 2, 0 }, vim.api.nvim_win_get_cursor(0))
+    vim.cmd("only")
+  end)
+
+  it("opens an unvisited file in the current window unless keep_window preserves a split", function()
+    local a, win_a = two_windows("j-split")
+    local win_b = vim.api.nvim_get_current_win()
+    local extra = scratch("j-split-targets")
+    local c = write_file(extra .. "/c.clj", { "(ns c)", "(r/defrule rule-c [A] => 1)" })
+    with_restore(
+      vim,
+      "notify",
+      function() end,
+      function() jump.show({ path = c, line = 2 }, { name = "c/rule-c", ns = "c" }) end
+    )
+    assert.are.same(win_b, vim.api.nvim_get_current_win(), "navigate stays in the current split")
+    assert.are.same(a, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_a)), "neighbor split is untouched")
+
+    local d = write_file(extra .. "/d.clj", { "(ns d)", "(r/defrule rule-d [A] => 1)" })
+    with_restore(
+      vim,
+      "notify",
+      function() end,
+      function() jump.show({ path = d, line = 2 }, { name = "d/rule-d", ns = "d" }, { keep_window = true }) end
+    )
+    assert.are.same(win_a, vim.api.nvim_get_current_win(), "keep_window opens in the previous window")
+    assert.are.same(c, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_b)), "the view split stays in place")
     vim.cmd("only")
   end)
 

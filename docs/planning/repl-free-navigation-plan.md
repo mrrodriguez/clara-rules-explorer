@@ -1,14 +1,9 @@
 # Plan: REPL-free navigation (static token resolution)
 
-Status: **phase 0 (tuple-token correctness on the existing paths) is complete
-on the `fact-type-provenance` branch, including Z7's isolated-registry parity
-test. The offline feature itself is planned, not started.** Builds on the
-`fact-type-provenance` branch:
-[`fact-type-provenance-progress.md`](./fact-type-provenance-progress.md) (backend
-and Emacs semantics) and
-[`fact-type-provenance-nvim-progress.md`](./fact-type-provenance-nvim-progress.md)
-(Neovim). This is the "REPL-free bb token resolution" item deferred in §10 of
-the first.
+Status: **implemented** — see its log,
+[`repl-free-navigation-progress.md`](./repl-free-navigation-progress.md), for the decisions taken,
+what landed per step, the deviations, and the verification. Phase 0 (tuple-token correctness on the
+existing paths) landed earlier, including the isolated-registry parity test for a resolved tuple.
 
 ## 1. Goal
 
@@ -29,10 +24,9 @@ static resolution only fills in what the REPL could not resolve.
   created outside the `ns` form.
 
 Phase 0 first fixes existing tuple-token bugs on the REPL path (§3.1), so the
-primary path is correct before the fallback is built. **Phase 0 has landed** on
-the `fact-type-provenance` branch as an independently useful correctness slice.
-Z7 uses a temporary one-unit registry to compare bb and JVM answers for navigate
-and provenance in both directions; the remaining phases are still to do.
+primary path is correct before the fallback is built. **Phase 0 has landed** as
+an independently useful correctness slice. A temporary one-unit registry
+compares bb and JVM answers for navigate and provenance in both directions.
 
 ## 2. Where things stand
 
@@ -117,14 +111,19 @@ cannot answer it, but the `ns` form can.
 
 ### 3.3 Static resolver
 
-A new bb-loaded namespace, `clara.explorer.server.ns-form`, kept in `server.*`
-with the other editor-facing namespaces and carrying the
-`:clara-rules-explorer/bb-loaded` marker that `navigate` uses. Its docstring
-opens with the contrast to `clara.explorer.ns-deps`: this one reads the static
-`(ns …)` **text** an editor sends, while `ns-deps` reads dependencies from a live
-`Namespace` object. (The phase-0 `::` scanner already lives in
-`clara.explorer.server.tokens`; this namespace adds the `ns`-form parsing and
-expansion on top.)
+Two namespaces, both bb-loaded (`:clara-rules-explorer/bb-loaded`), both pure:
+
+- `clara.explorer.ns-form-reader` — the `(ns …)` **grammar**, parsed once. It is shared with the
+  analyzer's static `:ns-deps` path (`clara.explorer.ns-deps/parse-ns-source`), which had already
+  grown its own source-text parser for the same grammar; two copies would have drifted (they
+  already had: the older one read symbol sub-specs in a prefix list, the new one did not). The
+  reader is policy-free — text in, data out; it never loads a namespace or expands a refer-all.
+- `clara.explorer.server.ns-form`, kept in `server.*` with the other editor-facing namespaces —
+  the **resolution projection** of that model, plus `::` expansion and runtime decoration. Its
+  docstring contrasts it with `clara.explorer.ns-deps`: same grammar, different projection and
+  policy — this one keeps `:refer :all` as namespace names (offline there is no live namespace to
+  expand, and the analysis is the symbol table), while `ns-deps` expands it against the required
+  namespace's publics. (The phase-0 `::` scanner lives in `clara.explorer.server.tokens`.)
 
 It is pure: it takes text and the analysis, never touches the filesystem, and
 loads nothing.
@@ -145,15 +144,21 @@ The post-phase-0 direction is to let the real reader do the work:
 
 - Parse the `ns` form first (below), including `:as` / `:as-alias` aliases.
 - Create a uniquely named sentinel namespace and, because `alias` requires its
-  target to exist, create empty namespaces for each alias target; register the
-  aliases.
+  target to exist, one empty **placeholder** namespace per alias target — not a
+  namespace named after the buffer's text, which could be a real namespace (and
+  creating or removing it would reach outside the call). Register the aliases
+  against the placeholders.
 - Read the token with `*ns*` bound to the sentinel namespace. `::alias/kw`
-  resolves through the alias to its target directly; `::kw` resolves to
+  resolves through the alias to its placeholder; `::kw` resolves to
   `:<sentinel>/kw`.
-- Walk the read form and replace the sentinel namespace qualifier with the
-  buffer's real namespace (the sentinel name is unique, so the replacement is
-  unambiguous), then print with `pr-str` to match the serializer.
-- Remove the temporary namespaces.
+- Walk the read form and replace each sentinel/placeholder qualifier with the
+  name it stands for — the buffer's real namespace, or the alias's real target
+  (each generated name is unique, so the replacement is unambiguous) — then
+  print with `pr-str` to match the serializer.
+- Remove the tmp-ns namespaces. Every one is named
+  `clara.explorer.internal.generated.__…__` (e.g. `…__ns-form-sentinel-3__`,
+  `…__alias-target-4__`, `…__default-imports__`), so a tmp-ns can never collide
+  with a real namespace, including one this project adds later.
 
 This uses the reader's own string/character/number handling and its alias
 resolution, so no tokenizer is needed and `::alias/thing` works whenever the
@@ -190,7 +195,17 @@ through as today.
 
 1. `:import`;
 2. a record in the same namespace, `<munged-ns>.Foo`;
-3. `java.lang.Foo`.
+3. a class the namespace has **by default**, i.e. without an `:import` clause —
+   `java.lang.*` plus the handful the runtime adds (`java.math.BigDecimal` /
+   `BigInteger`, `clojure.lang.Compiler`) — then a literal `java.lang.Foo` as the
+   last resort.
+
+The default set is derived from a tmp-ns (`ns-imports` of a freshly
+created one) rather than from `clojure.lang.RT/DEFAULT_IMPORTS`, which is a JVM
+static field babashka does not expose; each runtime then uses exactly the
+defaults its own namespaces resolve. That matters: the REPL path resolves these
+through `ns-resolve`, so a static path that only knew `java.lang` would silently
+lose `BigDecimal`.
 
 `refer` never brings in classes, so `:refer :all` plays no part here.
 
@@ -304,13 +319,13 @@ Kept separate so the main work starts without tuples.
 | --- | --- | --- | --- |
 | 0 | Phase 0: tuple-token fixes on the existing paths (§3.1), plus the shared `::` scanner they use | `editor-resolve-form.clj`, `client.clj`, `bin/editor-client.bb`, `server/tokens.clj` (scanner) | Z-matrix green; JVM sync test green; both editors' suites unchanged |
 | 1 | Settle §6's open decisions | this doc | answers recorded here |
-| 2 | Static resolver: `ns` form parsing, whole-token keywords, classes, constructors | `server/ns_form.clj` + test | S-matrix green on the JVM; the namespace loads under bb |
+| 2 | Static resolver: `ns` form parsing, whole-token keywords, classes, constructors | `ns_form_reader.clj` (shared grammar, also used by `ns_deps.clj`) + `server/ns_form.clj` + tests | S-matrix green on the JVM; both namespaces load under bb |
 | 3 | Contract and runtime wiring | `schema.clj` (`:ns-form`), `navigate.clj` (decorated runtime), `client.clj`, `bin/editor-client.bb` | N-matrix green; `client_test` covers an unloaded namespace on the JVM |
 | 4 | Emacs offline mode | `editor/emacs/clara-explorer.el` | E-matrix green, both tiers + `make check-elisp` |
 | 5 | Neovim offline mode | `editor/neovim/lua/clara-explorer/{init,provenance,conjure,jump}.lua` | V-matrix green, `make check` |
 | 6 | bb/JVM parity | `explorer/test/.../artifacts/editor_client_bb_test.clj` | B-matrix green |
 | 7 | Tuple tokens in static resolution (§3.7) | `server/ns_form.clj`, tests in every layer | T-matrix green |
-| 8 | Docs | `docs/explorer-editor-navigation*.md`, `editor/AGENTS.md`, progress §10, both editors' settings docs | "REPL optional over bb" documented, with the §1 support levels |
+| 8 | Docs | `docs/explorer-editor-navigation*.md`, `editor/AGENTS.md`, both editors' settings docs | "REPL optional over bb" documented, with the §1 support levels |
 | 9 | Verification | §7 | green, plus a manual offline smoke in each editor |
 
 ## 5. Test matrix
@@ -342,7 +357,7 @@ Kept separate so the main work starts without tuples.
 | S8 | Unknown name | a candidate the analysis does not know is dropped; no match yields `[]` |
 | S9 | Pass-through | literal `:ns/kw`, `a.b.Foo`, strings, and tuples without `::` come back unchanged |
 | S10 | Bad input | missing, unreadable, or non-`ns` text yields no static resolution and no exception |
-| S11 | `::` read safety | `::` tokens are expanded by the scanner, never passed to `read-string` |
+| S11 | `::` read safety | the token and `ns` form text are read under a generated sentinel namespace, so `::` expands without touching the ambient `*ns*`; every generated namespace is removed again |
 
 ### N — backend wiring (`navigate_test.clj`, real generated analysis)
 
@@ -393,7 +408,10 @@ Kept separate so the main work starts without tuples.
 | T5 | Navigate and provenance from a tuple token | same targets as the resolved tuple, bb `=` JVM |
 | T6 | Both editors offline | a tuple at point resolves through `:ns-form` over a stubbed bb |
 
-## 6. Open decisions (step 1)
+## 6. Open decisions (step 1) — settled, see the progress doc
+
+Each number below was decided as its recommendation; the rationale is in
+`repl-free-navigation-progress.md` §1.
 
 1. **Field name**: `:ns-form` (recommended; it is literally the form's text) or
    `:caller-ns-form`, to pair with `:caller-ns`.
@@ -406,9 +424,12 @@ Kept separate so the main work starts without tuples.
 4. **Where the editors' offline check lives**: one shared helper per editor
    (recommended), or inline in each command.
 5. **`::` expansion**: a uniquely named sentinel namespace modeled from the
-   parsed `ns` form (preferred, post-phase-0): create empty namespaces for the
-   alias targets, register `:as` / `:as-alias`, read with `*ns*` bound to the
-   sentinel, then replace the sentinel qualifier with the real namespace name.
+   parsed `ns` form (preferred, post-phase-0): register `:as` / `:as-alias` on
+   it, read with `*ns*` bound to the sentinel, then rewrite each sentinel /
+   placeholder qualifier back to the name the form means. `alias` needs a target
+   to exist, so each alias target gets an empty placeholder of our own — never a
+   namespace named after the buffer's text, which could be real. Every tmp-ns
+   is named `clara.explorer.internal.generated.__…__` and removed afterwards.
    This uses the real reader, so strings/characters and aliases are handled for
    free. Fallbacks: the phase-0 lexical scanner (no reader, but needs its own
    string/char handling and alias expansion), or `edamame`'s `:auto-resolve`

@@ -3,7 +3,7 @@
 
   The script is the babashka twin of `clara.explorer.server.client/navigate` over a registry
   selection. It composes the selected units on the fly (`shared.selection` → `shared.compose` →
-  `shared.rehydrate`) and answers `shared.navigate` — the same pure namespaces the JVM client
+  `shared.rehydrate`) and answers `clara.explorer.server.navigate` — the same pure namespaces the JVM client
   delegates to — so the two runtimes cannot drift on the navigation body. What that sharing does
   not cover is the bb-side IO and composition wiring: whether the script reads the right parts,
   composes the same analysis the JVM `compose/->composed-analysis` builds, and reaches the same
@@ -432,3 +432,195 @@
         (is (not (contains? bb-answer :error)) bb-answer)
         (is (< 1 nodes 50) (format "the checked-in selection answers %s nodes" nodes))
         (is (= jvm-answer bb-answer))))))
+
+;; ---------------------------------------------------------------------------
+;; Static token resolution (REPL-free navigation)
+;; ---------------------------------------------------------------------------
+
+(def ^:private static-ns-form
+  "(ns clara.explorer.test.rules.loan-app-rules
+     (:require [clara.explorer.test.rules.loan-doc-rules])
+     (:import (clara.explorer.test.rules.loan_app_facts DocumentCheck)))")
+
+(def ^:private unloaded-caller
+  "A caller namespace that is not loaded in either runtime, so only `:ns-form`
+  can answer."
+  "not.loaded.on.the.jvm")
+
+(deftest editor-client-static-resolution-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (doseq [{:keys [label token qualified-token]}
+            [{:label "an imported class"
+              :token "DocumentCheck"
+              :qualified-token document-check-type}
+             {:label "a same-namespace record constructor"
+              :token "map->ApplicationOutcome"
+              :qualified-token outcome-record}]]
+      (testing label
+        (let [qualified {:production nil :side :lhs
+                         :token qualified-token
+                         :caller-ns caller-ns}
+              static {:production nil :side :lhs
+                      :token token
+                      :caller-ns unloaded-caller
+                      :ns-form static-ns-form}]
+          (is (= (jvm-navigate selection qualified)
+                 (strip-sources (bb-navigate selection static)))
+              "bb over the composed registry answers like JVM registry mode")
+          (is (= (jvm-navigate selection qualified)
+                 (jvm-navigate selection static))
+              "the JVM's unloaded-namespace fallback answers like the loaded path")
+          (is (= (strip-sources (bb-navigate selection qualified))
+                 (strip-sources (bb-navigate selection static)))
+              "bb itself resolves the raw token to the same type"))))))
+
+(deftest editor-client-static-resolution-auto-keyword-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [alias-ns-form
+          "(ns clara.explorer.test.rules.loan-doc-rules
+             (:require [loan-doc-rules :as ld]))"
+          qualified {:production nil :side :lhs
+                     :token ":loan-doc-rules/document-check-input"}
+          static {:production nil :side :lhs
+                  :token "::ld/document-check-input"
+                  :caller-ns unloaded-caller
+                  :ns-form alias-ns-form}
+          provenance (fn [input]
+                       {:node {:kind :cursor :input input}
+                        :direction :producer
+                        :depth 0
+                        :ancestors []})]
+      (testing "`::alias/kw` expands through the ns form's alias, identically in bb and on the JVM"
+        (is (= (jvm-navigate selection qualified)
+               (strip-sources (bb-navigate selection static))))
+        (is (= (jvm-navigate selection qualified) (jvm-navigate selection static))))
+      (testing "provenance takes the same path"
+        (is (= (jvm-provenance selection (provenance qualified))
+               (strip-sources (bb-provenance selection (provenance static))))
+            "the bb answer is not from a REPL: the token needed static resolution")
+        (is (= (jvm-provenance selection (provenance qualified))
+               (jvm-provenance selection (provenance static))))))))
+
+(deftest editor-client-static-resolution-local-and-aliased-loan-auto-keyword-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [single-selection {:root (registry-root)
+                            :units [{:repo "loan-app-ruleset"}]}
+          loan-doc-ns "clara.explorer.test.rules.loan-doc-rules"
+          loan-app-ns "clara.explorer.test.rules.loan-app-rules"
+          loan-doc-ns-form (format "(ns %s)" loan-doc-ns)
+          loan-app-ns-form (format "(ns %s\n  (:require [%s :as ldr]))" loan-app-ns loan-doc-ns)
+          producer (str loan-doc-ns "/summarize-doc-verification")
+          consumer (str loan-doc-ns "/record-doc-verification-summary")
+          query (str loan-app-ns "/find-doc-verification-summary")
+          fq-type (str ":" loan-doc-ns "/doc-verification-summary")]
+      (testing "same-ns local `::` keyword on LHS resolves to its producer, bb = JVM"
+        (let [qualified {:production consumer :side :lhs :token fq-type}
+              static {:production consumer
+                      :side :lhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-doc-ns-form
+                      :token "::doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :producer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [producer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static)))))
+      (testing "same-ns local `::` keyword on RHS resolves to its consumers, bb = JVM"
+        (let [qualified {:production producer :side :rhs :token fq-type}
+              static {:production producer
+                      :side :rhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-doc-ns-form
+                      :token "::doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :consumer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [query consumer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static)))))
+      (testing "cross-ns aliased `::ldr/` keyword on query LHS resolves to its producer, bb = JVM"
+        (let [qualified {:production query :side :lhs :token fq-type}
+              static {:production query
+                      :side :lhs
+                      :caller-ns unloaded-caller
+                      :ns-form loan-app-ns-form
+                      :token "::ldr/doc-verification-summary"}
+              bb-answer (strip-sources (bb-navigate single-selection static))]
+          (is (= :producer (:direction bb-answer)) bb-answer)
+          (is (= fq-type (:type bb-answer)))
+          (is (= [producer] (mapv :name (:targets bb-answer))))
+          (is (= (jvm-navigate single-selection qualified) bb-answer))
+          (is (= (jvm-navigate single-selection qualified)
+                 (jvm-navigate single-selection static))))))))
+
+(deftest editor-client-static-resolution-alias-constructor-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [alias-ns-form
+          "(ns clara.explorer.test.rules.loan-doc-rules
+             (:require [clara.explorer.test.rules.loan-app-facts :as laf]))"
+          qualified {:production nil :side :lhs
+                     :token "clara.explorer.test.rules.loan-app-facts/map->AllGivenDocuments"
+                     :caller-ns caller-ns}
+          static {:production nil :side :lhs
+                  :token "laf/map->AllGivenDocuments"
+                  :caller-ns unloaded-caller
+                  :ns-form alias-ns-form}]
+      (testing "an alias-qualified constructor resolves through the ns form's alias, not as a namespace"
+        (is (= (jvm-navigate selection qualified)
+               (strip-sources (bb-navigate selection static)))
+            "bb reads `laf` as a namespace unless the ns form's alias wins")
+        (is (= (jvm-navigate selection qualified)
+               (jvm-navigate selection static))))
+      (testing "provenance takes the same path"
+        (let [provenance-input (fn [input]
+                                 {:node {:kind :cursor :input input}
+                                  :direction :producer
+                                  :depth 0
+                                  :ancestors []})]
+          (is (= (jvm-provenance selection (provenance-input qualified))
+                 (strip-sources (bb-provenance selection (provenance-input static)))))
+          (is (= (jvm-provenance selection (provenance-input qualified))
+                 (jvm-provenance selection (provenance-input static)))))))))
+
+(deftest editor-client-static-tuple-resolution-test
+  (if-not (runnable?)
+    (println "SKIPPING editor-client-bb-test — babashka is not on PATH, or a script moved")
+    (let [root (create-temp-registry-root)
+          tuple-ns-form "(ns tuple.example)"]
+      (try
+        (let [sel (write-tuple-registry! root)
+              static-input (fn [side]
+                             {:production nil :side side
+                              :token "[:previous ::thing]"
+                              :caller-ns unloaded-caller
+                              :ns-form tuple-ns-form})]
+          (doseq [side [:lhs :rhs]]
+            (testing (format "a `::` tuple token resolves from the ns form and finds its %ss, bb = JVM"
+                             (if (= :lhs side) "producer" "consumer"))
+              (let [qualified {:production nil :side side :token tuple-type}
+                    bb-answer (strip-sources (bb-navigate sel (static-input side)))]
+                (is (not (contains? bb-answer :error)) bb-answer)
+                (is (= (jvm-navigate sel qualified) bb-answer))
+                (is (= (jvm-navigate sel qualified) (jvm-navigate sel (static-input side)))))))
+          (doseq [direction [:producer :consumer]]
+            (testing (format "the same `::` tuple token roots %s provenance, bb = JVM"
+                             (name direction))
+              (let [qualified (->provenance-input tuple-type direction 0)
+                    static (update-in qualified [:node :input]
+                                      merge {:token "[:previous ::thing]"
+                                             :caller-ns unloaded-caller
+                                             :ns-form tuple-ns-form})
+                    bb-answer (strip-sources (bb-provenance sel static))]
+                (is (not (contains? bb-answer :error)) bb-answer)
+                (is (seq (get-in bb-answer [:node :children])) bb-answer)
+                (is (= (jvm-provenance sel qualified) bb-answer))
+                (is (= (jvm-provenance sel qualified) (jvm-provenance sel static)))))))
+        (finally
+          (delete-tree root))))))

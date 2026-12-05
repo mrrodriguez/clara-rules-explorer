@@ -5,6 +5,9 @@
 
 local conjure = require("clara-explorer.conjure")
 local init = require("clara-explorer.init")
+local jump = require("clara-explorer.jump")
+local provenance = require("clara-explorer.provenance")
+local structural = require("clara-explorer.structural")
 
 local function with_restore(tbl, key, stub, fn)
   local orig = tbl[key]
@@ -61,11 +64,24 @@ describe("conjure.transport", function()
     end)
   end)
 
-  it("auto uses nrepl when the last probe found a server", function()
+  it("auto uses nrepl when the last probe found a server and the session is still up", function()
     with_restore(vim.g, "clara_explorer_transport", nil, function()
-      with_restore(conjure, "server_available_cache", true, function()
-        assert.are.same("nrepl", conjure.effective_transport())
-        assert.is_false(conjure.bb_transport_p())
+      with_restore(conjure, "connected", function() return true end, function()
+        with_restore(conjure, "server_available_cache", true, function()
+          assert.are.same("nrepl", conjure.effective_transport())
+          assert.is_false(conjure.bb_transport_p())
+        end)
+      end)
+    end)
+  end)
+
+  it("auto ignores a stale probe result once the session is gone", function()
+    with_restore(vim.g, "clara_explorer_transport", nil, function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(conjure, "server_available_cache", true, function()
+          assert.are.same("bb", conjure.effective_transport())
+          assert.is_true(conjure.bb_transport_p())
+        end)
       end)
     end)
   end)
@@ -106,10 +122,12 @@ describe("conjure.with_transport", function()
 
   it("auto probes the server", function()
     with_restore(vim.g, "clara_explorer_transport", nil, function()
-      with_restore(conjure, "server_available", function(cb) cb(true) end, function()
-        local got
-        conjure.with_transport(function(t) got = t end)
-        assert.are.same("nrepl", got)
+      with_restore(conjure, "connected", function() return true end, function()
+        with_restore(conjure, "server_available", function(cb) cb(true) end, function()
+          local got
+          conjure.with_transport(function(t) got = t end)
+          assert.are.same("nrepl", got)
+        end)
       end)
     end)
   end)
@@ -117,16 +135,74 @@ describe("conjure.with_transport", function()
   it("forwards the origin buffer to the availability probe", function()
     local seen
     with_restore(vim.g, "clara_explorer_transport", nil, function()
-      with_restore(conjure, "eval_edn", function(opts)
-        seen = opts.origin_bufnr
-        opts.on_value("true")
-      end, function()
-        local got
-        conjure.with_transport(function(t) got = t end, { origin_bufnr = 7 })
-        assert.are.same("nrepl", got)
+      with_restore(conjure, "connected", function() return true end, function()
+        with_restore(conjure, "eval_edn", function(opts)
+          seen = opts.origin_bufnr
+          opts.on_value("true")
+        end, function()
+          local got
+          conjure.with_transport(function(t) got = t end, { origin_bufnr = 7 })
+          assert.are.same("nrepl", got)
+        end)
       end)
     end)
     assert.are.same(7, seen)
+  end)
+
+  it("V2 — auto resolves to bb with no session, without probing", function()
+    with_restore(vim.g, "clara_explorer_transport", nil, function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(conjure, "server_available", function() error("must not probe offline") end, function()
+          local got
+          conjure.with_transport(function(t) got = t end)
+          assert.are.same("bb", got)
+        end)
+      end)
+    end)
+  end)
+
+  it("an explicit nrepl resolves offline so require_transport can refuse it", function()
+    with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
+      with_restore(conjure, "connected", function() return false end, function()
+        local got
+        conjure.with_transport(function(t) got = t end)
+        assert.are.same("nrepl", got)
+      end)
+    end)
+  end)
+end)
+
+describe("conjure.require_transport", function()
+  it("refuses nrepl with no session", function()
+    local notified
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(
+        vim,
+        "notify",
+        function(msg) notified = msg end,
+        function() assert.is_false(conjure.require_transport("nrepl")) end
+      )
+    end)
+    assert.truthy(notified:find("Not connected", 1, true))
+    assert.truthy(notified:find("nrepl", 1, true))
+  end)
+
+  it("allows bb with no session", function()
+    with_restore(
+      conjure,
+      "connected",
+      function() return false end,
+      function() assert.is_true(conjure.require_transport("bb")) end
+    )
+  end)
+
+  it("allows nrepl when a session is connected", function()
+    with_restore(
+      conjure,
+      "connected",
+      function() return true end,
+      function() assert.is_true(conjure.require_transport("nrepl")) end
+    )
   end)
 end)
 
@@ -597,6 +673,26 @@ describe("init.navigate bb dispatch", function()
     assert.truthy(seen_input:find(':token "Doc"', 1, true))
   end)
 
+  it("passes the source buffer to the result handler so an offline jump can locate the file", function()
+    local captured
+    with_bb_nav_env({
+      resolve_token = function(o) o.on_resolved("fq.Doc") end,
+      bb_selection = function(cb) cb("{sel}") end,
+      bb_eval = function(_sel, _input, cb)
+        cb({ direction = "producer", type = "T", targets = { { name = "a/b" } } }, nil)
+      end,
+    }, function()
+      with_restore(
+        init,
+        "handle_result",
+        function(_, caller_ns, origin_bufnr) captured = { caller_ns = caller_ns, origin_bufnr = origin_bufnr } end,
+        function() init.navigate("lhs") end
+      )
+    end)
+    assert.are.same("ns", captured.caller_ns)
+    assert.are.same(1, captured.origin_bufnr)
+  end)
+
   it("relays a decoded :error result", function()
     local notified
     with_bb_nav_env({
@@ -607,6 +703,102 @@ describe("init.navigate bb dispatch", function()
       with_restore(vim, "notify", function(msg) notified = msg end, function() init.navigate("lhs") end)
     end)
     assert.are.same("no fact type found under cursor", notified)
+  end)
+end)
+
+describe("init.navigate offline (no Conjure session)", function()
+  local ctx = { production = "ns/rule", kind = "rule", side = "lhs", caller_ns = "ns", token = "::thing" }
+
+  local function with_offline_nav_env(bb_eval, fn)
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(conjure, "with_transport", function(cb) cb("bb") end, function()
+        with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
+          with_restore(vim.api, "nvim_get_current_win", function() return 1 end, function()
+            with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
+              with_restore(init, "context", function() return ctx end, function()
+                with_restore(jump, "ns_form_of_buffer", function() return "(ns ns)" end, function()
+                  with_restore(
+                    conjure,
+                    "resolve_token",
+                    function() error("offline must not resolve the token") end,
+                    function()
+                      with_restore(conjure, "eval_edn", function() error("offline must not use nREPL") end, function()
+                        with_restore(
+                          conjure,
+                          "bb_selection",
+                          function(cb) cb("{sel}") end,
+                          function() with_restore(conjure, "bb_eval", bb_eval, fn) end
+                        )
+                      end)
+                    end
+                  )
+                end)
+              end)
+            end)
+          end)
+        end)
+      end)
+    end)
+  end
+
+  it("V1/V3 — sends the raw token and :ns-form over bb, never touching the REPL", function()
+    local input
+    with_offline_nav_env(function(_sel, i, cb)
+      input = i
+      cb({ error = "done" }, nil)
+    end, function() init.navigate("lhs") end)
+    assert.truthy(input:find(':token "::thing"', 1, true))
+    assert.truthy(input:find(':ns-form "(ns ns)"', 1, true))
+  end)
+
+  it("V4 — a forced nrepl transport refuses with a clear message", function()
+    local notified
+    with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(vim, "notify", function(msg) notified = msg end, function() init.navigate("lhs") end)
+      end)
+    end)
+    assert.truthy(notified:find("Not connected", 1, true))
+  end)
+end)
+
+describe("provenance.open offline (no Conjure session)", function()
+  local ctx = { production = "ns/rule", kind = "rule", side = "lhs", caller_ns = "ns", token = "::thing" }
+  -- `provenance.open` gathers context through `require("clara-explorer")`, which
+  -- is a second load of `init.lua` (Lua caches per module name), so the stub goes
+  -- on that table, not on the `clara-explorer.init` one this spec holds.
+  local init_mod = require("clara-explorer")
+
+  it("V1 — opens the view over bb with the raw token and :ns-form", function()
+    local seen
+    with_restore(vim.g, "clara_explorer_transport", nil, function()
+      with_restore(conjure, "connected", function() return false end, function()
+        with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
+          with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
+            with_restore(init_mod, "context", function() return ctx end, function()
+              with_restore(jump, "ns_form_of_buffer", function() return "(ns ns)" end, function()
+                with_restore(
+                  conjure,
+                  "resolve_token",
+                  function() error("offline must not resolve the token") end,
+                  function()
+                    with_restore(
+                      provenance,
+                      "open_root",
+                      function(input) seen = input end,
+                      function() provenance.open("producer") end
+                    )
+                  end
+                )
+              end)
+            end)
+          end)
+        end)
+      end)
+    end)
+    assert.are.same("::thing", seen.node.input.token)
+    assert.are.same("(ns ns)", seen.node.input.ns_form)
+    assert.are.same("ns/rule", seen.node.input.production)
   end)
 end)
 
@@ -667,5 +859,288 @@ describe("init.select_unit", function()
       end)
     end)
     assert.truthy(notified:find("bb unit set", 1, true))
+  end)
+end)
+
+describe("init.context offline", function()
+  it("names the namespace from the buffer's ns form when Conjure is unloaded", function()
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    local lines = {
+      "(ns my.ns)",
+      "(r/defrule my-rule [?x <- [:previous ::thing]] => 1)",
+    }
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    local col = lines[2]:find("::thing", 1, true) - 1 + #"::thing"
+    with_restore(conjure, "current_ns", function() return nil end, function()
+      with_restore(structural, "enclosing_production", function() return nil end, function()
+        local ctx = init.context(bufnr, 1, col)
+        assert.are.same("my.ns", ctx.caller_ns)
+        assert.are.same("[:previous ::thing]", ctx.token)
+      end)
+    end)
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+  end)
+end)
+
+describe("conjure.source_context_request", function()
+  local edn = require("clara-explorer.edn")
+
+  it("round-trips a hostile source, cursor, and macro table", function()
+    local source = 'quote" backslash\\ newline\ntab\tcontrol\1 cr\r\nmultibyte 日本語 😀 combining e'
+      .. string.char(0xCC, 0x81)
+      .. string.char(0, 8, 12)
+    local request = conjure.source_context_request(source, 12, 34, { defrule = "rule", defquery = "query" })
+    local decoded, err = edn.decode(request)
+    assert.is_nil(err)
+    assert.are.same(source, decoded.source)
+    assert.are.same(12, decoded.cursor.line)
+    assert.are.same(34, decoded.cursor.column)
+    assert.are.same({ defrule = "rule", defquery = "query" }, decoded["production-macros"])
+  end)
+
+  it("sorts macro names so the request is deterministic", function()
+    local request = conjure.source_context_request("", 1, 1, { zeta = "rule", alpha = "query" })
+    assert.truthy(request:find('{"alpha" :query "zeta" :rule}', 1, true))
+  end)
+end)
+
+describe("conjure.source_context_code", function()
+  it("calls the client navigation-context fn with the request", function()
+    local code = conjure.source_context_code('a"b', 3, 4, { defrule = "rule" })
+    assert.truthy(code:find("clara.explorer.server.client/navigation-context", 1, true))
+    assert.truthy(code:find(':source (str "a\\"b") :cursor {:line 3 :column 4}', 1, true))
+  end)
+
+  it("chunks a 10K-line source into bounded literals", function()
+    local source = string.rep(";; filler\n", 10000)
+    local chunks = conjure.source_chunks(source)
+    assert.is_true(#chunks > 1)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+    end
+  end)
+
+  it("never splits a multibyte character or collapses its chunk count", function()
+    local source = string.rep("日本語😀", 15000)
+    local chunks = conjure.source_chunks(source)
+    assert.are.same(7, #chunks)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+      assert.truthy(vim.fn.strchars(chunk) > 0)
+    end
+  end)
+
+  it("handles NUL and empty sources without Vim string APIs", function()
+    local source = "a\0" .. string.rep("日本語😀", 15000) .. "\0z"
+    local chunks = conjure.source_chunks(source)
+    assert.are.same(7, #chunks)
+    assert.are.same(source, table.concat(chunks))
+    for _, chunk in ipairs(chunks) do
+      assert.is_true(#chunk <= 30000)
+    end
+    assert.are.same({}, conjure.source_chunks(""))
+    assert.truthy(conjure.source_context_code("", 1, 1, {}):find(":source (str )", 1, true))
+  end)
+end)
+
+describe("conjure.source_context", function()
+  it("sends the source on stdin over bb", function()
+    local request
+    with_restore(conjure, "bb_source_context", function(edn_request, _cb) request = edn_request end, function()
+      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "bb" })
+    end)
+    assert.truthy(request:find(':source "x"', 1, true))
+    assert.is_nil(request:find(":source (str", 1, true))
+  end)
+
+  it("sends bounded literals over nrepl", function()
+    local code
+    with_restore(conjure, "eval_edn", function(opts) code = opts.code end, function()
+      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "nrepl" })
+    end)
+    assert.truthy(code:find("navigation-context", 1, true))
+    assert.truthy(code:find(':source (str "x")', 1, true))
+  end)
+
+  it("redacts the source when the nREPL eval fails", function()
+    local source = "TOP-SECRET-SOURCE"
+    local got
+    with_restore(conjure, "last_error", nil, function()
+      stub_eval(function(opts) opts.cb({ err = "boom " .. source, ex = "clojure.lang.ExceptionInfo" }) end)
+      conjure.source_context(
+        source,
+        1,
+        1,
+        { defrule = "rule" },
+        function(result, err) got = { result = result, err = err } end,
+        { transport = "nrepl" }
+      )
+      assert.is_nil(got.result)
+      assert.truthy(got.err:find("source request failed", 1, true))
+      assert.is_nil(got.err:find(source, 1, true))
+      assert.truthy(conjure.last_error.code:find("redacted", 1, true))
+      assert.is_nil(conjure.last_error.code:find(source, 1, true))
+      assert.is_nil(conjure.last_error.err:find(source, 1, true))
+    end)
+  end)
+
+  it("redacts a synchronous eval throw from debug output and errors", function()
+    local source = "TOP-SECRET-SOURCE"
+    local logs = {}
+    local got
+    with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
+      with_restore(conjure, "last_error", nil, function()
+        stub_eval(function() error(source) end)
+        conjure.source_context(
+          source,
+          1,
+          1,
+          { defrule = "rule" },
+          function(result, err) got = { result = result, err = err } end,
+          { transport = "nrepl" }
+        )
+      end)
+    end)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("source request could not run", 1, true))
+    assert.is_nil(got.err:find(source, 1, true))
+    for _, line in ipairs(logs) do
+      assert.is_nil(line:find(source, 1, true))
+    end
+    assert.is_nil(conjure.last_error.code:find(source, 1, true))
+    assert.is_nil(conjure.last_error.err:find(source, 1, true))
+  end)
+end)
+
+describe("conjure.bb_source_context", function()
+  it("passes the request on stdin and keeps it out of argv and debug output", function()
+    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 2, 3, { defrule = "rule" })
+    local captured = {}
+    local logs = {}
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
+          with_restore(vim, "system", function(cmd, opts, on_exit)
+            captured.cmd = cmd
+            captured.opts = opts
+            captured.on_exit = on_exit
+            return {}
+          end, function()
+            conjure.bb_source_context(request, function() end)
+          end)
+        end)
+      end)
+    end)
+    assert.are.same({ "bb", "/p/editor-client.bb", "--source-context" }, captured.cmd)
+    assert.are.same(true, captured.opts.text)
+    assert.are.same(request, captured.opts.stdin)
+    for _, line in ipairs(logs) do
+      assert.is_nil(line:find("TOP-SECRET-SOURCE", 1, true))
+    end
+  end)
+
+  it("decodes the small response", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({
+            code = 0,
+            stdout = '{:production "ns/rule" :kind :rule :side :lhs :token "Application"}',
+            stderr = "",
+          })
+          return {}
+        end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.err)
+    assert.are.same("ns/rule", got.result.production)
+    assert.are.same("Application", got.result.token)
+  end)
+
+  it("reports invalid response EDN", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({ code = 0, stdout = "{:broken", stderr = "" })
+          return {}
+        end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("invalid EDN", 1, true))
+  end)
+
+  it("reports a spawn failure", function()
+    local got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function() error("spawn failed") end, function()
+          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("spawn failed", 1, true))
+  end)
+
+  it("reports a non-zero exit without the request", function()
+    local got
+    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 1, 1, {})
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(_cmd, _opts, on_exit)
+          on_exit({ code = 3, stdout = "", stderr = "boom" })
+          return {}
+        end, function()
+          conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.is_nil(got.result)
+    assert.truthy(got.err:find("exit 3", 1, true))
+    assert.is_nil(got.err:find("TOP-SECRET-SOURCE", 1, true))
+  end)
+end)
+
+describe("conjure.bb_source_context integration", function()
+  it("answers a real 10K-line request through bb", function()
+    if vim.fn.executable("bb") ~= 1 then
+      pending("bb not on PATH")
+      return
+    end
+    local filler_lines = 10000
+    local filler = {}
+    for i = 1, filler_lines do
+      filler[i] = ";; filler line " .. i
+    end
+    local source = table.concat({
+      "(ns big.ns (:require [clara.rules :refer [defrule insert!]]))",
+      table.concat(filler, "\n"),
+      "(r/defrule target-rule",
+      "  [?x <- Application]",
+      "  => (insert! ?x))",
+      ';; hostile "quote" \\ backslash tab\t ctrl\1 日本語 😀',
+      "",
+    }, "\n")
+    local request = conjure.source_context_request(source, filler_lines + 3, 10, { defrule = "rule" })
+    local got
+    conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+    vim.wait(30000, function() return got ~= nil end, 50)
+    assert.is_not_nil(got, "bb source-context timed out")
+    assert.is_nil(got.err)
+    assert.are.same("big.ns/target-rule", got.result.production)
+    assert.are.same("Application", got.result.token)
+    assert.are.same("lhs", got.result.side)
   end)
 end)

@@ -126,8 +126,12 @@ macros_ below), since only the REPL knows the line.
 
 `clara-explorer-source-roots` defaults to `nil`, which means the parent
 directory of the connected REPL's project. With checkouts kept side by side,
-that finds a composed tree's other repos with no configuration. Set it to a list
-of directories to search those instead; the list replaces the default. A root
+that finds a composed tree's other repos with no configuration. With no REPL
+(the offline babashka mode) the default is instead the parent of the origin
+buffer's project root — `project-current`, else `clojure-project-dir`, the
+same fallback the Neovim client takes from `vim.fs.root` — so jumps into a
+sibling repo still work with nothing connected. Set it to a list of
+directories to search those instead; the list replaces the default. A root
 can be a single checkout or a directory of them:
 
 ```elisp
@@ -155,6 +159,25 @@ connected REPL, not on its classpath, and not under the source roots; load that
 namespace, open its file, or add its checkout's parent directory to
 `clara-explorer-source-roots`. A jump that fails displays nothing, selects no
 window, and pushes no jump.
+
+## Transport and offline mode
+
+`clara-explorer-transport` is `auto` (default), `nrepl`, or `bb`; `auto` picks
+nREPL when the connected session has a running explorer system and babashka
+otherwise. With no connection at all:
+
+- `auto` and `bb` run every command over the persisted artifacts, with no
+  token resolution and no transport probe. The raw token is sent together with
+  `:ns-form` — the buffer's `ns` form text, taken from the buffer so an unsaved
+  form counts — and the backend resolves it
+  (see [Offline navigation](./explorer-editor-navigation.md#offline-navigation-no-repl)).
+  The caller namespace and the enclosing production are still read from the
+  buffer's own `ns` form.
+- `nrepl` refuses with a clear message.
+
+With a connection the REPL still resolves the token first, and `:ns-form`
+rides along unchanged. `clara-explorer-refresh` and
+`clara-explorer-swap-session` are no-ops in bb mode.
 
 ## Production macros
 

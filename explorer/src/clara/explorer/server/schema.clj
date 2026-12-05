@@ -11,6 +11,7 @@
   {(s/optional-key :production) (s/maybe s/Str)   ; fq "ns/rule"; nil = global path
    (s/optional-key :side)       (s/enum :lhs :rhs)
    (s/optional-key :caller-ns)  s/Str             ; buffer ns, for global path + ctor resolution
+   (s/optional-key :ns-form)    s/Str             ; buffer's `(ns …)` text, for static resolution
    :token                       s/Str})
 
 (s/defschema SourceLoc
@@ -48,10 +49,55 @@
   "Runtime-provided capabilities for `clara.explorer.server.navigate`: resolution and source location, which differ
    per runtime. The JVM resolves aliased and bare symbols over the editor's live namespaces and
    reads var metadata; the babashka client assumes editor-resolved fully-qualified tokens and
-   reports every source as absent."
+   reports every source as absent.
+
+   `clara.explorer.server.ns-form/->static-runtime` decorates either one when the input carries
+   `:ns-form`, filling the tokens the base could not resolve from the buffer's `ns` form text.
+   `:resolve-token-candidates` is optional: a runtime that can answer with several candidates
+   (an ambiguous `:refer :all` constructor) provides it, and RHS resolution then shows every
+   match instead of the first."
   {:resolve-token      (s/=> (s/maybe s/Str) (s/maybe s/Symbol) s/Str)
+   (s/optional-key :resolve-token-candidates) (s/=> [s/Str] (s/maybe s/Symbol) s/Str)
    :token->fq-sym      (s/=> (s/maybe s/Symbol) (s/maybe s/Symbol) s/Str)
    :production-source  (s/=> SourceLoc s/Str)})
+
+;; ---------------------------------------------------------------------------
+;; Editor source navigation context
+;; ---------------------------------------------------------------------------
+
+(s/defschema NavigationContextInput
+  "Input for `clara.explorer.server.source-context/->navigation-context`.
+   `:cursor` is 1-based lines and Unicode code-point columns; the operation, not the schema,
+   rejects out-of-range coordinates. `:production-macros` maps an unqualified macro name to its
+   kind and is supplied by the editor, so the operation reads no editor global."
+  {:source s/Str
+   :cursor {:line s/Int
+            :column s/Int}
+   :production-macros {s/Str (s/enum :rule :query)}})
+
+(s/defschema NavigationContext
+  "A successful source-context result. A key is present only when the source proves it: absent
+   `:production`/`:kind`/`:side` outside a production, absent `:token` when the cursor is on no
+   fact type, and absent `:caller-ns`/`:ns-form` when the source has no readable `ns` form."
+  {(s/optional-key :production) s/Str
+   (s/optional-key :kind) (s/enum :rule :query)
+   (s/optional-key :side) (s/enum :lhs :rhs)
+   (s/optional-key :caller-ns) s/Str
+   (s/optional-key :ns-form) s/Str
+   (s/optional-key :token) s/Str})
+
+(s/defschema NavigationContextError
+  "A failed navigation-context response. `clara.explorer.server.source-context/->navigation-context`
+   itself answers only `:invalid-cursor` and `:unreadable-source`; a transport shell adds
+   `:source-context-failed` when the operation throws unexpectedly, so a bug cannot surface a
+   source-bearing exception message."
+  {:error (s/enum :invalid-cursor :unreadable-source :source-context-failed)})
+
+(s/defschema NavigationContextResponse
+  "A `clara.explorer.server.source-context/->navigation-context` result: a `NavigationContext`
+   or a stable error code."
+  (s/conditional #(contains? % :error) NavigationContextError
+                 #(not (contains? % :error)) NavigationContext))
 
 ;; ---------------------------------------------------------------------------
 ;; Fact type provenance (producer / consumer trees)

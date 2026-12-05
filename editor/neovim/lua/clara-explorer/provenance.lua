@@ -229,9 +229,12 @@ end
 function M.request(input, origin_bufnr, cb, opts)
   opts = opts or {}
   -- Conjure's `eval-str` only logs `; No connection` and never calls back when
-  -- there is no session, so a request would hang instead of rendering.  The view
-  -- can be open when the connection drops, so this is checked per request.
-  if not conjure.connected() then
+  -- there is no session, so an nREPL request would hang instead of rendering.
+  -- The bb transport reads persisted artifacts and needs no session, so it is
+  -- allowed offline.  The view can be open when the connection drops, so this
+  -- is checked per request.
+  local pinned = opts.transport or conjure.effective_transport()
+  if pinned ~= "bb" and not conjure.connected() then
     cb(message_node("clara-explorer: not connected to a Conjure REPL"))
     return
   end
@@ -425,7 +428,7 @@ function M.visit(bufnr)
       vim.notify(reason or "clara-explorer: cannot locate production", vim.log.levels.WARN)
       return
     end
-    jump.show(location, target)
+    jump.show(location, target, { keep_window = true })
   end)
 end
 
@@ -535,20 +538,44 @@ end
 --- Open the provenance view for the fact type at the cursor, walking DIRECTION.
 -- `direction` is `"producer"` (upstream) or `"consumer"` (downstream); a cursor
 -- inside a `defquery` is allowed, unlike consumer *navigate*.
+--
+-- With no session, `auto` runs over bb and the raw token is sent with
+-- `:ns-form` for the backend to resolve (see `clara.explorer.server.ns-form`).
 function M.open(direction)
-  if not conjure.connected() then
-    vim.notify("Not connected to a Conjure Clojure REPL", vim.log.levels.WARN)
-    return
-  end
+  if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
   -- `init.context` is the shared gatherer; requiring it lazily keeps this module
   -- loadable without the command dispatcher.
   local ctx = require("clara-explorer").context(bufnr, crow - 1, ccol)
+  local ns_form = jump.ns_form_of_buffer(bufnr)
   conjure.debug_log("provenance open direction=" .. tostring(direction) .. " ctx=" .. vim.inspect(ctx))
   if not ctx.token then
     vim.notify("not on a fact type", vim.log.levels.INFO)
+    return
+  end
+  local function open_with(token)
+    local input = {
+      node = {
+        kind = "cursor",
+        input = {
+          production = ctx.production,
+          -- Structural side only: the traversal direction is `direction`.
+          side = ctx.side,
+          caller_ns = ctx.caller_ns,
+          token = token,
+          ns_form = ns_form,
+        },
+      },
+      direction = direction,
+      depth = M.depth(),
+      ancestors = {},
+    }
+    M.open_root(input, bufnr)
+  end
+  if not conjure.connected() then
+    open_with(ctx.token)
     return
   end
   conjure.resolve_token({
@@ -556,24 +583,7 @@ function M.open(direction)
     token = ctx.token,
     bufnr = bufnr,
     win = win,
-    on_resolved = function(fq)
-      local input = {
-        node = {
-          kind = "cursor",
-          input = {
-            production = ctx.production,
-            -- Structural side only: the traversal direction is `direction`.
-            side = ctx.side,
-            caller_ns = ctx.caller_ns,
-            token = fq or ctx.token,
-          },
-        },
-        direction = direction,
-        depth = M.depth(),
-        ancestors = {},
-      }
-      M.open_root(input, bufnr)
-    end,
+    on_resolved = function(fq) open_with(fq or ctx.token) end,
   })
 end
 

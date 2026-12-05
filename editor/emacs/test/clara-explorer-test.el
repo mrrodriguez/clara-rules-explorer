@@ -18,11 +18,12 @@
 
 (defmacro with-clara-buffer (content &rest body)
   "Insert CONTENT into a temp buffer with Clojure syntax, then run BODY.
-Prefers `clojure-mode' when available (real via Eldev or minimal stub
-from `test-helper'), falling back to `emacs-lisp-mode' + manual syntax
-table for bare `emacs -Q --batch'.  This exercises real `clojure-mode'
-syntax (comments, :: keywords, strings) under Eldev while keeping the
-Tier-1 stub path fast."
+Uses `clojure-mode' when it is loaded — real under Eldev (Tier 2), so those
+runs exercise its comments, `::' keywords, and string syntax.  Tier 1 has no
+`clojure-mode' (the batch recipe only `provide's the feature name), so it falls
+back to `emacs-lisp-mode' plus a manual `{ } [ ]' syntax table: `emacs-lisp-mode'
+still treats `\"' as a string delimiter and `;' as a comment, which is what the
+ns-form and production scans need."
   `(with-temp-buffer
      (insert ,content)
      (if (fboundp 'clojure-mode)
@@ -468,6 +469,24 @@ Tier-1 stub path fast."
         (should (equal (plist-get ctx :caller-ns) "my.ns"))
         (should-not (string-match-p "fontified" (plist-get ctx :production)))
         (should-not (string-match-p "#(" (plist-get ctx :production)))))))
+
+(ert-deftest context-offline-uses-the-buffer-ns-and-keeps-a-tuple-token ()
+  "Offline the caller namespace comes from the buffer's own `ns' form, not the
+REPL, and a tuple token is extracted whole, so a REPL-free query still names
+its namespace and enclosing production."
+  (with-clara-buffer
+      "(ns my.ns) (r/defrule my-rule [?x <- [:previous ::thing]] => 1)"
+    (search-forward "::thing")
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+              ((symbol-function 'cider-current-ns)
+               (lambda (&rest _) (error "offline must not ask the REPL for the namespace")))
+              ((symbol-function 'cider-get-ns-name) (lambda () "my.ns")))
+      (let ((ctx (clara-explorer--context)))
+        (should (equal (plist-get ctx :caller-ns) "my.ns"))
+        (should (equal (plist-get ctx :token) "[:previous ::thing]"))
+        (should (equal (plist-get ctx :production) "my.ns/my-rule"))
+        (should (eq (plist-get ctx :kind) 'rule))
+        (should (eq (plist-get ctx :side) :lhs))))))
 
 ;; ---------------------------------------------------------------------------
 ;; navigate dispatch — producer outside a rule/query uses the global path
@@ -1104,6 +1123,184 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
             ((symbol-function 'parseedn-read-str)
              (lambda (s) (if (equal s "{:direction :consumer}") 'parsed 'bad))))
     (should (eq (clara-explorer--bb-eval "{sel}" "{input}") 'parsed))))
+
+(ert-deftest bb-source-context-uses-stdin-not-argv ()
+  "The whole-buffer request must arrive on a stdin pipe; argv carries only the op flag."
+  (let (captured-command captured-connection captured-coding captured-request)
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_f) t))
+              ((symbol-function 'make-process)
+               (lambda (&rest plist)
+                 (setq captured-command (plist-get plist :command))
+                 (setq captured-connection (plist-get plist :connection-type))
+                 (setq captured-coding (plist-get plist :coding))
+                 (with-current-buffer (plist-get plist :buffer)
+                   (insert "{:kind :rule}"))
+                 'fake-process))
+              ((symbol-function 'process-send-string)
+               (lambda (_proc string) (setq captured-request string)))
+              ((symbol-function 'process-send-eof) (lambda (_proc) t))
+              ((symbol-function 'process-live-p) (lambda (_proc) nil))
+              ((symbol-function 'process-exit-status) (lambda (_proc) 0))
+              ((symbol-function 'parseedn-read-str)
+               (lambda (s) (list :decoded s))))
+      (should (equal '(:decoded "{:kind :rule}")
+                     (clara-explorer--bb-source-context "{:source \"…\"}"))))
+    (should (equal '("bb" "/p/editor-client.bb" "--source-context") captured-command))
+    (should (eq 'pipe captured-connection))
+    (should (eq 'utf-8-unix captured-coding))
+    (should (equal "{:source \"…\"}" captured-request))))
+
+(ert-deftest source-context-request-round-trips-hostile-source ()
+  "Quotes, backslashes, control characters, CRLF, and multibyte text survive EDN."
+  (skip-unless (test-helper--parseedn-real-p))
+  (let* ((print-escape-control-characters t)
+         (print-escape-nonascii t)
+         (source (concat "quote\" backslash\\ newline\ntab\tcontrol\u0001 cr\r\n"
+                         "nul\u0000 backspace\u0008 formfeed\u000c\n"
+                         "multibyte 日本語 😀 combining e\u0301"))
+         (request (clara-explorer--source-context-request source 12 34))
+         (parsed (parseedn-read-str request))
+         (cursor (gethash :cursor parsed))
+         (macros (gethash :production-macros parsed)))
+    (should (equal source (gethash :source parsed)))
+    (should (= 12 (gethash :line cursor)))
+    (should (= 34 (gethash :column cursor)))
+    (should (eq :rule (gethash "defrule" macros)))
+    (should (eq :query (gethash "defquery" macros)))))
+
+(ert-deftest source-context-request-accepts-empty-source ()
+  (skip-unless (test-helper--parseedn-real-p))
+  (let ((parsed (parseedn-read-str
+                 (clara-explorer--source-context-request "" 1 1))))
+    (should (equal "" (gethash :source parsed)))))
+
+(defun clara-explorer-test--large-source (filler-lines)
+  "A namespace with FILLER-LINES comment lines before one rule block.
+The trailing comment carries transfer-hostile text — quotes, backslashes,
+control characters, and multibyte text — so a real bb or nREPL request proves
+the whole source survives encoding, not just the prefix the reader reaches."
+  (concat "(ns big.ns (:require [clara.rules :refer [defrule insert!]]))\n"
+          (mapconcat (lambda (i) (format ";; filler line %d" i))
+                     (number-sequence 1 filler-lines) "\n")
+          "\n(r/defrule target-rule\n  [?x <- Application]\n  => (insert! ?x))\n"
+          ";; hostile \"quote\" \\ backslash tab\t ctrl\u0001"
+          " nul\u0000 backspace\u0008 formfeed\u000c 日本語 😀\n"))
+
+(ert-deftest source-context-bb-answers-a-10k-line-source ()
+  "A real 10K-line request through `bb editor-client.bb --source-context'."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let* ((filler-lines 10000)
+         (source (clara-explorer-test--large-source filler-lines))
+         ;; Line 1 is the ns form, filler occupies lines 2..10001, the rule opens
+         ;; on line 10002, and Application starts at column 10 of line 10003.
+         (request (clara-explorer--source-context-request
+                   source (+ filler-lines 3) 10))
+         (ctx (clara-explorer--bb-source-context request)))
+    (should (hash-table-p ctx))
+    (should (equal "big.ns/target-rule" (gethash :production ctx)))
+    (should (eq :lhs (gethash :side ctx)))
+    (should (equal "Application" (gethash :token ctx)))))
+
+(ert-deftest source-context-code-chunks-multibyte-source-in-linear-count ()
+  "Multibyte input must not shrink every chunk to one character."
+  (let* ((source (apply #'concat (make-list 15000 "日本語😀")))
+         (chunks (clara-explorer--source-chunks source)))
+    (should (= 7 (length chunks)))
+    (should (equal source (apply #'concat chunks)))
+    (dolist (chunk chunks)
+      (should (<= (string-bytes chunk)
+                  clara-explorer--nrepl-source-chunk-bytes)))))
+
+(ert-deftest source-context-code-calls-the-client-fn ()
+  (let ((code (clara-explorer--source-context-code "a\"b" 3 4)))
+    (should (string-match-p
+             (regexp-quote "clara.explorer.server.client/navigation-context")
+             code))
+    (should (string-match-p (regexp-quote "a\\\"b") code))
+    (should (string-match-p (regexp-quote ":cursor {:line 3 :column 4}") code))))
+
+(ert-deftest source-context-code-chunks-a-10k-line-source ()
+  "No single literal may exceed the JVM class-file string-constant limit."
+  (let* ((source (clara-explorer-test--large-source 10000))
+         (chunks (clara-explorer--source-chunks source)))
+    (should (> (length chunks) 1))
+    (should (equal source (apply #'concat chunks)))
+    (dolist (chunk chunks)
+      (should (<= (string-bytes chunk)
+                  clara-explorer--nrepl-source-chunk-bytes)))
+    ;; Astral characters inflate 4 -> 6 bytes in modified UTF-8; the chunk
+    ;; bound leaves room for that.
+    (should (<= (* 1.5 (string-bytes (car chunks))) 65535))))
+
+(ert-deftest source-context-dispatches-by-transport ()
+  (let (bb-request nrepl-code nrepl-redact)
+    (cl-letf (((symbol-function 'clara-explorer--bb-source-context)
+               (lambda (request) (setq bb-request request) '(:bb t)))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional redact)
+                 (setq nrepl-code code)
+                 (setq nrepl-redact redact)
+                 '(:nrepl t))))
+      (should (equal '(:bb t) (clara-explorer--source-context "x" 1 1 'bb)))
+      (should (equal '(:nrepl t) (clara-explorer--source-context "x" 1 1 'nrepl)))
+      (should (string-match-p (regexp-quote ":source \"x\"") bb-request))
+      (should (string-match-p (regexp-quote "navigation-context") nrepl-code))
+      (should (string-match-p (regexp-quote ":source (str \"x\")") nrepl-code))
+      (should (eq t nrepl-redact)))))
+
+(ert-deftest source-context-forwards-connection-to-effective-transport ()
+  (let (seen-conn)
+    (cl-letf (((symbol-function 'clara-explorer--effective-transport)
+               (lambda (conn) (setq seen-conn conn) 'bb))
+              ((symbol-function 'clara-explorer--bb-source-context)
+               (lambda (_request) '(:bb t))))
+      (should (equal '(:bb t)
+                     (clara-explorer--source-context "x" 1 1 nil 'conn)))
+      (should (eq 'conn seen-conn)))))
+
+(ert-deftest source-context-nrepl-failure-redacts-the-source ()
+  (let (messages)
+    (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (_code _conn)
+                 (list 'dict
+                       "ex" "clojure.lang.Compiler$CompilerException"
+                       "err" "boom TOP-SECRET-SOURCE")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      (let ((failure (should-error
+                      (clara-explorer--source-context "TOP-SECRET-SOURCE" 1 1 'nrepl))))
+        (should-not (string-match-p "TOP-SECRET-SOURCE"
+                                    (error-message-string failure))))
+      (dolist (msg messages)
+        (should-not (string-match-p "TOP-SECRET-SOURCE" msg))))))
+
+(ert-deftest bb-run-stdin-missing-script-allocates-no-temporary-buffers ()
+  (let (created)
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/missing/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) nil))
+              ((symbol-function 'generate-new-buffer)
+               (lambda (name)
+                   (let ((buffer (get-buffer-create name)))
+                     (push buffer created)
+                     buffer))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should (= 0 (length created)))
+      (dolist (buffer created)
+        (should-not (buffer-live-p buffer))))))
+
+(ert-deftest bb-run-stdin-send-failure-deletes-live-process ()
+  (let ((deleted nil))
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) t))
+              ((symbol-function 'make-process) (lambda (&rest _plist) 'fake-process))
+              ((symbol-function 'process-send-string)
+               (lambda (_process _request) (error "send failed")))
+              ((symbol-function 'process-live-p) (lambda (_process) t))
+              ((symbol-function 'delete-process)
+               (lambda (_process) (setq deleted t))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should deleted))))
 
 (ert-deftest bb-script-uses-captured-directory ()
   "`clara-explorer--bb-script' must not depend on the navigation-time buffer."
@@ -2199,6 +2396,181 @@ files come first, so a checkout's source sorts ahead of a nested copy."
         (revert-buffer t t))
       (should (eq 'nrepl seen))
       (should (eq 'nrepl (plist-get clara-explorer--provenance-query :transport))))))
+
+;; ---------------------------------------------------------------------------
+;; Offline mode (`:ns-form' + bb without a connection)
+;; ---------------------------------------------------------------------------
+
+(defmacro with-offline-repl (ns-form &rest body)
+  "Run BODY as if no CIDER session were connected.
+The buffer supplies NS-FORM as its `ns' form text; every nREPL entry point is
+stubbed to an error, so a body that reaches for the REPL fails loudly."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+             ((symbol-function 'cider-current-repl) (lambda (&rest _) (error "no REPL offline")))
+             ((symbol-function 'cider-nrepl-sync-request:eval)
+              (lambda (&rest _) (error "no eval offline")))
+             ((symbol-function 'clara-explorer--context)
+              (lambda () (list :production "my.ns/r" :kind 'rule :side :lhs
+                               :caller-ns "my.ns" :token "::thing")))
+             ((symbol-function 'clara-explorer--resolve-token)
+              (lambda (&rest _) (error "offline must not resolve over the REPL")))
+             ((symbol-function 'clara-explorer--ns-form-text) (lambda () ,ns-form)))
+     ,@body))
+
+(ert-deftest prepare-query-offline-sends-the-raw-token-and-ns-form ()
+  "E1 — no connection plus bb: the raw token and `:ns-form', and no REPL call."
+  (let ((clara-explorer-transport 'auto))
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing"))
+          (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))
+          (should (eq (plist-get query :origin) (current-buffer))))))))
+
+(ert-deftest offline-commands-run-over-bb ()
+  "E2 — navigate and both provenance commands over a stubbed bb, no nREPL."
+  (let ((clara-explorer-transport 'auto) sent provenance-inputs)
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (cl-letf (((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
+                  ((symbol-function 'clara-explorer--bb-eval)
+                   (lambda (_sel input)
+                     (setq sent input)
+                     (let ((h (make-hash-table :test 'equal)))
+                       (puthash :error "done" h)
+                       h)))
+                  ((symbol-function 'clara-explorer--provenance-display)
+                   (lambda (_query direction input)
+                     (push (list direction input) provenance-inputs)))
+                  ((symbol-function 'message) (lambda (&rest _) nil)))
+          (clara-explorer-navigate-producer)
+          (should sent)
+          (should (string-match-p (regexp-quote ":token \"::thing\"") sent))
+          (should (string-match-p (regexp-quote ":ns-form \"(ns my.ns)\"") sent))
+          (clara-explorer-show-producer-provenance)
+          (clara-explorer-show-consumer-provenance)
+          (should (= 2 (length provenance-inputs)))
+          (should (equal (mapcar #'car provenance-inputs) '(:consumer :producer)))
+          (let* ((root-input (cadr (car provenance-inputs)))
+                 (cursor-input (plist-get (plist-get root-input :node) :input)))
+            (should (equal (plist-get cursor-input :token) "::thing"))
+            (should (equal (plist-get cursor-input :ns-form) "(ns my.ns)"))))))))
+
+(ert-deftest prepare-query-refuses-a-forced-nrepl-with-no-connection ()
+  "E3 — a forced nREPL transport offline refuses with a clear message."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil)))
+      (should-error (clara-explorer--prepare-query) :type 'user-error))))
+
+(ert-deftest prepare-query-connected-resolves-and-keeps-ns-form ()
+  "E4 — a connected REPL resolves the token and `:ns-form' rides along."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'clara-explorer--context)
+               (lambda () (list :production "my.ns/r" :kind 'rule :side :lhs
+                                :caller-ns "my.ns" :token "Doc")))
+              ((symbol-function 'clara-explorer--resolve-token)
+               (lambda (_token _ns _conn) "fq.Doc"))
+              ((symbol-function 'clara-explorer--ns-form-text) (lambda () "(ns my.ns)")))
+      (let ((query (clara-explorer--prepare-query)))
+        (should (eq (plist-get query :transport) 'nrepl))
+        (should (eq (plist-get query :conn) 'conn))
+        (should (equal (plist-get (plist-get query :input) :token) "fq.Doc"))
+        (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))))))
+
+(ert-deftest ns-form-text-reads-the-first-top-level-ns-form ()
+  (with-clara-buffer ";; header\n(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))\n\n(defn f [])\n"
+    (should (equal (clara-explorer--ns-form-text)
+                   "(ns ^:no-doc my.ns\n  \"doc\"\n  (:require [a.b :as b]))"))))
+
+(ert-deftest ns-form-text-survives-match-data-clobbering-forward-sexp ()
+  "A custom `forward-sexp-function' (e.g. smartparens `sp-forward-sexp') must not
+clobber the `ns' start position or truncate `:ns-form' to a closing paren."
+  (with-clara-buffer ";; header\n(ns my.ns\n  (:require [clara.rules :as r]))\n\n(r/defrule x => 1)\n"
+    (let ((forward-sexp-function
+           (lambda (&optional _arg)
+             ;; Mimic `sp-forward-sexp' leaving match-data on the closing paren.
+             (re-search-forward ")" nil t)
+             (re-search-forward ")" nil t))))
+      (should (equal (clara-explorer--ns-form-text)
+                     "(ns my.ns\n  (:require [clara.rules :as r]))")))))
+
+(ert-deftest ns-form-text-skips-strings-comments-and-handles-edge-cases ()
+  (with-clara-buffer "\"not an ns:\n(ns fake.ns)\"\n;; (ns also.fake)\n  (clojure.core/ns real.ns\n    (:require [a.b :as b]))\n"
+    (should (equal (clara-explorer--ns-form-text)
+                   "(clojure.core/ns real.ns\n    (:require [a.b :as b]))")))
+  (with-clara-buffer "(ns unclosed.ns (:require [a.b :as b])\n"
+    (should-not (clara-explorer--ns-form-text))))
+
+(ert-deftest prepare-query-offline-local-auto-keyword-preserves-ns-form ()
+  "End-to-end query preparation offline for a local `::' fact type on LHS and RHS,
+with real context/ns-form extraction under a match-data-clobbering `forward-sexp-function'."
+  (let ((clara-explorer-transport 'auto))
+    (with-clara-buffer "(ns my.ns\n  (:require [clara.rules :as r]))\n\n(r/defrule x => (r/insert! (with-meta {:x 2} {:type ::thing})))\n\n(r/defrule y [?t <- ::thing] => (println ?t))\n"
+      (let ((forward-sexp-function
+             (lambda (&optional _arg)
+               (re-search-forward ")" nil t))))
+        (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+                  ((symbol-function 'cider-get-ns-name) (lambda () "my.ns")))
+          (goto-char (point-min))
+          (search-forward "[?t <- ::thing")
+          (backward-char 3)
+          (let* ((query (clara-explorer--prepare-query))
+                 (input (plist-get query :input)))
+            (should query)
+            (should (eq (plist-get query :transport) 'bb))
+            (should (equal (plist-get input :production) "my.ns/y"))
+            (should (eq (plist-get input :side) :lhs))
+            (should (equal (plist-get input :caller-ns) "my.ns"))
+            (should (equal (plist-get input :token) "::thing"))
+            (should (equal (plist-get input :ns-form)
+                           "(ns my.ns\n  (:require [clara.rules :as r]))")))
+          (goto-char (point-min))
+          (search-forward "{:type ::thing")
+          (backward-char 3)
+          (cl-letf (((symbol-function 'cider-symbol-at-point) (lambda (&optional _) "::thing")))
+            (let* ((query (clara-explorer--prepare-query))
+                   (input (plist-get query :input)))
+              (should query)
+              (should (equal (plist-get input :production) "my.ns/x"))
+              (should (eq (plist-get input :side) :rhs))
+              (should (equal (plist-get input :token) "::thing"))
+              (should (equal (plist-get input :ns-form)
+                             "(ns my.ns\n  (:require [clara.rules :as r]))")))))))))
+
+(ert-deftest prepare-query-connected-without-matching-repl-falls-back-to-bb ()
+  "When `cider-connected-p' is non-nil yet `cider-current-repl' returns nil,
+`auto' falls back to bb and does not attempt token resolution over a nil conn."
+  (let ((clara-explorer-transport 'auto))
+    (with-clara-buffer "(ns my.ns)\n(r/defrule y [?t <- ::thing] => 1)\n"
+      (search-forward "::thing")
+      (backward-char 2)
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+                ((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'cider-current-ns) (lambda () "my.ns"))
+                ((symbol-function 'clara-explorer--resolve-token)
+                 (lambda (&rest _) (error "must not resolve over nil conn"))))
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing")))))))
+
+(ert-deftest source-root-dirs-offline-uses-the-origin-project-root ()
+  "E5 — the default root is the parent of the origin buffer's project root."
+  (let ((clara-explorer-source-roots nil))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'clara-explorer--buffer-project-root)
+                 (lambda (&optional buffer)
+                   (when (eq buffer (current-buffer)) "/checkouts/a-repo/"))))
+        (let ((clara-explorer--origin-buffer (current-buffer)))
+          (should (equal (clara-explorer--source-root-dirs nil) '("/checkouts/"))))))))
 
 (provide 'clara-explorer-test)
 ;;; clara-explorer-test.el ends here

@@ -4,6 +4,7 @@
             [clara.explorer.server.client :as client]
             [clara.explorer.server.navigate :as navigate]
             [clara.explorer.server.serve :as server]
+            [clara.explorer.server.source-context :as source-context]
             [clara.explorer.analyze :as analyze]
             [clara.explorer.annotation-fixtures :as fixtures]
             [clara.explorer.annotations.merge :as ann.merge]
@@ -17,6 +18,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.tools.logging :as log]
             [schema.test :as st]))
 
 (use-fixtures :once st/validate-schemas)
@@ -119,6 +121,29 @@
            (:type result)))
     (is (= ["clara.explorer.test.rules.loan-hierarchy-rules/insert-income-document"]
            (mapv :name (:targets result))))))
+
+(deftest test-unloaded-caller-namespace-resolves-from-the-ns-form
+  (register! hierarchy-session hierarchy-annotations)
+  (let [hierarchy-ns "clara.explorer.test.rules.loan-hierarchy-rules"
+        loaded {:production (str hierarchy-ns "/review-supporting-document")
+                :side :lhs
+                :caller-ns hierarchy-ns
+                :token "::supporting-document"}
+        static (assoc loaded
+                      :caller-ns "not.loaded.anywhere"
+                      :ns-form (format "(ns %s)" hierarchy-ns))]
+    (testing "a namespace the JVM never loaded still resolves, from the ns form text"
+      (is (= (client/navigate loaded) (client/navigate static))))
+    (testing "without the ns form the same query cannot resolve, so the fallback is what answered"
+      (is (contains? (client/navigate (dissoc static :ns-form)) :error)))
+    (testing "provenance takes the same path"
+      (let [provenance (fn [input]
+                         (client/fact-type-provenance
+                          {:node {:kind :cursor :input input}
+                           :direction :producer
+                           :depth 0
+                           :ancestors []}))]
+        (is (= (provenance loaded) (provenance static)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Consumer path (RHS)
@@ -489,3 +514,70 @@
                     (fn [& _] (throw (ex-info "boom" {})))]
         (is (str/starts-with? (:error (client/fact-type-provenance input))
                               "internal error:"))))))
+
+;; ---------------------------------------------------------------------------
+;; Source navigation context — no registered system required
+;; ---------------------------------------------------------------------------
+
+(def ^:private source-context-macros
+  {"defrule" :rule
+   "defquery" :query})
+
+(deftest navigation-context-answers-from-source-alone
+  (client/register! nil)
+  (with-redefs [server/get-current-system (constantly nil)]
+    (is (nil? (client/get-current-system)))
+    (let [source (str "(ns my.ns)\n"
+                      "(r/defrule foo\n"
+                      "  [?x <- Application]\n"
+                      "  => (insert! (->Result ?x)))\n")]
+      (is (= {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+             (client/navigation-context
+              {:source source
+               :cursor {:line 3 :column 10}
+               :production-macros source-context-macros}))))))
+
+(deftest navigation-context-reports-stable-errors
+  (testing "an out-of-range cursor"
+    (is (= {:error :invalid-cursor}
+           (client/navigation-context
+            {:source "(ns my.ns)"
+             :cursor {:line 99 :column 1}
+             :production-macros source-context-macros}))))
+  (testing "a malformed source does not fail before the operation or allocate byte arrays"
+    (is (= {:error :unreadable-source}
+           (client/navigation-context
+            {:source nil
+             :cursor {:line 1 :column 1}
+             :production-macros source-context-macros}))))
+  (testing "an unexpected throw never surfaces a source-bearing message"
+    (with-redefs [source-context/->navigation-context
+                  (fn [_] (throw (ex-info "source fragment: (r/defrule secret" {})))]
+      (is (= {:error :source-context-failed}
+             (client/navigation-context
+              {:source "(ns my.ns)"
+               :cursor {:line 1 :column 1}
+               :production-macros source-context-macros}))))))
+
+(deftest navigation-context-logs-never-carry-source-or-exception-text
+  (let [secret "TOP-SECRET-SOURCE"
+        events (atom [])]
+    (with-redefs [log/infof (fn [& args] (swap! events conj (vec args)))
+                  log/warnf (fn [& args] (swap! events conj (vec args)))
+                  log/errorf (fn [& args] (swap! events conj (vec args)))
+                  source-context/->navigation-context
+                  (fn [_] (throw (ex-info secret {})))]
+      (is (= {:error :source-context-failed}
+             (client/navigation-context
+              {:source secret
+               :cursor {:line 1 :column 1}
+               :production-macros source-context-macros})))
+      (let [logged (pr-str @events)]
+        (is (not (str/includes? logged secret)))
+        (is (not (str/includes? logged ":ns-form")))
+        (is (not (str/includes? logged "{:source")))))))

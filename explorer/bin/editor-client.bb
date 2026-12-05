@@ -7,6 +7,7 @@
 ;;   bb bin/editor-client.bb '<selection-edn>' '<navigate-input-edn>'
 ;;   bb bin/editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'
 ;;   bb bin/editor-client.bb --list-units '<registry-root>'
+;;   bb bin/editor-client.bb --source-context   # request EDN on stdin
 ;;
 ;; `--list-units` prints `[{:key :entry} …]` for every unit under the root, sorted by key:
 ;; `:key` is the display unit-key (`repo`, or `repo@<variant path>` for a variant), `:entry` the
@@ -31,11 +32,69 @@
 ;; `clara.explorer.server.navigate/navigate` (or `.../fact-type-provenance`). This mirrors the
 ;; server's `:registry` mode, so the bb answer and the nREPL answer over the same selection agree.
 ;;
-;; The editor resolves aliased/:: tokens to fq over its repl before calling, so this script assumes
-;; fq-in and does only pure normalization + callsite string matching. Source locations are always
-;; `:var? false` — bb loads no rule namespaces.
-(require '[babashka.fs :as fs]
+;; Tokens need not arrive fully qualified: `clara.explorer.server.navigate` decorates the bb
+;; runtime with static resolution when the input carries `:ns-form` (the buffer's `ns` form
+;; text), so `::kw`, `::alias/kw`, class, and record-constructor tokens resolve from that form
+;; here exactly as they do in the JVM client. A token the form cannot place still passes through
+;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
+;; bb loads no rule namespaces.
+;;
+;; `--source-context` answers `clara.explorer.server.source-context/->navigation-context`: pure
+;; source/cursor analysis, no registry unit, no composed analysis. Its request is a whole buffer,
+;; so it arrives as one EDN map on stdin — never argv, where it would hit `ARG_MAX` and appear in
+;; the process list — and it is printed on neither stdout nor stderr. The response keeps the
+;; operation's small context/error map; a failure outside the operation's own two error codes
+;; answers `{:error :source-context-failed}` plus the exception class on stderr.
+(require '[babashka.classpath :as cp]
+         '[babashka.fs :as fs]
          '[clojure.edn :as edn])
+
+(def ^:private server-root
+  (fs/parent (fs/parent (fs/canonicalize *file*))))
+
+(cp/add-classpath (str (fs/path server-root "src")))
+
+(require '[clara.explorer.server.source-context :as source-context])
+
+(defn- die [& msg]
+  (binding [*out* *err*] (apply println msg))
+  (System/exit 1))
+
+(defn- print-error [e]
+  (prn {:error (or (.getMessage e) (str e))}))
+
+(defn- read-stdin-request
+  "Read one EDN map from stdin. The payload can be an entire buffer, so neither it nor a reader
+  error message is printed: `what` names the safe thing to report instead."
+  [what]
+  (try
+    (let [input (edn/read-string (slurp *in*))]
+      (when-not (map? input)
+        (die (format "%s must be one EDN map" what)))
+      input)
+    (catch Throwable e
+      (die (format "Could not read %s from stdin: %s" what (.getName (class e)))))))
+
+(defn- run-source-context
+  "Answer `source-context/->navigation-context` from the request map on stdin. The request is the
+  whole current buffer; it stays out of output and diagnostics because only its size and cursor
+  are safe to report."
+  []
+  (let [input (read-stdin-request "source-context request")]
+    (try
+      (prn (source-context/->navigation-context input))
+      (catch Throwable e
+        (binding [*out* *err*]
+          (println (format "source-context failed: %s" (.getName (class e)))))
+        (prn {:error :source-context-failed})))))
+
+;; Source context needs only bb's built-in edamame and this source file. Handle it before
+;; bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
+(when (= "--source-context" (first *command-line-args*))
+  (when (next *command-line-args*)
+    (die "usage: bb editor-client.bb --source-context < request.edn"))
+  (run-source-context)
+  (System/exit 0))
 
 (load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
 
@@ -45,13 +104,6 @@
          '[clara.explorer.artifacts.shared.registry :as shared-registry]
          '[clara.explorer.server.navigate :as navigate]
          '[clara.explorer.server.tokens :as tokens])
-
-(defn- die [& msg]
-  (binding [*out* *err*] (apply println msg))
-  (System/exit 1))
-
-(defn- print-error [e]
-  (prn {:error (or (.getMessage e) (str e))}))
 
 (defn- ->unit-dir
   "The persistence dir of one unit, mirroring `clara.explorer.artifacts.store/get-out-dir`:

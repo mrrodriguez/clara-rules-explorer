@@ -1,13 +1,17 @@
 (ns clara.explorer.server.client
   "Editor-facing query surface. Pure EDN in, EDN out. No HTTP.
 
-   Both the Emacs (CIDER) and future neovim (Conjure) clients eval
-   `clara.explorer.server.client/navigate` or
-   `clara.explorer.server.client/fact-type-provenance` over nREPL and read the printed EDN
+   Both the Emacs (CIDER) and neovim (Conjure) clients eval
+   `clara.explorer.server.client/navigate`,
+   `clara.explorer.server.client/fact-type-provenance`, or
+   `clara.explorer.server.client/navigation-context` over nREPL and read the printed EDN
    result.  This namespace is the JVM shell: system registration, schema
    validation, live-namespace token resolution, and var-metadata source
    locations. The navigation itself lives in `nav/navigate` and
    `nav/fact-type-provenance`, which this namespace calls with the JVM runtime map.
+
+   `navigation-context` is pure source analysis — it needs no registered system and reads no
+   artifacts — and is the JVM twin of `bb bin/editor-client.bb --source-context`.
 
    Resolution reuses the analyzer's own logic (`ctor/resolve-record-type`
    for record/Java constructors, the serialized
@@ -19,6 +23,7 @@
             [clara.explorer.analyze.ctor :as ctor]
             [clara.explorer.server.navigate :as nav]
             [clara.explorer.server.schema :as schema]
+            [clara.explorer.server.source-context :as source-context]
             [clara.explorer.server.tokens :as tokens]
             [clojure.string :as str]
             [clojure.tools.logging :as log]
@@ -226,6 +231,40 @@
 ;; ---------------------------------------------------------------------------
 ;; Public API
 ;; ---------------------------------------------------------------------------
+
+(defn- get-source-byte-length
+  "UTF-8 byte length of a string source, or nil for malformed input. For safe diagnostics only:
+   the whole source buffer is never logged."
+  [source]
+  (when (string? source)
+    (alength (.getBytes ^String source java.nio.charset.StandardCharsets/UTF_8))))
+
+(s/defn navigation-context :- schema/NavigationContextResponse
+  "Answers a `schema/NavigationContextInput` from the shared source-context operation: the
+   production enclosing the cursor, its structural side, and the fact-type token under it.
+
+   No explorer system is needed — this is pure source analysis over the buffer text the editor
+   sends — so it also works before a session exists. The whole buffer arrives in `:source`, which
+   is why neither the success log nor the failure path prints it: diagnostics carry only the
+   cursor, byte count, and production-macro count. An unexpected throw answers
+   `{:error :source-context-failed}` rather than an exception whose message might quote source."
+  [input]
+  (let [{:keys [source cursor production-macros]} input
+        source-byte-length (get-source-byte-length source)]
+    (log/infof "navigation-context: cursor=%s bytes=%s macros=%d"
+               (pr-str cursor) (or source-byte-length "n/a") (count production-macros))
+    (try
+      (let [result (source-context/->navigation-context input)]
+        (if (:error result)
+          (log/warnf "navigation-context: %s" (:error result))
+          (log/infof "navigation-context: production=%s kind=%s side=%s token?=%s"
+                     (:production result) (:kind result) (:side result)
+                     (contains? result :token)))
+        result)
+      (catch Throwable e
+        (log/errorf "navigation-context failed: cursor=%s bytes=%s class=%s"
+                    (pr-str cursor) (or source-byte-length "n/a") (Class/.getName e))
+        {:error :source-context-failed}))))
 
 (defn- jvm-runtime
   "The `nav/navigate` runtime map over the editor's live

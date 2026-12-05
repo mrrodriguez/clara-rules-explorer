@@ -125,11 +125,18 @@ Navigation queries default to the `"auto"` transport: nREPL
 (`client/navigate` over Conjure) when the connected session has a running
 explorer system, otherwise the babashka transport (shelling out to
 `bb editor-client.bb` over the persisted artifact set — no Clara session is
-loaded and no Jetty server is started on the repl). The connected repl is
-still required in both modes: it resolves aliased/`::` symbols to
-fully-qualified form and maps namespaces to source files. Set
+loaded and no Jetty server is started on the repl). Set
 `vim.g.clara_explorer_transport = "bb"` (or `"nrepl"`) to force one, or
 toggle it with `:ClaraExplorerToggleTransport`.
+
+**No Conjure session is required in bb mode.** Every command gates on
+`conjure.require_transport`: bb reads persisted artifacts and runs with no
+session, `auto` resolves to bb without probing (a probe needs a session, and
+Conjure silently drops an eval without one), and a forced `"nrepl"` transport
+refuses with a clear message. With a session, the token is resolved over
+Conjure first; without one it is sent raw together with `:ns-form` (the
+buffer's `ns` form text), and the backend resolves it — see
+[Offline navigation](./explorer-editor-navigation.md#offline-navigation-no-repl).
 
 - **`g:clara_explorer_transport`** — `"auto"` (default), `"nrepl"`, or `"bb"`.
 - **`g:clara_explorer_registry_root`** — the registry root (the `rules-annos/`
@@ -140,12 +147,12 @@ toggle it with `:ClaraExplorerToggleTransport`.
   plugin build step must materialize that repo-relative symlink into the
   plugin-local directory before release).
 
-The bb transport resolves aliased/`::` symbols to fully-qualified form over
-`eval-str` before the query, exactly like the nREPL transport, then shells out
-for the navigation itself. `:ClaraExplorerSelectUnit` prompts for the
-single-unit registry selection and caches it; `:ClaraExplorerRefresh` and
-`:ClaraExplorerSwapSession` are no-ops in bb mode (re-persist the artifacts to
-pick up changes).
+With a connected session the bb transport still resolves aliased/`::` symbols
+to fully-qualified form over `eval-str` before the query, exactly like the
+nREPL transport; offline it sends the raw token with `:ns-form` instead.
+`:ClaraExplorerSelectUnit` prompts for the single-unit registry selection and
+caches it; `:ClaraExplorerRefresh` and `:ClaraExplorerSwapSession` are no-ops
+in bb mode (re-persist the artifacts to pick up changes).
 
 ## Development dependencies
 
