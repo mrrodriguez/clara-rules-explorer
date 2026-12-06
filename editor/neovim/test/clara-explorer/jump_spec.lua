@@ -46,11 +46,16 @@ local function buffer_visiting(path, lines)
 end
 
 --- Run `jump.locate` with an injected eval and return `location, reason`.
-local function locate(target, eval_edn)
+local function locate(target, eval_edn, extra_opts)
   local location, reason
-  jump.locate(target, { eval_edn = eval_edn }, function(loc, why)
+  local done = false
+  local opts = vim.tbl_extend("force", { eval_edn = eval_edn }, extra_opts or {})
+  jump.locate(target, opts, function(loc, why)
     location, reason = loc, why
+    done = true
   end)
+  vim.wait(10000, function() return done end, 25)
+  assert.is_true(done, "jump.locate timed out")
   return location, reason
 end
 
@@ -120,21 +125,28 @@ describe("jump.locate", function()
 
   it("skips the REPL without a Conjure connection instead of waiting on it", function()
     local root = scratch("no-conn/roots")
-    local file = write_file(root .. "/repo/src/my/ns.clj", { "(ns my.ns)" })
+    local file = write_file(root .. "/repo/src/my/ns.clj", { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
     local evaluated = false
     local location, reason
     with_restore(conjure, "connected", function() return false end, function()
       with_restore(conjure, "eval_edn", function() evaluated = true end, function()
-        with_restore(vim.g, "clara_explorer_source_roots", { root }, function()
-          jump.locate({ name = "my.ns/my-rule", ns = "my.ns" }, {}, function(loc, why)
-            location, reason = loc, why
+        with_restore(conjure, "locate_production", function(roots, ns, prod, cb)
+          assert.are.same({ root }, roots)
+          assert.are.same("my.ns", ns)
+          assert.are.same("my.ns/my-rule", prod)
+          cb({ file = file, line = 2, column = 1 }, nil, nil)
+        end, function()
+          with_restore(vim.g, "clara_explorer_source_roots", { root }, function()
+            jump.locate({ name = "my.ns/my-rule", ns = "my.ns" }, {}, function(loc, why)
+              location, reason = loc, why
+            end)
           end)
         end)
       end)
     end)
     assert.is_false(evaluated)
     assert.is_nil(reason)
-    assert.are.same({ path = file }, location)
+    assert.are.same({ path = file, line = 2, column = 1 }, location)
   end)
 
   it("offline, derives the default source root from the origin buffer's project", function()
@@ -148,24 +160,36 @@ describe("jump.locate", function()
     })
     local target = { name = "my-app.rules/my-rule", ns = "my-app.rules" }
     -- The origin visits a *different* file, so the open-buffer step cannot answer
-    -- and the source-root walk has to find the target on its own.
+    -- and the source-root lookup has to receive the origin project's parent dir.
     local origin = buffer_visiting(origin_path, { "(ns other-app.core)" })
     vim.api.nvim_set_current_buf(origin)
+    local seen_roots = {}
     with_restore(conjure, "connected", function() return false end, function()
       with_restore(vim.g, "clara_explorer_source_roots", nil, function()
         with_restore(jump, "project_dir_cache", nil, function()
-          local location, reason
-          jump.locate(target, {}, function(loc, why)
-            location, reason = loc, why
+          with_restore(conjure, "locate_production", function(roots, _ns, _prod, cb)
+            seen_roots[#seen_roots + 1] = roots
+            cb({ file = target_path, line = 2, column = 1 }, nil, nil)
+          end, function()
+            local location, reason
+            jump.locate(target, {}, function(loc, why)
+              location, reason = loc, why
+            end)
+            assert.is_nil(reason)
+            assert.are.same({ path = target_path, line = 2, column = 1 }, location)
+            local explicit
+            jump.locate(target, { origin_bufnr = origin }, function(loc) explicit = loc end)
+            assert.are.same(
+              { path = target_path, line = 2, column = 1 },
+              explicit,
+              "an explicit origin answers the same"
+            )
           end)
-          assert.is_nil(reason)
-          assert.are.same({ path = target_path }, location)
-          local explicit
-          jump.locate(target, { origin_bufnr = origin }, function(loc) explicit = loc end)
-          assert.are.same({ path = target_path }, explicit, "an explicit origin answers the same")
         end)
       end)
     end)
+    assert.are.same({ root }, seen_roots[1])
+    assert.are.same({ root }, seen_roots[2])
     vim.api.nvim_buf_delete(origin, { force = true })
   end)
 
@@ -188,69 +212,67 @@ describe("jump.locate", function()
     assert.are.same({ path = scratch("j3b") .. "/other.ns.clj" }, location)
   end)
 
-  it("J4 finds the namespace through the source roots", function()
+  it("J4 locates through real bb --locate-production, skipping build dirs and wrong ns", function()
+    if vim.fn.executable("bb") ~= 1 then
+      pending("bb not on PATH")
+      return
+    end
     local root = scratch("j4/roots")
-    local shallow = write_file(root .. "/two/src/my/ns.clj", { "(ns my.ns)" })
+    write_file(root .. "/a-wrong/src/my/ns.clj", { "(ns other.ns)", "(r/defrule my-rule [A] => 1)" })
+    local shallow = write_file(root .. "/two/src/my/ns.clj", { "(ns my.ns)", "  (r/defrule my-rule [A] => 1)" })
     write_file(root .. "/one/modules/rules/src/main/clojure/my/ns.clj", { "(ns my.ns)" })
-    local wrong = write_file(root .. "/wrong/deep/deeper/deepest/src/my/ns.clj", { "(ns other.ns)" })
     write_file(root .. "/node_modules/src/my/ns.clj", { "(ns my.ns)" })
     write_file(root .. "/out/src/my/ns.clj", { "(ns my.ns)" })
     write_file(root .. "/target/src/my/ns.clj", { "(ns my.ns)" })
     write_file(root .. "/.hidden/src/my/ns.clj", { "(ns my.ns)" })
 
-    local candidates = jump.source_root_candidates("my.ns", { root })
-    assert.are.same(3, #candidates)
-    assert.are.same(shallow, candidates[1])
-    for _, path in ipairs(candidates) do
-      local relative = path:sub(#root + 1)
-      for _, skipped in ipairs({ "/node_modules/", "/out/", "/target/", "/.hidden/" }) do
-        assert.is_nil(relative:find(skipped, 1, true), relative)
-      end
-    end
-    -- The wrong-ns candidate is a path match that only the `ns` check rejects.
-    assert.are.same("other.ns", jump.ns_name_of_file(wrong))
-
     with_restore(vim.g, "clara_explorer_source_roots", { root }, function()
-      local location = locate({ name = "my.ns/my-rule", ns = "my.ns" }, function(opts) opts.on_error("no repl") end)
-      assert.are.same({ path = shallow }, location)
+      local location = locate(
+        { name = "my.ns/my-rule", ns = "my.ns" },
+        function(opts) opts.on_error("no repl") end,
+        { transport = "bb" }
+      )
+      assert.are.same({ path = shallow, line = 2, column = 3 }, location)
     end)
   end)
 
-  it("J4 orders candidates by root, then depth, then path", function()
-    local first = scratch("j4-order/first")
-    local second = scratch("j4-order/second")
-    local deep = write_file(first .. "/repo/modules/src/my/ns.clj", { "(ns my.ns)" })
-    local shallow_b = write_file(first .. "/b-repo/src/my/ns.clj", { "(ns my.ns)" })
-    local shallow_a = write_file(first .. "/a-repo/src/my/ns.cljc", { "(ns my.ns)" })
-    local shallower_in_second = write_file(second .. "/src/my/ns.clj", { "(ns my.ns)" })
-    assert.are.same(
-      { shallow_a, shallow_b, deep, shallower_in_second },
-      jump.source_root_candidates("my.ns", { first, second })
-    )
-  end)
-
-  it("J4 an empty skip list skips nothing but dot-directories", function()
+  it("J4 forwards configured skip_directories (including empty {}) to locate_production", function()
     local root = scratch("j4-skip")
-    local built = write_file(root .. "/repo/target/my/ns.clj", { "(ns my.ns)" })
-    write_file(root .. "/repo/.cpcache/my/ns.clj", { "(ns my.ns)" })
-    with_restore(
-      vim.g,
-      "clara_explorer_source_roots_skip_directories",
-      {},
-      function() assert.are.same({ built }, jump.source_root_candidates("my.ns", { root })) end
-    )
-    assert.are.same({}, jump.source_root_candidates("my.ns", { root }))
+    local built = write_file(root .. "/repo/target/my/ns.clj", { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
+    local seen_skips = {}
+    with_restore(vim.g, "clara_explorer_source_roots", { root }, function()
+      with_restore(conjure, "locate_production", function(_roots, _ns, _prod, cb, opts)
+        seen_skips[#seen_skips + 1] = opts.skip_directories == nil and "nil" or opts.skip_directories
+        cb({ file = built, line = 2, column = 1 }, nil, nil)
+      end, function()
+        with_restore(vim.g, "clara_explorer_source_roots_skip_directories", nil, function()
+          locate({ name = "my.ns/my-rule", ns = "my.ns" }, function(opts) opts.on_error("no repl") end)
+        end)
+        with_restore(vim.g, "clara_explorer_source_roots_skip_directories", {}, function()
+          locate({ name = "my.ns/my-rule", ns = "my.ns" }, function(opts) opts.on_error("no repl") end)
+        end)
+      end)
+    end)
+    assert.are.same("nil", seen_skips[1])
+    assert.are.same({}, seen_skips[2])
   end)
 
   it("J6 reports the remedy and finds nothing", function()
     with_restore(vim.g, "clara_explorer_source_roots", { scratch("j6/empty") }, function()
-      local location, reason = locate(
-        { name = "no.such.ns/a-rule", ns = "no.such.ns" },
-        function(opts) opts.on_error("no repl") end
+      with_restore(
+        conjure,
+        "locate_production",
+        function(_roots, _ns, _prod, cb) cb(nil, nil, "not-found") end,
+        function()
+          local location, reason = locate(
+            { name = "no.such.ns/a-rule", ns = "no.such.ns" },
+            function(opts) opts.on_error("no repl") end
+          )
+          assert.is_nil(location)
+          assert.truthy(reason:find("g:clara_explorer_source_roots", 1, true))
+          assert.truthy(reason:find("(no repl)", 1, true))
+        end
       )
-      assert.is_nil(location)
-      assert.truthy(reason:find("g:clara_explorer_source_roots", 1, true))
-      assert.truthy(reason:find("(no repl)", 1, true))
     end)
   end)
 
@@ -607,6 +629,47 @@ describe("jump.show", function()
     assert.are.same(win_a, vim.api.nvim_get_current_win())
     assert.are.same({ 3, expected_byte_col }, vim.api.nvim_win_get_cursor(0))
     vim.api.nvim_set_option_value("modified", false, { buf = buf_a })
+    vim.cmd("only")
+  end)
+
+  it("uses pre-resolved line/column from locate_production for unvisited files without a second call", function()
+    local dir = scratch("j-preresolved")
+    local file = write_file(dir .. "/a.clj", { "(ns a)", "  (r/defrule rule-a [A] => 1)" })
+    vim.cmd("only")
+    with_restore(conjure, "production_position", function() error("must not call production_position") end, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = file, line = 2, column = 3 }, { name = "a/rule-a", ns = "a" }) end
+      )
+    end)
+    assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+    vim.cmd("only")
+  end)
+
+  it("reports a pre-resolved position_error without opening the file or pushing a jump", function()
+    local dir = scratch("j-preresolved-miss")
+    local file = write_file(dir .. "/a.clj", { "(ns a)" })
+    local b = write_file(dir .. "/b.clj", { "(ns b)" })
+    vim.cmd("only")
+    vim.cmd.edit(b)
+    local origin = vim.api.nvim_get_current_win()
+    local notified, pushed = nil, false
+    with_restore(conjure, "production_position", function() error("must not call production_position") end, function()
+      with_restore(jump, "push_jump", function() pushed = true end, function()
+        with_restore(
+          vim,
+          "notify",
+          function(msg) notified = msg end,
+          function() jump.show({ path = file, position_error = "not-found" }, { name = "a/missing", ns = "a" }) end
+        )
+      end)
+    end)
+    assert.is_false(pushed)
+    assert.are.same(origin, vim.api.nvim_get_current_win())
+    assert.are.same(-1, vim.fn.bufnr(file))
+    assert.truthy(notified:find("not found", 1, true))
     vim.cmd("only")
   end)
 

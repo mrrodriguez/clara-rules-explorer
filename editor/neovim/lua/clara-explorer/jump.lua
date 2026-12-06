@@ -61,13 +61,6 @@ local function file_path(path)
   return nil
 end
 
---- Read up to `count` lines of PATH without opening a buffer.
-local function read_head(path, count)
-  local ok, lines = pcall(vim.fn.readfile, path, "", count)
-  if not ok or type(lines) ~= "table" then return nil end
-  return lines
-end
-
 --- Open a located source in the current window: an absolute path, a `file:`
 -- URL, or a `jar:` URL (through Neovim's zipfile support).  A file that already
 -- has a loaded buffer is shown as that buffer rather than re-edited: `:edit` of
@@ -251,86 +244,15 @@ function M.ns_name_from_text(text)
   end
 end
 
---- The namespace of the source file at PATH, or nil.
-function M.ns_name_of_file(path)
-  local lines = read_head(path, 200)
-  if not lines then return nil end
-  return M.ns_name_from_text(table.concat(lines, "\n"))
-end
-
---- NS's source path relative to a source directory, without an extension.
--- Dots become separators and dashes underscores, as Clojure munges a namespace
--- into a resource name.
-function M.ns_relative_path(ns) return (ns:gsub("%.", "/"):gsub("%-", "_")) end
-
 local function is_clojure_source(name) return name:match("%.clj[cs]?$") ~= nil end
 
---- The source-root walk's default skip list: compile output and vendor trees.
-local DEFAULT_SKIP_DIRECTORIES = { "node_modules", "target", "out" }
-
---- Directory names the source-root walk never enters.  A configured list
--- replaces the defaults, so a project can add its own build directory; an empty
--- list skips nothing (dot-directories aside), as in Emacs.
+--- Configured directory names the source-root walk skips, or nil to let the
+-- shared Clojure locator apply its defaults (`node_modules`, `target`, `out`).
+-- An explicit empty list `{}` skips nothing except dot-directories.
 local function skip_directories()
   local configured = vim.g.clara_explorer_source_roots_skip_directories
   if type(configured) == "table" then return configured end
-  return DEFAULT_SKIP_DIRECTORIES
-end
-
---- True when STR ends in SUFFIX.
-local function ends_with(str, suffix) return #str >= #suffix and str:sub(-#suffix) == suffix end
-
---- Number of `/` separators in PATH: its depth, for shallowest-first order.
-local function path_depth(path) return select(2, path:gsub("/", "")) end
-
---- Files at any depth under ROOT whose path ends in `/<relative>.clj` or
--- `/<relative>.cljc`, shallowest first, then by path, so the order never depends
--- on the filesystem's listing order.  Dot-directories and the SKIPPED names are
--- not entered: a compiled `.cljc` copy shares its source's `ns` form, so the
--- `ns` check alone cannot reject it.  `vim.fs.dir` follows no symlinked
--- directory (matching Emacs's `directory-files-recursively`) and skips an
--- unreadable one.
-local function root_candidates(root, relative, skipped)
-  local clj = "/" .. relative .. ".clj"
-  local cljc = "/" .. relative .. ".cljc"
-  local found = {}
-  local iter = vim.fs.dir(root, {
-    depth = math.huge,
-    skip = function(dir)
-      local name = vim.fs.basename(dir)
-      return name:sub(1, 1) ~= "." and not skipped[name]
-    end,
-  })
-  for name, kind in iter do
-    if kind == "file" then
-      local path = root .. "/" .. name
-      if ends_with(path, clj) or ends_with(path, cljc) then found[#found + 1] = path end
-    end
-  end
-  table.sort(found, function(a, b)
-    local depth_a, depth_b = path_depth(a), path_depth(b)
-    if depth_a ~= depth_b then return depth_a < depth_b end
-    return a < b
-  end)
-  return found
-end
-
---- Files under ROOTS that could hold NS: roots in order, shallowest first in
--- each.  The walk has no depth limit, so a root may be one checkout or a
--- directory of them, and a ruleset nested a few directories into a repo is
--- still found.
-function M.source_root_candidates(ns, roots)
-  local relative = M.ns_relative_path(ns)
-  local skipped = {}
-  for _, name in ipairs(skip_directories()) do
-    skipped[name] = true
-  end
-  local out = {}
-  for _, root in ipairs(roots or {}) do
-    local normalized = vim.fs.normalize(root):gsub("/+$", "")
-    if vim.fn.isdirectory(normalized) == 1 then vim.list_extend(out, root_candidates(normalized, relative, skipped)) end
-  end
-  return out
+  return nil
 end
 
 --- The directories `g:clara_explorer_source_roots` names, resolving its default.
@@ -451,28 +373,19 @@ local function open_buffer_for_ns(ns)
   return nil
 end
 
---- A source-root candidate whose `ns` form names NS, or nil.
-local function source_root_file(ns, roots)
-  for _, path in ipairs(M.source_root_candidates(ns, roots)) do
-    if M.ns_name_of_file(path) == ns then return path end
-  end
-  return nil
-end
-
 --- Locate production TARGET without displaying or selecting anything.
--- Calls `cb(location)` with `{path = …}` or `{path = …, line = …}`, or
--- `cb(nil, reason)` when nothing found it.  `opts` carries `origin_bufnr` (the
--- buffer whose REPL answers and whose project supplies the default source
--- root) and an optional `eval_edn` for tests.  `origin_bufnr` defaults to the
--- current buffer: navigate's picker runs from the source buffer, which is the
--- one the jump started in.
+-- Calls `cb(location)` with `{path = …}` (and optional `line`, `column`,
+-- `position_error`), or `cb(nil, reason)` when nothing found it.  `opts`
+-- carries `origin_bufnr` (the buffer whose REPL answers and whose project
+-- supplies the default source root), `transport`, and an optional `eval_edn`
+-- for tests.  `origin_bufnr` defaults to the current buffer: navigate's picker
+-- runs from the source buffer, which is the one the jump started in.
 --
 -- Order: the REPL's var metadata and resource (step 1), an already-open buffer
--- whose `ns` form names the namespace (step 2), then the source roots (step 3).
--- `show` positions point using the shared `production-position` operation
--- against the displayed/unsaved buffer text.  Without a Conjure connection the
--- REPL step is skipped (see `repl_eval`), and a REPL error is named in the
--- final reason.
+-- whose `ns` form names the namespace (step 2), then the source roots through
+-- the shared Clojure `locate-production` operation (step 3).  Without a Conjure
+-- connection the REPL step is skipped (see `repl_eval`), and a REPL error is
+-- named in the final reason.
 function M.locate(target, opts, cb)
   opts = opts or {}
   local eval_edn = opts.eval_edn or repl_eval
@@ -491,18 +404,29 @@ function M.locate(target, opts, cb)
       return
     end
     M.project_dir(origin_bufnr, eval_edn, function(project)
-      local found = source_root_file(ns, M.source_roots(project))
-      if found then
-        cb({ path = found })
-        return
-      end
-      cb(
-        nil,
-        ("clara-explorer: cannot locate %s%s — load it, open its source, or set g:clara_explorer_source_roots"):format(
-          ns,
-          type(repl_error) == "string" and (" (" .. repl_error .. ")") or ""
+      local roots = M.source_roots(project)
+      conjure.locate_production(roots, ns, name, function(found)
+        if found and found.file then
+          cb({
+            path = found.file,
+            line = found.line,
+            column = found.column,
+            position_error = found.position_error,
+          })
+          return
+        end
+        cb(
+          nil,
+          ("clara-explorer: cannot locate %s%s — load it, open its source, or set g:clara_explorer_source_roots"):format(
+            ns,
+            type(repl_error) == "string" and (" (" .. repl_error .. ")") or ""
+          )
         )
-      )
+      end, {
+        origin_bufnr = origin_bufnr,
+        transport = opts.transport,
+        skip_directories = skip_directories(),
+      })
     end)
   end
 
@@ -598,24 +522,20 @@ function M.show(location, target, opts)
     vim.notify("clara-explorer: missing production name", vim.log.levels.WARN)
     return
   end
-  local source = source_text_for_path(path)
-  if source == nil then
-    vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
-    return
-  end
   local origin = vim.api.nvim_get_current_win()
-  conjure.production_position(source, production, function(pos, err, err_code)
-    if err or not pos then
-      if err_code == "not-found" then
-        vim.notify(
-          ("clara-explorer: production %s not found in %s"):format(production, target.ns or path),
-          vim.log.levels.WARN
-        )
-      else
-        vim.notify(err or "clara-explorer: production-position failed", vim.log.levels.WARN)
-      end
-      return
+
+  local function report_miss(err, err_code)
+    if err_code == "not-found" then
+      vim.notify(
+        ("clara-explorer: production %s not found in %s"):format(production, target.ns or path),
+        vim.log.levels.WARN
+      )
+    else
+      vim.notify(err or conjure.production_position_error_message(err_code), vim.log.levels.WARN)
     end
+  end
+
+  local function place_cursor(pos)
     if vim.api.nvim_win_is_valid(origin) then pcall(vim.api.nvim_set_current_win, origin) end
     M.push_jump()
     local win = navigation_window(path, opts.keep_window)
@@ -631,6 +551,32 @@ function M.show(location, target, opts)
     local line_text = vim.api.nvim_buf_get_lines(0, target_line - 1, target_line, false)[1] or ""
     local byte_col = conjure.column_to_byte_col(line_text, pos.column) or 0
     pcall(vim.api.nvim_win_set_cursor, 0, { target_line, byte_col })
+  end
+
+  local file = file_path(path)
+  local existing = file and vim.fn.bufnr(file) or -1
+  local has_loaded_buf = existing ~= -1 and vim.api.nvim_buf_is_loaded(existing)
+
+  if not has_loaded_buf and type(location.line) == "number" and type(location.column) == "number" then
+    place_cursor({ line = location.line, column = location.column })
+    return
+  end
+  if not has_loaded_buf and location.position_error then
+    report_miss(nil, location.position_error)
+    return
+  end
+
+  local source = source_text_for_path(path)
+  if source == nil then
+    vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
+    return
+  end
+  conjure.production_position(source, production, function(pos, err, err_code)
+    if err or not pos then
+      report_miss(err, err_code)
+      return
+    end
+    place_cursor(pos)
   end, {
     transport = opts.transport,
     origin_bufnr = opts.origin_bufnr,

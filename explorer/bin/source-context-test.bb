@@ -21,11 +21,13 @@
 
 (require 'clara.explorer.server.source-parse-test
          'clara.explorer.server.source-context-test
+         'clara.explorer.server.source-locate-test
          'clara.explorer.source-context.corpus-test)
 
 (let [{:keys [fail error] :as summary}
       (test/run-tests 'clara.explorer.server.source-parse-test
                       'clara.explorer.server.source-context-test
+                      'clara.explorer.server.source-locate-test
                       'clara.explorer.source-context.corpus-test)]
   (prn summary)
   (System/exit (if (zero? (+ (or fail 0) (or error 0))) 0 1)))

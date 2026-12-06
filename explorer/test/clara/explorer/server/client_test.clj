@@ -5,6 +5,7 @@
             [clara.explorer.server.navigate :as navigate]
             [clara.explorer.server.serve :as server]
             [clara.explorer.server.source-context :as source-context]
+            [clara.explorer.server.source-locate :as source-locate]
             [clara.explorer.analyze :as analyze]
             [clara.explorer.annotation-fixtures :as fixtures]
             [clara.explorer.annotations.merge :as ann.merge]
@@ -622,3 +623,37 @@
       (let [logged (pr-str @events)]
         (is (not (str/includes? logged secret)))
         (is (not (str/includes? logged "{:source")))))))
+
+;; ---------------------------------------------------------------------------
+;; Source-root locator — no registered system required
+;; ---------------------------------------------------------------------------
+
+(deftest locate-production-answers-from-roots-without-a-system
+  (client/register! nil)
+  (let [root (clojure.java.io/file "target" "tmp"
+                                   (str "client-locate-" (System/nanoTime)))
+        file (clojure.java.io/file root "repo" "src" "demo_ns" "core.clj")]
+    (try
+      (.mkdirs (.getParentFile file))
+      (spit file "(ns demo-ns.core)\n\n  (r/defrule foo [A] => 1)\n")
+      (with-redefs [server/get-current-system (constantly nil)]
+        (is (nil? (client/get-current-system)))
+        (is (= {:file (.getPath file) :line 3 :column 3}
+               (client/locate-production
+                {:roots [(.getPath root)]
+                 :production "demo-ns.core/foo"
+                 :production-macros source-context-macros})))
+        (is (= {:error :not-found}
+               (client/locate-production
+                {:roots [(.getPath root)]
+                 :production "no.such.ns/foo"}))))
+      (with-redefs [source-locate/locate-production
+                    (fn [_] (throw (ex-info "boom" {})))]
+        (is (= {:error :locate-production-failed}
+               (client/locate-production
+                {:roots [(.getPath root)]
+                 :production "demo-ns.core/foo"}))))
+      (finally
+        (when (.exists root)
+          (doseq [^java.io.File f (reverse (file-seq root))]
+            (.delete f)))))))

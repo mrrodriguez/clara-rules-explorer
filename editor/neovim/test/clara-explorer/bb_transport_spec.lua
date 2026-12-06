@@ -1461,3 +1461,65 @@ describe("conjure.production_position", function()
     assert.are.same({ line = filler_lines + 2, column = 20 }, got.pos)
   end)
 end)
+
+describe("conjure.locate_production", function()
+  local edn = require("clara-explorer.edn")
+
+  it("encodes roots, optional skip_directories, and nREPL code", function()
+    local req_default = conjure.locate_production_request({ "/a/", "/b" }, "my.ns", "my.ns/r", { defrule = "rule" })
+    local decoded, err = edn.decode(req_default)
+    assert.is_nil(err)
+    assert.are.same({ "/a", "/b" }, decoded.roots)
+    assert.are.same("my.ns", decoded.ns)
+    assert.are.same("my.ns/r", decoded.production)
+    assert.is_nil(decoded["skip-directories"])
+
+    local req_empty_skip = conjure.locate_production_request({ "/a" }, "my.ns", "my.ns/r", { defrule = "rule" }, {})
+    assert.truthy(req_empty_skip:find(":skip-directories []", 1, true))
+
+    local code = conjure.locate_production_code({ "/a" }, "my.ns", "my.ns/r", { defrule = "rule" }, { "target" })
+    assert.truthy(code:find("clara.explorer.server.client/locate-production", 1, true))
+    assert.truthy(code:find(':skip-directories ["target"]', 1, true))
+  end)
+
+  it("dispatches to bb stdin and nREPL", function()
+    local captured, got
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(vim, "system", function(cmd, opts, on_exit)
+          captured = { cmd = cmd, opts = opts }
+          on_exit({ code = 0, stdout = '{:file "/a/my/ns.clj" :line 5 :column 3}', stderr = "" })
+          return {}
+        end, function()
+          conjure.locate_production(
+            { "/a" },
+            "my.ns",
+            "my.ns/r",
+            function(found, err, code) got = { found = found, err = err, code = code } end,
+            { transport = "bb" }
+          )
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return got ~= nil end, 10)
+    assert.are.same({ "bb", "/p/editor-client.bb", "--locate-production" }, captured.cmd)
+    assert.truthy(captured.opts.stdin:find(':production "my.ns/r"', 1, true))
+    assert.are.same({ file = "/a/my/ns.clj", line = 5, column = 3 }, got.found)
+
+    local nrepl_got
+    stub_eval(function(opts)
+      assert.truthy(opts.code:find("client/locate-production", 1, true))
+      opts["on-result"]('{:file "/a/my/ns.clj" :position-error :not-found}')
+    end)
+    conjure.locate_production(
+      { "/a" },
+      "my.ns",
+      "my.ns/r",
+      function(found, err, code) nrepl_got = { found = found, err = err, code = code } end,
+      { transport = "nrepl" }
+    )
+    assert.are.same({ file = "/a/my/ns.clj", position_error = "not-found" }, nrepl_got.found)
+    assert.is_nil(nrepl_got.err)
+    assert.is_nil(nrepl_got.code)
+  end)
+end)

@@ -824,6 +824,9 @@ local SOURCE_CONTEXT_FORM = [[((requiring-resolve 'clara.explorer.server.client/
 --- Clojure form that answers a production-position request over nREPL.
 local PRODUCTION_POSITION_FORM = [[((requiring-resolve 'clara.explorer.server.client/production-position) %s)]]
 
+--- Clojure form that answers a locate-production request over nREPL.
+local LOCATE_PRODUCTION_FORM = [[((requiring-resolve 'clara.explorer.server.client/locate-production) %s)]]
+
 --- Largest UTF-8 byte size of one source literal sent over nREPL.
 -- The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
 -- and the compiler rejects a larger literal, which a 10K-line buffer is. 30000
@@ -970,6 +973,49 @@ function M.bb_production_position(request_edn, cb)
   bb_run_stdin("--production-position", "production-position", request_edn, cb)
 end
 
+local function edn_string_vector(items)
+  local parts = {}
+  for i, item in ipairs(items or {}) do
+    parts[i] = M.edn_string(item)
+  end
+  return "[" .. table.concat(parts, " ") .. "]"
+end
+
+local function normalize_root_path(root)
+  local norm = vim.fs.normalize(root)
+  if #norm > 1 then norm = norm:gsub("/+$", "") end
+  return norm
+end
+
+--- EDN request for shared source-root lookup across ROOTS for NS / PRODUCTION.
+-- SKIP_DIRECTORIES is nil to use the backend's defaults, or a table (possibly
+-- empty `{}` to skip only dot-directories).
+function M.locate_production_request(roots, ns, production, macros, skip_directories)
+  local normalized = {}
+  for i, root in ipairs(roots or {}) do
+    normalized[i] = normalize_root_path(root)
+  end
+  return "{"
+    .. join_entries(
+      kv("roots", edn_string_vector(normalized)),
+      kv("ns", ns and M.edn_string(ns)),
+      kv("production", production and M.edn_string(production)),
+      kv("production-macros", macros and M.source_context_macros(macros)),
+      kv("skip-directories", type(skip_directories) == "table" and edn_string_vector(skip_directories) or nil)
+    )
+    .. "}"
+end
+
+--- Build the nREPL form for a locate-production request across ROOTS.
+function M.locate_production_code(roots, ns, production, macros, skip_directories)
+  return LOCATE_PRODUCTION_FORM:format(M.locate_production_request(roots, ns, production, macros, skip_directories))
+end
+
+--- Answer REQUEST_EDN through `bb editor-client.bb --locate-production`.
+function M.bb_locate_production(request_edn, cb)
+  bb_run_stdin("--locate-production", "locate-production", request_edn, cb)
+end
+
 --- Answer the shared navigation context for SOURCE at LINE/COLUMN on TRANSPORT
 -- (`"bb"`, the default, or `"nrepl"`). MACROS is the production-macro table.
 -- `opts.origin_bufnr` is forwarded to the nREPL path; the bb path needs no
@@ -1109,6 +1155,79 @@ function M.production_position(source, production, cb, opts)
         local result, err = edn.decode(value)
         if err then
           handle(nil, "clara-explorer: production-position returned invalid EDN: " .. err)
+          return
+        end
+        handle(result, nil)
+      end,
+      on_error = function(msg) handle(nil, msg) end,
+    })
+  end
+  if opts.transport then
+    query(opts.transport)
+  else
+    M.with_transport(query, { origin_bufnr = opts.origin_bufnr })
+  end
+end
+
+--- Locate PRODUCTION of NS under ROOTS through the shared Clojure operation.
+-- Resolves the transport once unless `opts.transport` is given, and calls
+-- `cb(found, err, err_code)` where `found` is `{file, line, column, position_error}`
+-- on match, or `nil` when no file under ROOTS declares NS.
+function M.locate_production(roots, ns, production, cb, opts)
+  opts = opts or {}
+  if not roots or #roots == 0 then
+    cb(nil, nil, "not-found")
+    return
+  end
+  local macros = opts.macros or M.production_macros()
+  local skip = opts.skip_directories
+  local function handle(raw, err)
+    if err then
+      cb(nil, err, nil)
+      return
+    end
+    if type(raw) ~= "table" then
+      cb(nil, "clara-explorer: locate-production failed", "locate-production-failed")
+      return
+    end
+    if raw.error then
+      cb(nil, nil, raw.error)
+      return
+    end
+    if type(raw.file) == "string" and raw.file ~= "" then
+      M.debug_log(
+        "locate-production ns="
+          .. tostring(ns)
+          .. " file="
+          .. raw.file
+          .. " line="
+          .. tostring(raw.line)
+          .. " column="
+          .. tostring(raw.column)
+      )
+      cb({
+        file = raw.file,
+        line = type(raw.line) == "number" and raw.line or nil,
+        column = type(raw.column) == "number" and raw.column or nil,
+        position_error = raw["position-error"],
+      }, nil, nil)
+      return
+    end
+    cb(nil, nil, "not-found")
+  end
+  local function query(transport)
+    if transport == "bb" then
+      M.bb_locate_production(M.locate_production_request(roots, ns, production, macros, skip), handle)
+      return
+    end
+    M.eval_edn({
+      code = M.locate_production_code(roots, ns, production, macros, skip),
+      origin_bufnr = opts.origin_bufnr,
+      passive = true,
+      on_value = function(value)
+        local result, err = edn.decode(value)
+        if err then
+          handle(nil, "clara-explorer: locate-production returned invalid EDN: " .. err)
           return
         end
         handle(result, nil)

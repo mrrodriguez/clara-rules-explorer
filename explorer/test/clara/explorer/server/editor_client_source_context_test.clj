@@ -162,3 +162,50 @@
                       "(r/defrule foo [A] => 1)")]
         (is (not (zero? exit)))
         (is (re-find #"--production-position < request.edn" err))))))
+
+(defn- run-locate-production
+  "Spawn `bb editor-client.bb --locate-production`, feeding `request` on stdin."
+  [request]
+  (shell/sh "bb" (str editor-client-script) "--locate-production" :in (pr-str request)))
+
+(deftest locate-production-answers-through-stdin
+  (when (force runnable?)
+    (let [root (io/file "target" "tmp" (str "bb-locate-" (System/nanoTime)))
+          file (io/file root "repo" "src" "demo_ns" "core.clj")]
+      (try
+        (.mkdirs (.getParentFile file))
+        (spit file "(ns demo-ns.core)\n(let [x \"😀\"] (r/defrule foo [A] => 1))\n")
+        (testing "locates the file and returns opening line and code-point column"
+          (let [{:keys [exit out err]}
+                (run-locate-production
+                 {:roots [(.getPath root)]
+                  :production "demo-ns.core/foo"
+                  :production-macros corpus/default-production-macros})]
+            (is (zero? exit) err)
+            (is (= {:file (.getPath file) :line 2 :column 14}
+                   (edn/read-string out)))))
+        (testing "returns :file with :position-error when production is absent"
+          (let [{:keys [exit out err]}
+                (run-locate-production
+                 {:roots [(.getPath root)]
+                  :production "demo-ns.core/missing"
+                  :production-macros corpus/default-production-macros})]
+            (is (zero? exit) err)
+            (is (= {:file (.getPath file) :position-error :not-found}
+                   (edn/read-string out)))))
+        (testing "returns :not-found when no file declares the namespace"
+          (let [{:keys [exit out err]}
+                (run-locate-production
+                 {:roots [(.getPath root)]
+                  :production "missing.ns/foo"})]
+            (is (zero? exit) err)
+            (is (= {:error :not-found} (edn/read-string out)))))
+        (testing "refuses positional arguments in argv"
+          (let [{:keys [exit err]}
+                (shell/sh "bb" (str editor-client-script) "--locate-production" "{:roots []}")]
+            (is (not (zero? exit)))
+            (is (re-find #"--locate-production < request.edn" err))))
+        (finally
+          (when (.exists root)
+            (doseq [^java.io.File f (reverse (file-seq root))]
+              (.delete f))))))))

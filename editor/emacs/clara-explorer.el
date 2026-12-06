@@ -554,6 +554,47 @@ literals with redacted failure diagnostics."
        (clara-explorer--production-position-code source production)
        conn t))))
 
+(defun clara-explorer--locate-production-request (roots ns production)
+  "The EDN request for shared source-root lookup across ROOTS for NS / PRODUCTION."
+  (let ((expanded (vconcat (mapcar #'expand-file-name roots)))
+        (skip (vconcat clara-explorer-source-roots-skip-directories)))
+    (format "{:roots %s :ns %s :production %s :production-macros %s :skip-directories %s}"
+            (clara-explorer--edn-value expanded)
+            (clara-explorer--edn-value ns)
+            (clara-explorer--edn-value production)
+            (clara-explorer--source-context-macros-edn)
+            (clara-explorer--edn-value skip))))
+
+(defun clara-explorer--locate-production-code (roots ns production)
+  "The Clojure form answering source-root lookup across ROOTS for NS / PRODUCTION."
+  (format (concat "((requiring-resolve "
+                  "'clara.explorer.server.client/locate-production) %s)")
+          (clara-explorer--locate-production-request roots ns production)))
+
+(defun clara-explorer--bb-locate-production (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --locate-production'."
+  (clara-explorer--bb-run-stdin '("--locate-production") request-edn))
+
+(defun clara-explorer--locate-production-in-roots (roots ns production &optional transport conn)
+  "Locate PRODUCTION of NS under ROOTS through the shared Clojure operation.
+TRANSPORT is `bb' or `nrepl' (default: the effective transport for CONN).
+Returns a hash table (`:file' with optional `:line'/`:column' or
+`:position-error', or `:error'), or nil when ROOTS is empty."
+  (when roots
+    (let* ((conn (or conn (and (not (eq transport 'bb))
+                               (fboundp 'cider-connected-p)
+                               (cider-connected-p)
+                               (ignore-errors (cider-current-repl 'infer 'ensure)))))
+           (effective (or transport (clara-explorer--effective-transport conn) 'bb)))
+      (if (eq effective 'bb)
+          (clara-explorer--bb-locate-production
+           (clara-explorer--locate-production-request roots ns production))
+        (unless conn
+          (user-error "No CIDER REPL buffer for this session (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+        (clara-explorer--eval-edn
+         (clara-explorer--locate-production-code roots ns production)
+         conn)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Cursor / buffer adapter for shared source-context
 ;; ---------------------------------------------------------------------------
@@ -771,12 +812,6 @@ classpath resource is the fallback, for a namespace that is not loaded."
                            (cider-sync-request:ns-path ns t) ns)))
         (list :buffer buffer))))
 
-(defun clara-explorer--ns->relative-path (ns)
-  "NS's source path relative to a source directory, without an extension.
-Dots become directory separators and dashes underscores, as Clojure munges a
-namespace into a resource name."
-  (string-replace "-" "_" (string-replace "." "/" ns)))
-
 (defvar clara-explorer--origin-buffer nil
   "The source buffer the running command was invoked from, or nil.
 Bound while a command handles its result, so the default source root has a
@@ -814,60 +849,41 @@ the REPL's project when connected and the origin buffer's when not."
       (when-let* ((project-dir (clara-explorer--project-dir repl)))
         (list (file-name-directory (directory-file-name project-dir))))))
 
-(defun clara-explorer--source-root-descend-p (dir)
-  "Non-nil when the source-roots search should walk into DIR.
-Dot-directories, names in `clara-explorer-source-roots-skip-directories', and
-unreadable directories are skipped."
-  (let ((name (file-name-nondirectory (directory-file-name dir))))
-    (and (not (string-prefix-p "." name))
-         (not (member name clara-explorer-source-roots-skip-directories))
-         (file-accessible-directory-p dir))))
+(defun clara-explorer--source-root-location (name ns repl &optional transport)
+  "Locate production NAME of NS under `clara-explorer-source-roots', or nil.
+Delegates directory walking, `ns'-form validation, and opening-form positioning
+to the shared Clojure `locate-production' operation so rejected candidates are
+never opened as buffers.  If an already-open modified buffer visits the located
+file, returns (:buffer BUF) so live unsaved text is searched instead."
+  (when-let* ((roots (clara-explorer--source-root-dirs repl))
+              (resp (ignore-errors
+                      (clara-explorer--locate-production-in-roots
+                       roots ns name (or transport clara-explorer--active-transport) repl)))
+              ((hash-table-p resp))
+              (file (clara-explorer--edn-get :file resp)))
+    (clara-explorer--log "source roots: %S -> %S" roots file)
+    (let ((existing (find-buffer-visiting file))
+          (line (clara-explorer--edn-get :line resp))
+          (column (clara-explorer--edn-get :column resp))
+          (pos-err (clara-explorer--edn-get :position-error resp)))
+      (cond
+       ((and existing (buffer-modified-p existing))
+        (list :buffer existing))
+       ((and (natnump line) (natnump column))
+        (list :file file :line line :column column))
+       (pos-err
+        (list :file file :position-error pos-err))
+       (t
+        (list :file file))))))
 
-(defun clara-explorer--source-root-files (root rel)
-  "Files at any depth under ROOT whose path ends in REL.clj or REL.cljc.
-Shallower files come first, so a checkout's source sorts ahead of a deeper copy
-of it; ties keep the walk's order."
-  (let ((name-regexp (rx-to-string
-                      `(seq bos ,(file-name-nondirectory rel) ".clj" (? "c") eos)
-                      t))
-        (suffix-regexp (rx-to-string `(seq "/" ,rel ".clj" (? "c") eos) t)))
-    (when (file-accessible-directory-p root)
-      (sort (seq-filter (lambda (file) (string-match-p suffix-regexp file))
-                        (directory-files-recursively
-                         root name-regexp nil #'clara-explorer--source-root-descend-p))
-            (lambda (a b) (< (cl-count ?/ a) (cl-count ?/ b)))))))
-
-(defun clara-explorer--source-root-candidates (ns roots)
-  "Files under ROOTS that could hold NS: ROOTS in order, shallowest first in each.
-The walk has no depth limit, so a root can be one checkout or a directory of
-them, and a ruleset nested a few directories into a repo is still found."
-  (let ((rel (clara-explorer--ns->relative-path ns)))
-    (cl-loop for root in roots
-             append (clara-explorer--source-root-files (expand-file-name root) rel))))
-
-(defun clara-explorer--source-root-buffer (ns repl)
-  "A buffer visiting NS's source file under the source roots, or nil.
-REPL resolves the default root (see `clara-explorer-source-roots').  A candidate
-is accepted only when its `ns' form names NS; one opened just to be rejected is
-killed again, so a miss leaves no stray buffers."
-  (let* ((roots (clara-explorer--source-root-dirs repl))
-         (candidates (clara-explorer--source-root-candidates ns roots)))
-    (clara-explorer--log "source roots: %S -> %S" roots candidates)
-    (cl-loop for file in candidates
-             for existing = (find-buffer-visiting file)
-             for buffer = (or existing (find-file-noselect file))
-             if (clara-explorer--buffer-visits-ns-p ns buffer)
-             return buffer
-             else do (unless existing (kill-buffer buffer)))))
-
-(defun clara-explorer--locate-production (name ns repl)
+(defun clara-explorer--locate-production (name ns repl &optional transport)
   "Find production NAME of NS without displaying or selecting anything.
 REPL is the CIDER REPL buffer to ask (see `clara-explorer--call-with-repl').
-Returns (:buffer B :line N), (:buffer B) when B must be searched, (:error
-MESSAGE) when the REPL failed and nothing else found NS, or nil.  When the REPL
-cannot answer, an open buffer visiting NS is used, and then NS's file under
-`clara-explorer-source-roots', so a namespace from another repo is reachable
-without loading it."
+Returns (:buffer B ...), (:file F :line L :column C), (:file F :position-error
+E), (:error MESSAGE) when the REPL failed and nothing else found NS, or nil.
+When the REPL cannot answer, an open buffer visiting NS is used, and then NS's
+file under `clara-explorer-source-roots', so a namespace from another repo is
+reachable without loading it."
   (let* ((repl-error nil)
          (location (condition-case err
                        (clara-explorer--call-with-repl
@@ -881,8 +897,7 @@ without loading it."
     (or location
         (when-let* ((buffer (clara-explorer--ns-source-buffer ns)))
           (list :buffer buffer))
-        (when-let* ((buffer (clara-explorer--source-root-buffer ns repl)))
-          (list :buffer buffer))
+        (clara-explorer--source-root-location name ns repl transport)
         (and repl-error (list :error repl-error)))))
 
 (defun clara-explorer--find-buffer-position (buffer name &optional transport repl)
@@ -955,20 +970,37 @@ a caller pushes the jump and picks the window."
         (progn
           (message "clara-explorer: cannot locate %s (no namespace in the target)" name)
           nil)
-      (let* ((location (clara-explorer--locate-production name ns repl))
-             (buffer (plist-get location :buffer)))
-        (if (not buffer)
-            (progn
-              (clara-explorer--report-unlocated ns rule-name (plist-get location :error))
-              nil)
-          (let ((position (clara-explorer--find-buffer-position
-                           buffer name (or transport clara-explorer--active-transport) repl)))
+      (let* ((active-transport (or transport clara-explorer--active-transport))
+             (location (clara-explorer--locate-production name ns repl active-transport))
+             (buffer (plist-get location :buffer))
+             (file (plist-get location :file)))
+        (cond
+         ((not (or buffer file))
+          (clara-explorer--report-unlocated ns rule-name (plist-get location :error))
+          nil)
+         ((and (natnump (plist-get location :line))
+               (natnump (plist-get location :column))
+               (not (and buffer (buffer-modified-p buffer))))
+          (let ((target-buf (or buffer (find-file-noselect file))))
+            (funcall before-show target-buf)
+            (clara-explorer--show-production
+             target-buf
+             (list :line (plist-get location :line)
+                   :column (plist-get location :column))
+             repl)))
+         ((plist-get location :position-error)
+          (clara-explorer--report-position-error ns rule-name (plist-get location :position-error))
+          nil)
+         (t
+          (let* ((target-buf (or buffer (find-file-noselect file)))
+                 (position (clara-explorer--find-buffer-position
+                            target-buf name active-transport repl)))
             (if-let* ((err (plist-get position :error)))
                 (progn
                   (clara-explorer--report-position-error ns rule-name err)
                   nil)
-              (funcall before-show buffer)
-              (clara-explorer--show-production buffer position repl))))))))
+              (funcall before-show target-buf)
+              (clara-explorer--show-production target-buf position repl)))))))))
 
 (defun clara-explorer--goto-fallback (target &optional no-push)
   "Jump to TARGET, which carries no var metadata, through the current session.

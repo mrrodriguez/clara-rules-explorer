@@ -125,6 +125,38 @@
   (s/conditional #(contains? % :error) ProductionPositionError
                  #(not (contains? % :error)) ProductionPosition))
 
+(s/defschema LocateProductionInput
+  "Input for `clara.explorer.server.source-locate/locate-production`.
+   Walks `:roots` in order for namespace-munged `.clj`/`.cljc` files, validates the file's
+   top-level `ns` form against `:ns` (or `:production`'s namespace), and — when `:production` is
+   supplied — finds the production form's opening position in that file."
+  {:roots [s/Str]
+   (s/optional-key :ns) s/Str
+   (s/optional-key :production) s/Str
+   (s/optional-key :production-macros) {s/Str (s/enum :rule :query)}
+   (s/optional-key :skip-directories) [s/Str]})
+
+(s/defschema LocatedProduction
+  "A located source file under `:roots`, plus the production's opening position when found.
+   When the namespace's file exists under `:roots` but `:production` could not be positioned inside
+   it, `:file` is still returned alongside `:position-error` (`:not-found` or `:unreadable-source`)
+   so callers distinguish an unlocated namespace from a missing form."
+  {:file s/Str
+   (s/optional-key :line) s/Int
+   (s/optional-key :column) s/Int
+   (s/optional-key :position-error) (s/enum :not-found :unreadable-source)})
+
+(s/defschema LocateProductionError
+  "A failed source-root lookup: no file declaring the target namespace exists under `:roots`, or
+   the transport shell caught an unexpected error."
+  {:error (s/enum :not-found :locate-production-failed)})
+
+(s/defschema LocateProductionResponse
+  "A `clara.explorer.server.source-locate/locate-production` result: a `LocatedProduction` or a
+   stable error code."
+  (s/conditional #(contains? % :error) LocateProductionError
+                 #(contains? % :file) LocatedProduction))
+
 ;; ---------------------------------------------------------------------------
 ;; Fact type provenance (producer / consumer trees)
 ;; ---------------------------------------------------------------------------

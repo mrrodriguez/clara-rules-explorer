@@ -380,10 +380,7 @@
   [source line-starts ns-node]
   (if-not ns-node
     {}
-    (let [children (source-parse/significant-children ns-node)
-          name-node (source-parse/unwrap-meta (second children))
-          caller (when (and name-node (n/symbol-node? name-node))
-                   (n/string name-node))
+    (let [caller (source-parse/get-ns-node-name ns-node)
           text (source-parse/get-node-text source line-starts ns-node)]
       (cond-> {}
         text (assoc :ns-form text)

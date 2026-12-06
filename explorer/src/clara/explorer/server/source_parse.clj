@@ -259,6 +259,14 @@
 (defn- get-symbol-text [node]
   (when (n/symbol-node? node) (n/string node)))
 
+(defn get-ns-node-name
+  "The declared namespace name string of `ns-node`, or nil."
+  [ns-node]
+  (when ns-node
+    (let [name-node (unwrap-meta (second (significant-children ns-node)))]
+      (when (and name-node (n/symbol-node? name-node))
+        (n/string name-node)))))
+
 (defn find-ns-node
   "The first top-level `nodes` entry that is an `ns` form, or nil.
 
@@ -639,6 +647,22 @@
      :line-starts line-starts}
     (catch Exception _
       (parse-masked source cursor-offset))))
+
+(defn find-ns-name
+  "The namespace name declared by `source`'s top-level `ns` form, or nil.
+
+   Parses only the top-level `ns` span (via `split-top-level-spans`), so an unrelated broken form
+   later in the file does not prevent namespace identification and large files avoid a full parse."
+  [^String source]
+  (when (string? source)
+    (let [spans (split-top-level-spans source)]
+      (when-let [{:keys [start end]} (get-ns-span source spans)]
+        (try
+          (-> (subs source start end)
+              parse-nodes
+              find-ns-node
+              get-ns-node-name)
+          (catch Exception _ nil))))))
 
 (defn find-in-source
   "Parse `source` and apply `finder` to its top-level nodes; on a whole-buffer parse failure,

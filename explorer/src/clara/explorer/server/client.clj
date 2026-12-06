@@ -4,16 +4,18 @@
    Both the Emacs (CIDER) and neovim (Conjure) clients eval
    `clara.explorer.server.client/navigate`,
    `clara.explorer.server.client/fact-type-provenance`,
-   `clara.explorer.server.client/navigation-context`, or
-   `clara.explorer.server.client/production-position` over nREPL and read the printed EDN
+   `clara.explorer.server.client/navigation-context`,
+   `clara.explorer.server.client/production-position`, or
+   `clara.explorer.server.client/locate-production` over nREPL and read the printed EDN
    result.  This namespace is the JVM shell: system registration, schema
    validation, live-namespace token resolution, and var-metadata source
    locations. The navigation itself lives in `nav/navigate` and
    `nav/fact-type-provenance`, which this namespace calls with the JVM runtime map.
 
-   `navigation-context` and `production-position` are pure source analysis — they need no
-   registered system and read no artifacts — and are the JVM twins of
-   `bb bin/editor-client.bb --source-context` and `--production-position`.
+   `navigation-context`, `production-position`, and `locate-production` need no
+   registered system and read no artifacts — they are the JVM twins of
+   `bb bin/editor-client.bb --source-context`, `--production-position`, and
+   `--locate-production`.
 
    Resolution reuses the analyzer's own logic (`ctor/resolve-record-type`
    for record/Java constructors, the serialized
@@ -26,6 +28,7 @@
             [clara.explorer.server.navigate :as nav]
             [clara.explorer.server.schema :as schema]
             [clara.explorer.server.source-context :as source-context]
+            [clara.explorer.server.source-locate :as source-locate]
             [clara.explorer.server.tokens :as tokens]
             [clojure.string :as str]
             [clojure.tools.logging :as log]
@@ -290,6 +293,29 @@
         (log/errorf "production-position failed: production=%s bytes=%s class=%s"
                     production (or source-byte-length "n/a") (Class/.getName e))
         {:error :production-position-failed}))))
+
+(s/defn locate-production :- schema/LocateProductionResponse
+  "Answers a `schema/LocateProductionInput` from the shared source-root locator: walks `:roots`
+   for namespace-munged `.clj`/`.cljc` files, validates the `ns` form, and returns
+   `{:file … :line … :column …}` (or `{:file … :position-error …}` / `{:error :not-found}`).
+
+   No explorer system is needed — this reads source files under the explicit `:roots` passed by
+   the editor. An unexpected throw answers `{:error :locate-production-failed}`."
+  [input]
+  (let [{:keys [roots ns production]} input]
+    (log/infof "locate-production: ns=%s production=%s roots=%d"
+               ns production (count roots))
+    (try
+      (let [result (source-locate/locate-production input)]
+        (if (:error result)
+          (log/warnf "locate-production: ns=%s production=%s error=%s" ns production (:error result))
+          (log/infof "locate-production: ns=%s production=%s file=%s line=%s column=%s"
+                     ns production (:file result) (:line result) (:column result)))
+        result)
+      (catch Throwable e
+        (log/errorf "locate-production failed: ns=%s production=%s class=%s"
+                    ns production (Class/.getName e))
+        {:error :locate-production-failed}))))
 
 (defn- jvm-runtime
   "The `nav/navigate` runtime map over the editor's live

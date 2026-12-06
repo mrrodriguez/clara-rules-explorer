@@ -1408,15 +1408,44 @@ In Tier 2 (real parseedn + bb), `test--with-repl-lookup' runs the real bb operat
               (test--make-ctx-hash :line (car pos) :column (cdr pos))))
         (test--make-ctx-hash :error :not-found)))))
 
+(defun test--tier1-locate-production-stub (roots ns production &optional _transport _conn)
+  "Minimal Tier-1 stand-in for `clara-explorer--locate-production-in-roots'
+when `parseedn-read-str' is stubbed under plain `emacs -Q'."
+  (let* ((rel (string-replace "-" "_" (string-replace "." "/" ns)))
+         (scratch (file-name-as-directory (expand-file-name test--scratch-dir)))
+         (found nil))
+    (dolist (root roots)
+      (let ((expanded (expand-file-name root)))
+        (when (and (not found)
+                   (string-prefix-p scratch (file-name-as-directory expanded))
+                   (file-directory-p expanded))
+          (dolist (file (directory-files-recursively expanded "\\.cljc?\\'"))
+            (when (and (not found)
+                       (or (string-suffix-p (concat "/" rel ".clj") file)
+                           (string-suffix-p (concat "/" rel ".cljc") file)))
+              (let ((text (with-temp-buffer
+                            (insert-file-contents file)
+                            (buffer-string))))
+                (when (string-match-p (concat "(ns\\s-+" (regexp-quote ns) "\\_>") text)
+                  (let ((pos (test--tier1-production-position-stub text production)))
+                    (setq found
+                          (if-let* ((err (gethash :error pos)))
+                              (test--make-ctx-hash :file file :position-error err)
+                            (test--make-ctx-hash :file file
+                                                 :line (gethash :line pos)
+                                                 :column (gethash :column pos))))))))))))
+    (or found (test--make-ctx-hash :error :not-found))))
+
 (defmacro test--with-repl-lookup (var-info-fn ns-path-fn &rest body)
   "Run BODY with the REPL's var lookup and `cider/ns-path' answered by stubs.
 `cider-find-file' visits the path as is, and messages and jump pushes are
 silenced.  Messages are collected in `messages', which BODY's caller binds.
-In Tier 2, target positioning runs through real `bb --production-position'; in
-Tier 1 (where `parseedn-read-str' is stubbed), a local test stub answers."
+In Tier 2, target positioning and source-root lookup run through real `bb'; in
+Tier 1 (where `parseedn-read-str' is stubbed), local test stubs answer."
   (declare (indent 2))
   `(let ((clara-explorer-transport 'bb)
-         (real-pos-fn (symbol-function 'clara-explorer--production-position)))
+         (real-pos-fn (symbol-function 'clara-explorer--production-position))
+         (real-loc-fn (symbol-function 'clara-explorer--locate-production-in-roots)))
      (cl-letf (((symbol-function 'cider-var-info) ,var-info-fn)
                ((symbol-function 'cider-sync-request:ns-path) ,ns-path-fn)
                ((symbol-function 'cider-find-file) #'find-file-noselect)
@@ -1424,6 +1453,10 @@ Tier 1 (where `parseedn-read-str' is stubbed), a local test stub answers."
                 (if (and (test-helper--parseedn-real-p) (executable-find "bb"))
                     real-pos-fn
                   #'test--tier1-production-position-stub))
+               ((symbol-function 'clara-explorer--locate-production-in-roots)
+                (if (and (test-helper--parseedn-real-p) (executable-find "bb"))
+                    real-loc-fn
+                  #'test--tier1-locate-production-stub))
                ((symbol-function 'message)
                 (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
                ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
@@ -1749,33 +1782,36 @@ root and any buffers visiting its files are removed afterwards."
              (kill-buffer buffer)))
          (delete-directory ,root t)))))
 
-(ert-deftest source-roots-munge-the-namespace-test ()
-  (should (equal (clara-explorer--ns->relative-path "example-ruleset.reports.memory.core")
-                 "example_ruleset/reports/memory/core"))
-  (should (equal (clara-explorer--ns->relative-path "single") "single")))
-
-(ert-deftest source-roots-find-candidates-at-any-depth-test ()
-  "Any depth is searched, build output and dot-directories are not, and shallower
-files come first, so a checkout's source sorts ahead of a nested copy."
-  (make-directory test--scratch-dir t)
-  (test--with-source-root (root)
-      '(("repo-a/modules/rules/src/main/clojure/demo_ns/core.clj" . "(ns demo-ns.core)")
-        ("repo-b/src/demo_ns/core.cljc" . "(ns demo-ns.core)")
-        ("repo-c/src/demo_ns/other.clj" . "(ns demo-ns.other)")
-        ("repo-c/src/not_demo_ns/core.clj" . "(ns not-demo-ns.core)")
-        ("repo-d/target/classes/demo_ns/core.clj" . "(ns demo-ns.core)")
-        ("repo-d/resources/public/js/out/demo_ns/core.cljc" . "(ns demo-ns.core)")
-        ("repo-d/.cpcache/demo_ns/core.clj" . "(ns demo-ns.core)"))
-    (should (equal (clara-explorer--source-root-candidates "demo-ns.core" (list root))
-                   (list (expand-file-name "repo-b/src/demo_ns/core.cljc" root)
-                         (expand-file-name
-                          "repo-a/modules/rules/src/main/clojure/demo_ns/core.clj" root))))
-    (let ((clara-explorer-source-roots-skip-directories '()))
-      (should (member (expand-file-name "repo-d/target/classes/demo_ns/core.clj" root)
-                      (clara-explorer--source-root-candidates "demo-ns.core" (list root)))))
-    (should (equal (clara-explorer--source-root-candidates
-                    "demo-ns.core" (list (expand-file-name "repo-b" root)))
-                   (list (expand-file-name "repo-b/src/demo_ns/core.cljc" root))))))
+(ert-deftest locate-production-request-and-dispatch-test ()
+  "Source-root requests serialize expanded roots, skip dirs (including empty []),
+and macros, and dispatch to bb stdin or nREPL."
+  (let ((clara-explorer-source-roots-skip-directories '("target" "out"))
+        (clara-explorer-production-macros '(("defrule" . :rule))))
+    (let ((req (clara-explorer--locate-production-request '("/a" "/b") "demo.ns" "demo.ns/r")))
+      (should (string-match-p ":roots \\[\"/a\" \"/b\"\\]" req))
+      (should (string-match-p ":ns \"demo\\.ns\"" req))
+      (should (string-match-p ":production \"demo\\.ns/r\"" req))
+      (should (string-match-p ":skip-directories \\[\"target\" \"out\"\\]" req)))
+    (let ((clara-explorer-source-roots-skip-directories nil))
+      (should (string-match-p
+               ":skip-directories \\[\\]"
+               (clara-explorer--locate-production-request '("/a") "demo.ns" "demo.ns/r"))))
+    (let ((code (clara-explorer--locate-production-code '("/a") "demo.ns" "demo.ns/r")))
+      (should (string-match-p "clara\\.explorer\\.server\\.client/locate-production" code)))
+    (let (bb-args bb-req nrepl-code)
+      (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
+                 (lambda (args req)
+                   (setq bb-args args bb-req req)
+                   (test--make-ctx-hash :file "/a/demo/ns.clj" :line 2 :column 1)))
+                ((symbol-function 'clara-explorer--eval-edn)
+                 (lambda (code _conn &optional _redact)
+                   (setq nrepl-code code)
+                   (test--make-ctx-hash :file "/a/demo/ns.clj" :line 2 :column 1))))
+        (clara-explorer--locate-production-in-roots '("/a") "demo.ns" "demo.ns/r" 'bb)
+        (should (equal bb-args '("--locate-production")))
+        (should (string-match-p ":production \"demo\\.ns/r\"" bb-req))
+        (clara-explorer--locate-production-in-roots '("/a") "demo.ns" "demo.ns/r" 'nrepl 'fake-conn)
+        (should (string-match-p "client/locate-production" nrepl-code))))))
 
 (ert-deftest source-roots-default-to-the-repls-parent-directory-test ()
   (let ((repl (get-buffer-create " *clara-roots-repl*")))
@@ -1790,20 +1826,31 @@ files come first, so a checkout's source sorts ahead of a nested copy."
       (kill-buffer repl))))
 
 (ert-deftest source-roots-accept-only-a-file-whose-ns-form-matches-test ()
-  "A file at the right path with another ns form is rejected and not left open."
+  "A file at the right path with another ns form is skipped by the shared locator
+without opening it as an Emacs buffer, and a missing production leaves no buffer."
+  (skip-unless (test-helper--parseedn-real-p))
+  (skip-unless (executable-find "bb"))
   (make-directory test--scratch-dir t)
   (test--with-source-root (root)
-      '(("repo-a/src/demo_ns/core.clj" . "(ns not-demo.core)")
-        ("repo-b/src/demo_ns/core.clj" . "(ns demo-ns.core)\n\n(r/defrule rule-a [] => 1)\n"))
+      '(("repo-a/src/demo_ns/core.clj" . "(ns not-demo.core)\n(r/defrule rule-a [] => 1)\n")
+        ("repo-b/src/demo_ns/core.clj" . "(ns demo-ns.core)\n\n  (r/defrule rule-a [] => 1)\n"))
     (let ((clara-explorer-source-roots (list root))
-          (rejected (expand-file-name "repo-a/src/demo_ns/core.clj" root)))
-      (cl-letf (((symbol-function 'cider-get-ns-name) #'test--ns-form-name-stub))
-        (should (equal (buffer-file-name (clara-explorer--source-root-buffer "demo-ns.core" nil))
-                       (expand-file-name "repo-b/src/demo_ns/core.clj" root)))
-        (should-not (find-buffer-visiting rejected))))))
+          (clara-explorer-transport 'bb)
+          (rejected (expand-file-name "repo-a/src/demo_ns/core.clj" root))
+          (expected (expand-file-name "repo-b/src/demo_ns/core.clj" root)))
+      (let ((loc (clara-explorer--source-root-location "demo-ns.core/rule-a" "demo-ns.core" nil 'bb)))
+        (should (equal (plist-get loc :file) expected))
+        (should (= (plist-get loc :line) 3))
+        (should (= (plist-get loc :column) 3))
+        (should-not (find-buffer-visiting rejected))
+        (should-not (find-buffer-visiting expected)))
+      (let ((miss (clara-explorer--source-root-location "demo-ns.core/no-such" "demo-ns.core" nil 'bb)))
+        (should (equal (plist-get miss :file) expected))
+        (should (eq (plist-get miss :position-error) :not-found))
+        (should-not (find-buffer-visiting expected))))))
 
 (ert-deftest provenance-goto-finds-an-unloaded-namespace-under-the-source-roots-test ()
-  "No REPL answer and no open buffer: the file is found from the ns name alone."
+  "No REPL answer and no open buffer: the shared locator finds file, line, and column."
   (make-directory test--scratch-dir t)
   (test--with-source-root (root)
       '(("other-repo/src/demo_ns/core.clj"

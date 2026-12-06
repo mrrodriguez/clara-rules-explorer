@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–5 and 2b complete; step 6 (optional) / step 7 next**. This is a follow-up to
+Status: **in progress — steps 0–6 and 2b complete; step 7 is next**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -21,8 +21,8 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
 | 4 — migrate both editors and delete their structural parsers | **done — both editors run on shared `source-context`; Elisp/Lua structural walkers, tree-sitter finder, and `:ns-form` scanners deleted (§14.11)** |
 | 5 — shared production-position lookup | **done — `find-production-position` shared across JVM and bb, 32 target-position corpus cases, both editors migrated and old regex searchers deleted (§14.12)** |
-| 6 — optional source-root unification | **pending; separate slice** |
-| 7 — documentation and full verification | **pending — next (or after optional step 6)** |
+| 6 — optional source-root unification | **done — `clara.explorer.server.source-locate` shared across JVM and bb (`--locate-production`), both editors' filesystem walkers deleted (§14.13)** |
+| 7 — documentation and full verification | **pending — next** |
 
 The raw-token simplification in §12 is a separate follow-up, not a prerequisite for this plan.
 
@@ -925,3 +925,68 @@ Verification:
   218 tests across 5 spec files, 0 failures, 0 errors).
 
 Step 6 (optional source-root unification) or Step 7 (documentation and full verification) is next.
+
+### 14.13 Step 6 — shared source-root unification (done)
+
+Landed:
+
+- **Shared Clojure source-root locator (`explorer/src/clara/explorer/server/`).**
+  - Added `get-ns-node-name` and `find-ns-name` to `source_parse.clj` (parses only the top-level
+    `ns` span via `split-top-level-spans`, so large files avoid a full parse and an unrelated broken
+    form later in the file does not block namespace validation); reused `get-ns-node-name` in
+    `source_context.clj`.
+  - Added bb-loaded `clara.explorer.server.source-locate` (`source_locate.clj`):
+    - `ns->relative-path` (`.` → `/`, `-` → `_`), `default-skip-directories`
+      (`["node_modules" "target" "out"]`), and `find-candidates` (walks explicit `:roots` in order,
+      shallowest-first then lexicographical path within each root; skips dot-directories, configured
+      `:skip-directories`, symlinked subdirectories, and unreadable directories; enters symlinked
+      roots).
+    - `locate-production` validates each candidate's `ns` form via `source-parse/find-ns-name` and
+      stops at the first match, returning `{:file path :line L :column C}` when `:production` is
+      found via `source-context/find-production-position`, `{:file path :position-error :not-found |
+      :unreadable-source}` when the namespace file exists under `:roots` but the production form is
+      missing/unreadable, `{:file path}` when `:production` is omitted, or `{:error :not-found}`
+      when no file under `:roots` declares the namespace.
+  - Added `LocateProductionInput`, `LocatedProduction`, `LocateProductionError`, and
+    `LocateProductionResponse` schemas in `schema.clj`.
+- **Transport shells & Clojure tests.**
+  - JVM (`client.clj`): added system-free `locate-production` with safe logging and
+    `{:error :locate-production-failed}` on unexpected throw.
+  - Babashka (`bin/editor-client.bb`): added `--locate-production` before `bootstrap.bb` (reads one
+    EDN map on stdin via `run-stdin-source-op`, refuses positional argv).
+  - Added `source_locate_test.clj` (runs on both JVM via `make test` and bb via
+    `bin/source-context-test.bb`), plus JVM shell tests in `client_test.clj` and bb subprocess tests
+    in `editor_client_source_context_test.clj`.
+- **Emacs migration (`editor/emacs/clara-explorer.el`, `editor/emacs/test/clara-explorer-test.el`).**
+  - Added `clara-explorer--locate-production-request`, `--locate-production-code`,
+    `--bb-locate-production`, `--locate-production-in-roots`, and `--source-root-location`.
+  - Replaced Emacs's filesystem walker so rejected candidates are never opened as buffers and
+    unvisited files under source roots land directly at `{:line :column}` in a single round trip
+    (while open modified buffers still take the Step 5 live-text `production-position` path, and
+    `:position-error` reports with zero UI side effects and without opening a buffer).
+  - Deleted `--ns->relative-path`, `--source-root-descend-p`, `--source-root-files`,
+    `--source-root-candidates`, and `--source-root-buffer`. Kept project-root discovery, configured
+    roots, open-buffer enumeration, and UI behavior.
+- **Neovim migration (`editor/neovim/lua/clara-explorer/{conjure,jump,provenance}.lua`).**
+  - Added `conjure.locate_production_request`, `conjure.locate_production_code`,
+    `conjure.bb_locate_production`, and `conjure.locate_production`.
+  - Updated `jump.locate` to call `conjure.locate_production` for the source-roots tier (passing
+    `transport` from `provenance.visit` as well), and updated `jump.show` to use pre-resolved
+    `{line, column}` / `position_error` directly for unvisited files while keeping Step 5 live
+    buffer `production_position` authoritative whenever a buffer is already loaded.
+  - Deleted `read_head`, `jump.ns_name_of_file`, `jump.ns_relative_path`,
+    `DEFAULT_SKIP_DIRECTORIES`, `ends_with`, `path_depth`, `root_candidates`,
+    `jump.source_root_candidates`, and `source_root_file`. Kept project-root discovery, configured
+    roots, open-buffer enumeration (`jump.ns_name_from_text`), jar opening, and UI behavior.
+
+Verification:
+
+- Explorer: `make test` (643 tests, 4 601 assertions), `make test-source-context-bb` (20 tests, 477
+  assertions), `make bb-smoke-test` (21/21 bb-loaded namespaces), `make lint` (0 errors, 0 warnings),
+  `make reflection-check`, and `make format-check` all pass.
+- Emacs: `make test-tier1` (101 tests, 91 passed, 10 Tier-2 skipped), `make test` / Eldev Tier 2
+  (101 tests, 101 passed, 0 skipped), `make check-elisp` passed (0 byte-compile diagnostics).
+- Neovim: `mise exec -- make check` (`stylua --check`, `selene` 0 errors/0 warnings, plenary suite:
+  221 tests across 5 spec files, 0 failures, 0 errors).
+
+Step 7 (documentation and full verification) is next.

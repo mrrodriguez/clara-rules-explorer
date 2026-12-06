@@ -9,6 +9,7 @@
 ;;   bb bin/editor-client.bb --list-units '<registry-root>'
 ;;   bb bin/editor-client.bb --source-context       # request EDN on stdin
 ;;   bb bin/editor-client.bb --production-position  # request EDN on stdin
+;;   bb bin/editor-client.bb --locate-production    # request EDN on stdin
 ;;
 ;; `--list-units` prints `[{:key :entry} …]` for every unit under the root, sorted by key:
 ;; `:key` is the display unit-key (`repo`, or `repo@<variant path>` for a variant), `:entry` the
@@ -40,13 +41,12 @@
 ;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
 ;; bb loads no rule namespaces.
 ;;
-;; `--source-context` and `--production-position` answer the pure source operations in
-;; `clara.explorer.server.source-context` (`->navigation-context` and `find-production-position`):
-;; no registry unit, no composed analysis. Their requests carry a whole buffer, so they arrive as
-;; one EDN map on stdin — never argv, where they would hit `ARG_MAX` and appear in the process list
-;; — and are printed on neither stdout nor stderr. Responses stay small; unexpected failures answer
-;; `{:error :source-context-failed}` / `{:error :production-position-failed}` plus only the
-;; exception class on stderr.
+;; `--source-context`, `--production-position`, and `--locate-production` answer the shared source
+;; operations in `clara.explorer.server.source-context` and `clara.explorer.server.source-locate`:
+;; no registry unit, no composed analysis. Requests arrive as one EDN map on stdin — never argv,
+;; where whole-buffer payloads would hit `ARG_MAX` and appear in the process list — and are printed
+;; on neither stdout nor stderr. Responses stay small; unexpected failures answer a stable error
+;; keyword plus only the exception class on stderr.
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs]
          '[clojure.edn :as edn])
@@ -56,7 +56,8 @@
 
 (cp/add-classpath (str (fs/path server-root "src")))
 
-(require '[clara.explorer.server.source-context :as source-context])
+(require '[clara.explorer.server.source-context :as source-context]
+         '[clara.explorer.server.source-locate :as source-locate])
 
 (defn- die [& msg]
   (binding [*out* *err*] (apply println msg))
@@ -107,6 +108,15 @@
     (run-stdin-source-op source-context/find-production-position
                          "production-position"
                          :production-position-failed)
+    (System/exit 0))
+
+  "--locate-production"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --locate-production < request.edn"))
+    (run-stdin-source-op source-locate/locate-production
+                         "locate-production"
+                         :locate-production-failed)
     (System/exit 0))
 
   nil)
