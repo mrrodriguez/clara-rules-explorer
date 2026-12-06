@@ -1,6 +1,6 @@
 # Plan update: replace the edamame reader with a rewrite-clj CST
 
-Status: **proposed — insert as step 2b before step 4**. Amends
+Status: **accepted — step 2b, before step 4**. Amends
 [`repl-free-navigation-editor-unification-progress.md`](./repl-free-navigation-editor-unification-progress.md)
 (the plan and progress log for unifying editor source navigation). Where this file and the earlier
 plan disagree, this file wins.
@@ -115,9 +115,13 @@ JVM MB is bytes allocated per call (short-lived garbage), not retained memory.
 ### 4.1 Dependency and API surface
 
 - `explorer/deps.edn`: replace `borkdude/edamame {:mvn/version "1.4.27"}` with
-  `rewrite-clj/rewrite-clj {:mvn/version "1.3.59"}` (the Maven group is `rewrite-clj`, not
-  `org.clj-commons`). Use the version bundled by the minimum supported babashka if it is newer;
-  check babashka's dependency file at that release tag. Update the dependency comment accordingly.
+  `rewrite-clj/rewrite-clj` (the Maven group is `rewrite-clj`, not `org.clj-commons`). **Pick the
+  newest stable release at implementation time** — check Maven Central rather than copying the
+  version below, which is only the one the probe validated — and prefer the version bundled by the
+  minimum supported babashka when it is the same or newer, checking babashka's dependency file at
+  that release tag. Pin the JVM version explicitly (a host project can otherwise resolve something
+  else) and require **1.3.59 or newer**: 1.1.49 took 57–70 ms and allocated 285 MB per call in the
+  probe. Update the dependency comment accordingly.
 - Use **only** `rewrite-clj.parser/parse-string-all` and `rewrite-clj.node` (`tag`, `children`,
   `inner?`, `string`, `whitespace-or-comment?`, `symbol-node?`, `keyword-node?`, `sexpr` on
   symbol/keyword tokens only). babashka exposes just `parse-string`, `parse-string-all`,
@@ -362,15 +366,20 @@ sequences, ZWJ sequences, CRLF, and line-end insertion. Add no more without a re
   found.
 - **Step 6 (optional source roots):** unaffected.
 
-## 8. Documentation cleanup (last commit of step 2b)
+## 8. Documentation cleanup (progress-doc plan and log updated; remaining items at the end of step 2b)
 
-- **Progress doc:** set the status row for step 2 to “done; parser replaced in 2b”. Replace
-  §14.1–§14.8 with a short history paragraph (edamame was spiked and implemented, then replaced
-  because of the reader/CST mismatch, with a link here) and keep only the decisions that still bind
-  (§14.3). Keep §14.9–§14.10 (transport), which are unaffected. Remove the case inventories.
-- **Progress doc §5–§6:** replace the reader-specific step-1 requirements and the step-2 policy
-  bullets (reader seeding, restart bounds, every-insertion-position round trips, early/middle/late
-  restart benchmarks) with §4.3 and §5.1 here.
+Already done, before the code work, so the plan reads correctly from here on:
+
+- **Progress doc:** the step-2 status row says “done on edamame; the parser is replaced in step 2b”,
+  step 2b is the next row, and step 4 is marked blocked on it. §14.1–§14.8 are replaced by a short
+  history paragraph and a root-cause summary, with links here; only the decisions that still bind
+  (§14.3) are kept, and §14.9–§14.10 (transport) are untouched. The case inventories are gone.
+- **Progress doc §5–§6:** the reader-specific step-1 requirements and the step-2 policy bullets
+  (reader seeding, restart bounds, every-insertion-position round trips, early/middle/late restart
+  benchmarks) are replaced by §4.3 and §5.1 here, and step 2b now has its own subsection there.
+
+Remaining for the last commit of step 2b:
+
 - **Delete** `repl-free-navigation-editor-unification-rev-3.md` once its incorporated items are
   confirmed moot or covered, following the earlier practice of removing completed reviews.
 - This file and `probes/source-context-rewrite-clj/` are ephemeral planning material and are
