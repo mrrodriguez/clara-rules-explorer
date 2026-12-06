@@ -25,7 +25,7 @@
 ;;
 ;; The corpus deliberately includes behavior the current editors get wrong or
 ;; disagree on.  Those cases carry a :note; the accepted behavior changes are
-;; listed in the progress doc's §14.3/§14.4.
+;; listed in the progress doc's §14.3.
 
 {:default-production-macros {"defrule" :rule
                              "defquery" :query}
@@ -200,7 +200,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :note "A complete first production resolves while a later top-level form is incomplete, because streaming never reads the later form."}
+   :note "A complete first production resolves while a later top-level form is incomplete: the fallback keeps only the ns form and the cursor's form, so the later form never matters."}
 
   ;; ---------------------------------------------------------------------------
   ;; Custom production macros
@@ -535,6 +535,24 @@
               :ns-form "(ns my.ns)"
               :token "[App :q]"}
    :note "A nested collection reports its own span, not a parent's or a sibling's."}
+
+  {:id "lhs/reader-conditional-feature-keyword"
+   :source "(ns my.ns)\n(r/defrule foo [#?(:cl‸j ::a :cljs ::b)])"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "Reader syntax is not selectable: a conditional's feature keyword is never the token."}
+
+  {:id "lhs/splicing-conditional-type-position"
+   :source "(ns my.ns)\n(r/defrule foo [#?@(:clj [::a]) (= ?x‸ 1)])"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "A splicing conditional in a condition's type position has no single selectable type, so the condition fails closed instead of falling through to a constraint symbol."}
 
   ;; ---------------------------------------------------------------------------
   ;; Accumulators
@@ -1071,8 +1089,9 @@
               :kind :rule
               :side :rhs
               :caller-ns "my.ns"
-              :ns-form "(ns my.ns)"}
-   :note "The selected branch is itself elided, so source children no longer correspond to parsed children; the collection yields no token instead of the wrong text."}
+              :ns-form "(ns my.ns)"
+              :token "\"x\""}
+   :note "INTENTIONAL CHANGE: the reader-era annotation failed closed for this whole collection when a selected branch was itself elided; the concrete syntax tree keeps every node, so the string under the cursor has its own token."}
 
   {:id "global/symbol-fallback"
    :source "(ns my.ns)\n(defn make-document-check [] (laf/map->DocumentCheck‸ {:app-id 1}))"
@@ -1401,7 +1420,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :note "Several distinct unknown tags, one inside a discarded form; all must be seeded and the discard must remain a discard."}
+   :note "Unknown tags are ordinary reader-macro nodes and `#_` stays a discard; nothing needs registering."}
 
   {:id "ns-form/unclosed"
    :source "(ns unclosed.n‸s (:require [a.b :as b])\n(defn f [] 1)"
@@ -1466,7 +1485,7 @@
               :caller-ns "later.ns"
               :ns-form "(ns later.ns)"
               :token "Application"}
-   :note "A missed tag after the cursor's form is still worth a restart: it is how the namespace gets found."}
+   :note "An unknown tag after the cursor's form affects neither the form nor the namespace; nothing needs registering."}
 
   {:id "ns-before-target/production-before-namespace-absent"
    :source "(r/defrule foo [Application‸] => 1)\n(def broken ("
@@ -1501,9 +1520,38 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :note "edamame reads `#=(…)` as a marker form, not by evaluating it; the rest of the production stays readable."}
+   :note "`#=` is an inert syntax-tree node, never evaluated; the rest of the production stays readable."}
 
   {:id "malformed/unclosed-string"
    :source "(ns my.ns)\n(r/defrule foo \"unterminated [Application‸"
    :expect-error :unreadable-source
-   :note "Settled: an unterminated string is unrecoverable and yields unreadable-source."}]}
+   :note "Settled: an unterminated string is unrecoverable and yields unreadable-source."}
+
+  {:id "malformed/tagged-literal-tag"
+   :source "(ns my.ns)\n(r/defrule foo [Application] => (r/insert! #payload‸/Tag {:a 1}))"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :rhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "Reader syntax is not selectable: a tagged literal's tag symbol is never the token, though its value is."}
+
+  {:id "malformed/mismatched-closer-before-target"
+   :source "(ns my.ns)\n(def bad [1)\n(r/defrule foo [Application‸] => 1)"
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A mismatched closer ends the broken span it appears in, so the following production still parses and resolves."}
+
+  {:id "malformed/later-forms-do-not-interfere"
+   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)\n(def later #later/tag 1)\n(def broken ("
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "An unknown tag and an incomplete form after the cursor's form are masked out of the fallback parse, so neither affects navigation."}]}

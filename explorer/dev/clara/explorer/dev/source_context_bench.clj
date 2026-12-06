@@ -1,5 +1,5 @@
 (ns clara.explorer.dev.source-context-bench
-  "JVM entry point for the shared source-context reader benchmark.
+  "JVM entry point for the shared source-context operation benchmark.
 
    Run with `make bench-source-context`, or directly:
 

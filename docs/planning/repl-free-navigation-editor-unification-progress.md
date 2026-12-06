@@ -1,7 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–3 complete; the parser chosen in step 1 is being replaced in step
-2b, which comes before step 4**. This is a follow-up to
+Status: **in progress — steps 0–3 and 2b complete; step 4 is next**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -19,8 +18,8 @@ disagree, the update wins.
 | --- | --- |
 | 0 — characterize current behavior and large-buffer costs | **done; the live transport measurement moved to step 3 and is recorded in §14.9** |
 | 1 — choose and prove the shared source reader | **superseded — edamame was spiked and adopted here, then replaced in step 2b** |
-| 2 — shared navigation-context operation | **done on edamame; the parser is replaced in step 2b. The decisions in §14.3 still bind** |
-| 2b — replace the reader with a rewrite-clj CST | **next — plan in §6, history in §14.1–§14.2** |
+| 2 — shared navigation-context operation | **done; parser replaced in 2b (§14.4). The decisions in §14.3 still bind** |
+| 2b — replace the reader with a rewrite-clj CST | **done — corpus, transports, and both editor suites pass on the rewritten parser (§14.4)** |
 | 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
 | 4 — migrate both editors and delete their structural parsers | **pending — blocked on 2b** |
 | 5 — shared production-position lookup | **pending** |
@@ -219,7 +218,7 @@ or for a property the corpus cannot see, such as masking leaving every kept node
 **Done when:** the entire shared corpus passes on the JVM and under bb, including large-source and
 coordinate cases.
 
-### Step 2b — replace the reader with a rewrite-clj CST
+### Step 2b — replace the reader with a rewrite-clj CST (done — §14.4)
 
 Step 2's operation is rebuilt on `rewrite-clj`'s concrete syntax tree. Rationale and probe evidence:
 [`repl-free-navigation-editor-unification-plan-updates.md`](./repl-free-navigation-editor-unification-plan-updates.md)
@@ -291,8 +290,8 @@ source-bearing payload is absent from argv, stdout, debug logs, and error logs.
 
 ## 8. Step 4 — migrate the editors
 
-This step starts only after step 2b, against the rewritten operation and the shared corpus it gates
-on.
+Step 2b is done (§14.4); this step runs against the rewritten operation and the shared corpus it
+gates on.
 
 For each navigate or cursor-root provenance command:
 
@@ -468,10 +467,11 @@ Step 2b rebuilds the same operation on rewrite-clj's concrete syntax tree and de
 Rationale and probe evidence:
 [`repl-free-navigation-editor-unification-plan-updates.md`](./repl-free-navigation-editor-unification-plan-updates.md)
 and [`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/), summarized in
-§14.2 and planned in §6.
+§14.2 and recorded as landed in §14.4.
 
-Sections 14.4–14.8 recorded that implementation's review rounds, policy tests, and per-round
-measurements; they were removed with it rather than kept as a case ledger. The transport sections
+Sections 14.5–14.8 (formerly that implementation's review rounds, policy tests, and per-round
+measurements) were removed with it rather than kept as a case ledger, and
+`repl-free-navigation-editor-unification-rev-3.md` is deleted. The transport sections
 (§14.9–§14.10) are unaffected.
 
 ### 14.2 Why the reader was replaced
@@ -577,6 +577,78 @@ also removes the reason to stream: a whole-file parse of the 10K fixture takes 3
 All settled decisions above are ordinary corpus assertions. The corpus is frozen at what the old
 editors handled plus these changes; new cases need a reproduced user-visible bug, not a parser
 corner.
+
+### 14.4 Step 2b — parser replacement (done)
+
+Landed:
+
+- **Dependency.** `borkdude/edamame` is gone; `rewrite-clj/rewrite-clj` 1.3.59 is pinned in
+  `explorer/deps.edn` for the JVM. bb bundles the library, so `bin/bootstrap.bb` needs no change and
+  the source-context path still loads nothing but `src` plus the bundled tree.
+- **`clara.explorer.server.source-parse` (new).** Coordinate conversion, `->line-starts`,
+  cursor validation, the parse-with-fallback, and the node helpers: `significant-children`
+  (trivia, commas, comments, and `#_` removed), `unwrap-meta`, `->node-span`, `get-node-text`,
+  `slice-source`, `find-node-at`, `find-ns-node`, `conditional-node?`,
+  `splicing-conditional-node?`, `conditional-pairs`, `select-conditional-branch`, and
+  `navigation-children` (reader syntax removed from descent).
+- **Fallback.** A whole-buffer parse is the fast path. On failure: one tolerant top-level split
+  (strings, comments, character literals with their alphanumeric run, delimiter depth, mismatched
+  closers unwinding to their opener), mask everything outside the `ns` span and the cursor's span to
+  spaces while keeping `\n`, append the missing closers when the cursor's span is open at EOF, and
+  parse once more. An unterminated string in the cursor's form, or an `ns` form that is itself open
+  at EOF, is `:unreadable-source`. Node spans are read from the parsed text (masked plus closers), so
+  a recovered form ends beyond the original text and still contains a cursor at end of file; every
+  returned slice is clamped to the original source.
+- **`clara.explorer.server.source-context` (rewritten).** Same public operation, schemas, and
+  response shape; only production, side, and token selection remain. The semantic layer is ported to
+  node predicates, with map entries taken as consecutive source-ordered children. Reader conditionals
+  are transparent to descent; in a condition's type position a branch is resolved by the cursor when
+  it is inside the conditional and by `:clj`/`:default` otherwise; a splicing conditional there fails
+  closed instead of falling through to a constraint symbol.
+- **Deleted.** `max-seeded-tags`, `max-reader-restarts`, `*diagnostics*`, the tag pre-scan, the
+  scanner and `Located` annotation machinery, `#_`/`#?`/`#?@` reconciliation, metadata-prefix
+  stripping, the streaming reader loop, the edamame comments in `bin/editor-client.bb` and
+  `bin/source-context-bench.bb`, and the reader-only benchmark table.
+- **Tests.** `clara.explorer.server.source-parse-test` (new) covers the coordinate round trip, the
+  splitter, masking preserving positions including after an astral character, and which parse path
+  ran. `source_context_test.clj` keeps only the corpus, the large fixtures, and schema acceptance; the
+  reader-policy, elision, and correspondence tests went with the machinery they policed.
+  `corpus_test.clj` now validates structure and pins the marker helper; the group/count and
+  validator meta-tests are gone. The bench has one operation table and no restart/seeded columns.
+- **Corpus.** 166 cases. Added: cursor on a tagged-literal tag, cursor on a reader-conditional
+  feature keyword, a splicing conditional in type position with the cursor in a constraint, a
+  mismatched closer before the target, and the moved later-forms case. Notes that named reader
+  mechanics (tag seeding, restarts, streaming, `#=` reading) now describe the tree instead. One
+  expectation changed: `rhs/nested-conditional-elided` now yields the string under the cursor, where
+  the reader-era annotation failed closed for the whole collection.
+
+Measurements (one representative run; medians move by roughly ±15 % with load):
+
+| Fixture | Source bytes | JVM op median | bb op median | Result |
+| --- | ---: | ---: | ---: | --- |
+| realistic-10k | 534 184 | 24.1 ms | 85.3 ms | expected |
+| multibyte-10k | 534 264 | 23.4 ms | 92.4 ms | expected |
+| argv-stress | 2 000 598 | 21.8 ms | 173.6 ms | expected |
+
+The bb figures are higher than the probe's parse-plus-lookup numbers because the operation also
+selects the `ns` text, production, side, and token; they are still below the reader-era operation
+(121–151 ms for the 10K fixture).
+
+Verification: `make test` (629 tests, 4 316 assertions), `make test-source-context-bb` (11 tests,
+219 assertions), `make lint`, `make reflection-check`, `make format-check`, `make bb-smoke-test`,
+`make bench-source-context`, and `make bench-source-context-bb` all pass. The explorer transport
+tests are unchanged. Emacs Tier 1 and Tier 2 (including a real 10K-line bb request) and
+`make check-elisp` pass, and Neovim `make check` passes with 0 failures.
+
+Known limits, unchanged or inherited:
+
+- the fallback keeps only the `ns` form and the cursor's form, so a broken buffer resolves the
+  cursor's production but not arbitrary other forms;
+- the fallback's `ns` candidate is found lexically (first span whose first form is headed by `ns`)
+  and then confirmed from parsed nodes, so an `ns` form hidden inside another wrapper in an otherwise
+  broken buffer is not recovered;
+- an incomplete first form stays `:unreadable-source` (§14.3 item 5), and aliases created outside
+  the `ns` form are still not modeled.
 
 ### 14.9 Step 3 — transport shells (done)
 

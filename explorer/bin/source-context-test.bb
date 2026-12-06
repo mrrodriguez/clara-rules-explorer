@@ -19,11 +19,13 @@
 (cp/add-classpath (str (fs/path server-root "test")))
 (cp/add-classpath (str (fs/path server-root "test-resources")))
 
-(require 'clara.explorer.server.source-context-test
+(require 'clara.explorer.server.source-parse-test
+         'clara.explorer.server.source-context-test
          'clara.explorer.source-context.corpus-test)
 
 (let [{:keys [fail error] :as summary}
-      (test/run-tests 'clara.explorer.server.source-context-test
+      (test/run-tests 'clara.explorer.server.source-parse-test
+                      'clara.explorer.server.source-context-test
                       'clara.explorer.source-context.corpus-test)]
   (prn summary)
   (System/exit (if (zero? (+ (or fail 0) (or error 0))) 0 1)))

@@ -88,7 +88,7 @@
           (println (format "source-context failed: %s" (.getName (class e)))))
         (prn {:error :source-context-failed})))))
 
-;; Source context needs only bb's built-in edamame and this source file. Handle it before
+;; Source context needs only bb's built-in rewrite-clj and these source files. Handle it before
 ;; bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
 (when (= "--source-context" (first *command-line-args*))
   (when (next *command-line-args*)

@@ -378,12 +378,12 @@ Already done, before the code work, so the plan reads correctly from here on:
   (reader seeding, restart bounds, every-insertion-position round trips, early/middle/late restart
   benchmarks) are replaced by §4.3 and §5.1 here, and step 2b now has its own subsection there.
 
-Remaining for the last commit of step 2b:
+Step 2b has since landed (progress doc §14.4), which also:
 
-- **Delete** `repl-free-navigation-editor-unification-rev-3.md` once its incorporated items are
-  confirmed moot or covered, following the earlier practice of removing completed reviews.
-- This file and `probes/source-context-rewrite-clj/` are ephemeral planning material and are
-  archived with the rest of the planning docs when the feature completes.
+- deleted `repl-free-navigation-editor-unification-rev-3.md`, whose review items became moot when the
+  reader was replaced;
+- left this file and `probes/source-context-rewrite-clj/` in place as ephemeral planning material,
+  to be archived with the rest of the planning docs when the feature completes.
 
 ## 9. Risks and open points
 
