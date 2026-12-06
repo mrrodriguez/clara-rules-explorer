@@ -11,7 +11,7 @@
 (defn- parse-for
   "Parse `source` with the cursor at the first occurrence of `marker`."
   [^String source ^String marker]
-  (let [offset (String/.indexOf source marker)]
+  (let [offset (.indexOf source marker)]
     (assert (not (neg? offset)) (str "marker not found: " (pr-str marker)))
     (source-parse/parse-with-spans
      {:source source
@@ -24,12 +24,12 @@
 
 (deftest coordinate-columns-round-trip
   (let [line "a\t😀e\u0301b"
-        line-length (String/.codePointCount line 0 (String/.length line))]
+        line-length (.codePointCount line 0 (.length line))]
     (doseq [column (range 1 (inc (inc line-length)))]
       (testing (str "column " column)
         (let [offset (source-parse/public-column->utf16-offset line column)]
           (is (integer? offset))
-          (is (<= 0 offset (String/.length line)))
+          (is (<= 0 offset (.length line)))
           (is (= column (source-parse/utf16-offset->public-column line offset))))))
     (is (nil? (source-parse/public-column->utf16-offset line 0)))
     (is (nil? (source-parse/public-column->utf16-offset line (+ line-length 2))))))
@@ -39,13 +39,26 @@
          (span-texts "(ns a)\n(defrule r [A] => 1)\n")))
   (testing "a mismatched closer unwinds to its matching opener"
     (is (= ["(a ]" "(b )"]
-           (span-texts "(a ]\n(b )")))))
+           (span-texts "(a ]\n(b )"))))
+  (testing "reader prefixes stay attached to the form they apply to"
+    (is (= ["#_ (a)" "(b)"]
+           (span-texts "#_ (a)\n(b)")))
+    (is (= ["^:k (a)" "(b)"]
+           (span-texts "^:k (a)\n(b)")))
+    (is (= ["^{:a [1 \"}\"]} (a)" "(b)"]
+           (span-texts "^{:a [1 \"}\"]} (a)\n(b)")))
+    (is (= ["#_ ^{:a 1} (a)" "(b)"]
+           (span-texts "#_ ^{:a 1} (a)\n(b)")))
+    (is (= ["^\"T\" (a)" "(b)"]
+           (span-texts "^\"T\" (a)\n(b)")))
+    (is (= ["#_ \"x\"" "(b)"]
+           (span-texts "#_ \"x\"\n(b)")))))
 
 (deftest splitter-records-an-open-tail
   (testing "unmatched openers list their closers innermost first"
     (let [[span] (source-parse/split-top-level-spans "(a [b")]
       (is (= "])" (apply str (:open span))))
-      (is (= (String/.length "(a [b") (:end span)))))
+      (is (= (.length "(a [b") (:end span)))))
   (testing "a trailing comment cannot swallow the synthetic closers"
     (let [[span] (source-parse/split-top-level-spans "(a [b ; comment")]
       (is (= "])" (apply str (:open span)))))))

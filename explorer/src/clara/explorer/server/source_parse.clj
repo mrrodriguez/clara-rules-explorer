@@ -27,7 +27,7 @@
   [^String source]
   (loop [starts (transient [0])
          index 0]
-    (let [newline (String/.indexOf source "\n" index)]
+    (let [newline (.indexOf source "\n" index)]
       (if (neg? newline)
         (persistent! starts)
         (recur (conj! starts (inc newline)) (inc newline))))))
@@ -38,9 +38,9 @@
    `column` may be `line-code-point-count + 1`, the end-of-line insertion position. Returns nil
    when the column is outside the valid range."
   [^String line-text column]
-  (let [line-length (String/.codePointCount line-text 0 (String/.length line-text))]
+  (let [line-length (.codePointCount line-text 0 (.length line-text))]
     (when (and (pos-int? column) (<= column (inc line-length)))
-      (String/.offsetByCodePoints line-text 0 (dec column)))))
+      (.offsetByCodePoints line-text 0 (dec column)))))
 
 (defn utf16-offset->public-column
   "Convert a zero-based UTF-16 offset in `line-text` to a 1-based public code-point column.
@@ -48,8 +48,8 @@
    `offset` must be a valid string index; an offset inside a surrogate pair counts as the preceding
    code point, as Java's `codePointCount` does."
   [^String line-text offset]
-  (when (and (integer? offset) (<= 0 offset (String/.length line-text)))
-    (inc (String/.codePointCount line-text 0 offset))))
+  (when (and (integer? offset) (<= 0 offset (.length line-text)))
+    (inc (.codePointCount line-text 0 offset))))
 
 (defn ->cursor-offset
   "Validate a public `cursor` against `line-starts` and return its absolute UTF-16 offset, or nil.
@@ -67,7 +67,7 @@
         (let [line-start (nth line-starts (dec line))
               line-end (if (< line (count line-starts))
                          (dec (nth line-starts line))
-                         (String/.length source))]
+                         (.length source))]
           (when-let [offset (public-column->utf16-offset (subs source line-start line-end) column)]
             (+ line-start offset)))))))
 
@@ -210,7 +210,7 @@
    This is the only place text leaves this namespace, so synthetic recovery delimiters — which are
    appended after the original text — can never appear in a result."
   [^String source start end]
-  (let [length (String/.length source)]
+  (let [length (.length source)]
     (when (and (integer? start) (integer? end) (<= 0 start end) (< start length))
       (subs source start (min end length)))))
 
@@ -271,26 +271,26 @@
 (defn- skip-trivia-until
   "Index of the first non-trivia character at or after `index`, bounded by `end`."
   [^String source index end]
-  (loop [index index]
+  (loop [index (long index)]
     (if (>= index end)
       index
-      (let [character (String/.charAt source index)]
+      (let [character (.charAt source index)]
         (cond
           (whitespace-or-comma? character) (recur (inc index))
           (= character \;)
-          (let [newline (String/.indexOf source "\n" (inc index))]
+          (let [newline (.indexOf source "\n" (inc index))]
             (if (or (neg? newline) (>= newline end)) end (inc newline)))
           :else index)))))
 
 (defn- get-string-end
   "Index just past the string literal opening at `index`, or nil when it runs to end of file."
   [^String source index]
-  (let [length (String/.length source)]
+  (let [length (.length source)]
     (loop [index (inc index)]
       (cond
         (>= index length) nil
-        (= \\ (String/.charAt source index)) (recur (+ index 2))
-        (= \" (String/.charAt source index)) (inc index)
+        (= \\ (.charAt source index)) (recur (+ index 2))
+        (= \" (.charAt source index)) (inc index)
         :else (recur (inc index))))))
 
 (defn- get-char-literal-end
@@ -300,14 +300,14 @@
    Unicode literals such as `\\newline`, `\\o101`, and `\\u00e9`. Consuming the run keeps the
    literal a single token, so its tail cannot shift a following sibling."
   [^String source index]
-  (let [length (String/.length source)
+  (let [length (.length source)
         first-character (inc index)]
     (if (>= first-character length)
       length
-      (if (Character/isLetterOrDigit (int (String/.charAt source first-character)))
+      (if (Character/isLetterOrDigit (int (.charAt source first-character)))
         (loop [index (inc first-character)]
           (if (and (< index length)
-                   (Character/isLetterOrDigit (int (String/.charAt source index))))
+                   (Character/isLetterOrDigit (int (.charAt source index))))
             (recur (inc index))
             index))
         (inc first-character)))))
@@ -315,26 +315,26 @@
 (defn- get-balanced-end
   "Index after the collection opening at `index`, bounded by `end`, or nil when it is unbalanced."
   [^String source index end]
-  (let [opening (String/.charAt source index)]
-    (loop [index (inc index)
-           stack [opening]]
+  (let [opening (.charAt source index)]
+    (loop [index (inc (long index))
+           stack [(closer-for opening)]]
       (cond
         (empty? stack) index
         (>= index end) nil
         :else
-        (let [character (String/.charAt source index)]
+        (let [character (.charAt source index)]
           (cond
             (= character \") (if-let [string-end (get-string-end source index)]
-                               (recur string-end stack)
+                               (recur (long string-end) stack)
                                nil)
-            (= character \;) (let [newline (String/.indexOf source "\n" index)]
+            (= character \;) (let [newline (.indexOf source "\n" index)]
                                (recur (if (or (neg? newline) (>= newline end))
-                                        end
+                                        (long end)
                                         (inc newline))
                                       stack))
-            (= character \\) (recur (get-char-literal-end source index) stack)
+            (= character \\) (recur (long (get-char-literal-end source index)) stack)
             (contains? closer-for character) (recur (inc index) (conj stack (closer-for character)))
-            (contains? closer-chars character) (when (= character (peek stack))
+            (contains? closer-chars character) (when (= character (char (peek stack)))
                                                  (recur (inc index) (pop stack)))
             :else (recur (inc index) stack)))))))
 
@@ -343,8 +343,8 @@
   [^String source index end]
   (loop [index index]
     (if (or (>= index end)
-            (whitespace-or-comma? (String/.charAt source index))
-            (contains? atom-terminators (String/.charAt source index)))
+            (whitespace-or-comma? (.charAt source index))
+            (contains? atom-terminators (.charAt source index)))
       index
       (recur (inc index)))))
 
@@ -356,21 +356,21 @@
    Only the prefix is consumed — plus a metadata payload for `^` — never the form it applies to, so
    a caller can tell a prefix that is still waiting for its form from a complete form."
   [^String source index end]
-  (let [character (String/.charAt source index)]
+  (let [character (.charAt source index)]
     (cond
       (contains? #{\' \` \@} character) (inc index)
-      (= character \~) (if (and (< (inc index) end) (= \@ (String/.charAt source (inc index))))
+      (= character \~) (if (and (< (inc index) end) (= \@ (.charAt source (inc index))))
                          (+ index 2)
                          (inc index))
       (= character \^) (get-form-end source (inc index) end)
       (= character \#) (when (< (inc index) end)
-                         (let [dispatch (String/.charAt source (inc index))]
+                         (let [dispatch (.charAt source (inc index))]
                            (cond
                              (= dispatch \_) (+ index 2)
                              (= dispatch \') (+ index 2)
                              (= dispatch \=) (+ index 2)
                              (= dispatch \?) (if (and (< (+ index 2) end)
-                                                      (= \@ (String/.charAt source (+ index 2))))
+                                                      (= \@ (.charAt source (+ index 2))))
                                                (+ index 3)
                                                (+ index 2))
                              (= dispatch \^) (get-form-end source (+ index 2) end)
@@ -384,7 +384,7 @@
   [^String source index end]
   (let [index (skip-trivia-until source index end)]
     (when (< index end)
-      (let [character (String/.charAt source index)]
+      (let [character (.charAt source index)]
         (cond
           (= character \") (let [string-end (get-string-end source index)]
                              (when (and string-end (<= string-end end)) string-end))
@@ -416,7 +416,7 @@
    nodes decide that."
   [^String source start end]
   (let [index (skip-trivia-until source start end)]
-    (when (and (< index end) (= \( (String/.charAt source index)))
+    (when (and (< index end) (= \( (.charAt source index)))
       (let [head-start (skip-trivia-until source (inc index) end)
             head-end (get-atom-end source head-start end)]
         (when (< head-start head-end)
@@ -431,7 +431,7 @@
    string literal runs to end of file is marked unterminated. A span holding only a reader prefix
    continues into the following form instead of ending at whitespace."
   [^String source]
-  (let [length (String/.length source)]
+  (let [length (.length source)]
     (loop [index 0
            start nil
            stack []
@@ -440,23 +440,24 @@
         (if (some? start)
           (conj spans {:start start :end length :open (seq (rseq stack))})
           spans)
-        (let [character (String/.charAt source index)]
+        (let [character (.charAt source index)]
           (cond
             (= character \")
             (let [string-start (or start index)
                   end (get-string-end source index)]
               (if end
-                (if (empty? stack)
-                  (recur end nil stack (conj spans {:start string-start :end end}))
-                  (recur end string-start stack spans))
+                (if (and (empty? stack)
+                         (not (prefix-only-form? source string-start end)))
+                  (recur (long end) nil stack (conj spans {:start string-start :end end}))
+                  (recur (long end) string-start stack spans))
                 (conj spans {:start string-start :end length :unterminated-string? true})))
 
             (= character \;)
-            (let [newline (String/.indexOf source "\n" index)]
+            (let [newline (.indexOf source "\n" index)]
               (recur (if (neg? newline) length newline) start stack spans))
 
             (= character \\)
-            (recur (get-char-literal-end source index) (or start index) stack spans)
+            (recur (long (get-char-literal-end source index)) (or start index) stack spans)
 
             (contains? closer-for character)
             (recur (inc index) (or start index) (conj stack (closer-for character)) spans)
@@ -467,11 +468,15 @@
             (let [stack (loop [stack stack]
                           (cond
                             (empty? stack) stack
-                            (= character (peek stack)) (pop stack)
+                            (= character (char (peek stack))) (pop stack)
                             :else (recur (pop stack))))]
-              (if (empty? stack)
-                (recur (inc index) nil [] (conj spans {:start (or start index) :end (inc index)}))
-                (recur (inc index) start stack spans)))
+              (cond
+                (seq stack) (recur (inc index) start stack spans)
+                ;; `^{…}` closes its own collection but is still waiting for the form it annotates.
+                (prefix-only-form? source (or start index) (inc index))
+                (recur (inc index) (or start index) [] spans)
+                :else
+                (recur (inc index) nil [] (conj spans {:start (or start index) :end (inc index)}))))
 
             (whitespace-or-comma? character)
             (cond
@@ -490,7 +495,7 @@
    would shorten the text for astral characters and shift every following node."
   [^String text]
   (str/replace text #"[^\n]+"
-               (fn [^String run] (String/.repeat " " (String/.length run)))))
+               (fn [^String run] (.repeat " " (.length run)))))
 
 (defn mask-kept-spans
   "`source` with every character outside `spans` replaced by a space, keeping newlines.
@@ -498,7 +503,7 @@
    A masked character still occupies its UTF-16 position, so every kept node keeps its row and
    column and node offsets need no adjustment."
   [^String source spans]
-  (let [length (String/.length source)
+  (let [length (.length source)
         kept (->> spans
                   (map (fn [{:keys [start end]}]
                          {:start (max 0 (min start length))
@@ -510,16 +515,16 @@
       (cond
         (>= index length) (str builder)
 
-        (empty? spans) (do (StringBuilder/.append builder (blank-text (subs source index)))
+        (empty? spans) (do (.append builder (blank-text (subs source index)))
                            (str builder))
 
         :else
         (let [{:keys [start end]} (first spans)]
           (cond
-            (< index start) (do (StringBuilder/.append builder (blank-text (subs source index start)))
-                                (recur start spans))
-            (< index end) (do (StringBuilder/.append builder (subs source index end))
-                              (recur end spans))
+            (< index start) (do (.append builder (blank-text (subs source index start)))
+                                (recur (long start) spans))
+            (< index end) (do (.append builder (subs source index end))
+                              (recur (long end) spans))
             :else (recur index (rest spans))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -572,7 +577,7 @@
 
 (defn- parse-masked
   [^String source cursor-offset]
-  (let [source-length (String/.length source)
+  (let [source-length (.length source)
         spans (split-top-level-spans source)
         target (containing-span spans cursor-offset source-length)]
     (cond

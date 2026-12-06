@@ -269,8 +269,8 @@
 
 (defn- fact-type-shaped? [^String token]
   (or (re-find #"[:/.]" token)
-      (and (pos? (String/.length token))
-           (<= (int \A) (int (String/.charAt token 0)) (int \Z)))
+      (and (pos? (.length token))
+           (<= (int \A) (int (.charAt token 0)) (int \Z)))
       (str/includes? token "->")))
 
 (defn- get-docstring-token
@@ -284,31 +284,31 @@
       (when (and (< start offset) (< offset end))
         (let [content-start (inc start)
               content-end (dec end)
-              content (source-parse/slice-source source content-start content-end)]
-          (when (and content (pos? (String/.length content)))
-            (let [content-length (String/.length content)
+              ^String content (source-parse/slice-source source content-start content-end)]
+          (when (and content (pos? (.length content)))
+            (let [content-length (.length content)
                   inner-offset (- offset content-start)
                   inner-offset (if (and (pos? inner-offset)
                                         (<= inner-offset content-length)
                                         (or (= inner-offset content-length)
                                             (not (token-character?
-                                                  (String/.charAt content inner-offset))))
+                                                  (.charAt content inner-offset))))
                                         (token-character?
-                                         (String/.charAt content (dec inner-offset))))
+                                         (.charAt content (dec inner-offset))))
                                  (dec inner-offset)
                                  inner-offset)]
               (when (and (<= 0 inner-offset)
                          (< inner-offset content-length)
-                         (token-character? (String/.charAt content inner-offset)))
+                         (token-character? (.charAt content inner-offset)))
                 (let [token-start (loop [index inner-offset]
                                     (if (and (pos? index)
                                              (token-character?
-                                              (String/.charAt content (dec index))))
+                                              (.charAt content (dec index))))
                                       (recur (dec index))
                                       index))
                       token-end (loop [index (inc inner-offset)]
                                   (if (and (< index content-length)
-                                           (token-character? (String/.charAt content index)))
+                                           (token-character? (.charAt content index)))
                                     (recur (inc index))
                                     index))
                       token (subs content token-start token-end)]

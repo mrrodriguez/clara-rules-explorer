@@ -628,9 +628,18 @@ Measurements after the review-4 follow-up (one representative run; medians move 
 
 bb's minima are at or below the probe's parse-plus-lookup figures, down from 85/92/174 ms before the
 optional work moved into native string operations; its medians are load-sensitive on this machine.
-JVM time is unchanged. Class-qualified interop (`String/.indexOf`, not `(.indexOf ^String …)`) costs
-roughly 4× a hinted call under babashka's interpreter, which shows up as a few milliseconds in
-`->line-starts` on a 10K-line buffer.
+JVM time is unchanged.
+
+Interop in these namespaces follows one rule: a plain `(.method x …)` call when `x` is already hinted
+or inferable in its lexical scope, and `Class/.method` only when it is not (for example
+`String/.getBytes` on an unhinted `source` in `client.clj`). The qualified form adds nothing on the
+JVM once the receiver is known, and under babashka it is about 5–6× slower than a plain call in
+character loops (243 ms vs. 43 ms over 534K characters). A blanket conversion had tripled
+`split-top-level-spans` (107 → 364 ms at 10K lines) and slowed the bb fallback to ~470 ms; with the
+rule applied, the bb fallback is ~174 ms at 10K lines. The same pass removed reflection and
+loop-boxing warnings in `source-parse` (boxed `indexOf` offsets, `char` comparisons against stack
+entries, and `recur` arguments that were not `long`). `make reflection-check` does not catch those,
+because it only loads namespaces reachable from `clara.explorer.server.api`.
 
 Verification: `make test` (630 tests, 4 482 assertions), `make test-source-context-bb` (12 tests,
 385 assertions), `make lint`, `make reflection-check`, `make format-check`, `make bb-smoke-test`,

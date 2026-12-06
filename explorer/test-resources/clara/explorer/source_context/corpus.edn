@@ -1535,6 +1535,12 @@
               :token ":no-doc"}
    :note "A cursor on top-level metadata keeps the metadata and its form in one span, so the fallback parses them instead of reporting an unreadable source."}
 
+  {:id "malformed/discarded-production-with-map-metadata-before-broken-form"
+   :source "(ns my.ns)\n#_ ^{:a 1} (r/defrule foo [Application‸] => 1)\n(def broken ("
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "Map metadata is a balanced prefix, so `#_ ^{…}` stays attached to its production in the fallback and the production stays discarded."}
+
   {:id "ns-form/reader-conditional-before-broken-form"
    :source "#?(:clj (ns my.ns))\n(r/defrule foo [Application‸] => 1)\n(def broken ("
    :expected {:production "my.ns/foo"

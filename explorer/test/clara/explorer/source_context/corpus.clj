@@ -59,7 +59,7 @@
    units. The public contract's column means code points, so the harness uses Java's own
    code-point accounting rather than a regex or handwritten surrogate detection."
   [^String text]
-  (String/.codePointCount text 0 (String/.length text)))
+  (.codePointCount text 0 (.length text)))
 
 (defn- ->line-column
   "The 1-based line and code-point column of UTF-16 `index` in `text`."

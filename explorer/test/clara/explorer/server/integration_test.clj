@@ -512,7 +512,7 @@
           {:keys [indexed-facts]} (d/indexed-session-memory-state memory)
           baos (java.io.ByteArrayOutputStream.)]
       ;; Serialize facts to bytes (same pattern as FressianFactWriter)
-      (with-open [w (fres/create-writer baos :handlers df/write-handler-lookup)]
+      (with-open [^java.io.Closeable w (fres/create-writer baos :handlers df/write-handler-lookup)]
         (binding [d/*clj-struct-holder* (java.util.IdentityHashMap.)]
           (doseq [fact indexed-facts]
             (fres/write-object w fact))))

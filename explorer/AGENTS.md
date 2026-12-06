@@ -124,6 +124,41 @@ To ensure code quality and adherence to Clojure standards, use `clj-kondo`:
     make lint
     ```
 
+# Java Interop & Type Hints
+
+Add only as much type information as the compiler needs to infer the call, and prove it with
+`make reflection-check`. That target compiles **every** namespace under `src/`, `test/`, and `dev/`
+with `*warn-on-reflection*` enabled. Do not rely on `dev/user.clj` for this: `clojure.main`
+rebinds `*warn-on-reflection*` to false around `-e`, so a check that only loads `user.clj` checks
+nothing. Do not rely on one entry namespace either: bb-loaded namespaces are not reachable from
+`clara.explorer.server.api`.
+
+Choose the call form by whether the receiver's type is already known in its lexical scope:
+
+| Receiver | Form |
+| --- | --- |
+| Already typed: a hinted parameter (`[^String s]`), a hinted `let` binding (`[^String s (f)]`), a literal, a constructor result, or a call to a fn with a return tag | plain `(.method x …)`, with no extra hint and no qualified form |
+| Not inferable, used once | `(Class/.method x …)`, e.g. `(String/.getBytes source utf-8)`, rather than `(.method ^Class x …)` |
+| Not inferable, used several times in one scope | one hint on the `let` binding, then plain calls |
+
+- **Do not convert interop style wholesale.** Change only calls that need it. `Class/.method` adds
+  nothing on the JVM once the receiver is typed, and under babashka it costs roughly 5–6× a plain
+  call; babashka ignores type hints, so they cost nothing there. In a bb-loaded namespace
+  (`^{:clara-rules-explorer/bb-loaded true}`), a blanket conversion tripled the cost of a
+  character-scanning loop. Hot loops over strings must use plain calls on typed receivers.
+- **Overloaded methods need typed arguments too.** `(.indexOf s "\n" i)` reflects when `i` is a
+  boxed loop local. A loop becomes boxed when any `recur` passes a non-primitive, such as the
+  result of a fn that may return nil. Keep index loops primitive by coercing at the source:
+  `(loop [i (long i)] …)` and `(recur (long end) …)`.
+- **Comparing a primitive `char` with an untyped value reflects** on `clojure.lang.Util/equiv`.
+  Coerce the other side: `(= ch (char (peek stack)))`.
+- **`proxy-super` reflects on the untyped `this`.** Rebind it with a hint inside the method body:
+  `(let [^java.io.PushbackReader this this] (proxy-super read))`.
+- **`with-open` calls `.close` on the binding's static type.** When that type is an interface
+  without `close` (for example `org.fressian.Writer`), hint the binding `^java.io.Closeable`.
+- Loop-boxing notes (`recur arg for primitive local …`) are not reflection failures, but in a hot
+  loop they usually precede one. Fix them in the same change when they cause reflection.
+
 # Schema Libraries
 
 ### Schema Validation
