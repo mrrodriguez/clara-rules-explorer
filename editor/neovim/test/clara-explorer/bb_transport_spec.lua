@@ -1334,3 +1334,130 @@ describe("conjure.bb_source_context integration", function()
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
+
+describe("conjure.production_position", function()
+  local edn = require("clara-explorer.edn")
+
+  it("encodes request EDN and chunked nREPL code", function()
+    local source = 'quote" backslash\\ newline\n日本語 😀'
+    local req = conjure.production_position_request(source, "my.ns/my-rule", { zeta = "rule", alpha = "query" })
+    local decoded, err = edn.decode(req)
+    assert.is_nil(err)
+    assert.are.same(source, decoded.source)
+    assert.are.same("my.ns/my-rule", decoded.production)
+    assert.are.same({ alpha = "query", zeta = "rule" }, decoded["production-macros"])
+    assert.truthy(req:find('{"alpha" :query "zeta" :rule}', 1, true))
+
+    local code = conjure.production_position_code('a"b', "my.ns/my-rule", { defrule = "rule" })
+    assert.truthy(code:find("clara.explorer.server.client/production-position", 1, true))
+    assert.truthy(code:find(':source (str "a\\"b") :production "my.ns/my-rule"', 1, true))
+  end)
+
+  it("passes bb --production-position on stdin and keeps source out of argv and logs", function()
+    local request = conjure.production_position_request("TOP-SECRET-SOURCE", "ns/r", { defrule = "rule" })
+    local captured, logs = {}, {}
+    with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
+      with_restore(vim.fn, "filereadable", function() return 1 end, function()
+        with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
+          with_restore(vim, "system", function(cmd, opts, on_exit)
+            captured.cmd = cmd
+            captured.opts = opts
+            on_exit({ code = 0, stdout = "{:line 7 :column 3}", stderr = "" })
+            return {}
+          end, function()
+            conjure.bb_production_position(
+              request,
+              function(result, err) captured.got = { result = result, err = err } end
+            )
+          end)
+        end)
+      end)
+    end)
+    vim.wait(1000, function() return captured.got ~= nil end, 10)
+    assert.are.same({ "bb", "/p/editor-client.bb", "--production-position" }, captured.cmd)
+    assert.are.same(request, captured.opts.stdin)
+    assert.is_nil(captured.got.err)
+    assert.are.same({ line = 7, column = 3 }, captured.got.result)
+    for _, line in ipairs(logs) do
+      assert.is_nil(line:find("TOP-SECRET-SOURCE", 1, true))
+    end
+  end)
+
+  it("dispatches to bb and nrepl, maps error codes, and redacts nrepl failures", function()
+    local got
+    with_restore(conjure, "bb_production_position", function(_req, cb) cb({ line = 4, column = 2 }, nil) end, function()
+      conjure.production_position(
+        "(defrule r)",
+        "ns/r",
+        function(pos, err, code) got = { pos = pos, err = err, code = code } end,
+        { transport = "bb" }
+      )
+    end)
+    assert.are.same({ line = 4, column = 2 }, got.pos)
+    assert.is_nil(got.err)
+    assert.is_nil(got.code)
+
+    for code, expected in pairs({
+      ["not-found"] = "not found",
+      ["unreadable-source"] = "could not be read",
+      ["production-position-failed"] = "production-position failed",
+    }) do
+      with_restore(conjure, "bb_production_position", function(_req, cb) cb({ error = code }, nil) end, function()
+        conjure.production_position(
+          "(defrule r)",
+          "ns/r",
+          function(pos, err, err_code) got = { pos = pos, err = err, code = err_code } end,
+          { transport = "bb" }
+        )
+      end)
+      assert.is_nil(got.pos)
+      assert.are.same(code, got.code)
+      assert.truthy(got.err:find(expected, 1, true), code)
+    end
+
+    local secret = "TOP-SECRET-SOURCE"
+    with_restore(conjure, "last_error", nil, function()
+      stub_eval(function(opts) opts.cb({ err = "boom " .. secret, ex = "clojure.lang.ExceptionInfo" }) end)
+      conjure.production_position(
+        secret,
+        "ns/r",
+        function(pos, err) got = { pos = pos, err = err } end,
+        { transport = "nrepl" }
+      )
+      assert.is_nil(got.pos)
+      assert.truthy(got.err:find("source request failed", 1, true))
+      assert.is_nil(got.err:find(secret, 1, true))
+      assert.is_nil(conjure.last_error.code:find(secret, 1, true))
+      assert.is_nil(conjure.last_error.err:find(secret, 1, true))
+    end)
+  end)
+
+  it("answers a real 10K-line request through bb --production-position", function()
+    if vim.fn.executable("bb") ~= 1 then
+      pending("bb not on PATH")
+      return
+    end
+    local filler_lines = 10000
+    local filler = {}
+    for i = 1, filler_lines do
+      filler[i] = ";; filler line " .. i
+    end
+    local source = table.concat({
+      "(ns big.ns)",
+      table.concat(filler, "\n"),
+      '  (let [x "日本語 😀"] (r/defrule target-rule [A] => 1))',
+    }, "\n")
+    local got
+    conjure.production_position(
+      source,
+      "big.ns/target-rule",
+      function(pos, err, code) got = { pos = pos, err = err, code = code } end,
+      { transport = "bb", macros = { defrule = "rule" } }
+    )
+    vim.wait(30000, function() return got ~= nil end, 50)
+    assert.is_not_nil(got, "bb production-position timed out")
+    assert.is_nil(got.err)
+    assert.is_nil(got.code)
+    assert.are.same({ line = filler_lines + 2, column = 20 }, got.pos)
+  end)
+end)

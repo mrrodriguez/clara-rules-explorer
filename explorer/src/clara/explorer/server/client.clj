@@ -3,15 +3,17 @@
 
    Both the Emacs (CIDER) and neovim (Conjure) clients eval
    `clara.explorer.server.client/navigate`,
-   `clara.explorer.server.client/fact-type-provenance`, or
-   `clara.explorer.server.client/navigation-context` over nREPL and read the printed EDN
+   `clara.explorer.server.client/fact-type-provenance`,
+   `clara.explorer.server.client/navigation-context`, or
+   `clara.explorer.server.client/production-position` over nREPL and read the printed EDN
    result.  This namespace is the JVM shell: system registration, schema
    validation, live-namespace token resolution, and var-metadata source
    locations. The navigation itself lives in `nav/navigate` and
    `nav/fact-type-provenance`, which this namespace calls with the JVM runtime map.
 
-   `navigation-context` is pure source analysis — it needs no registered system and reads no
-   artifacts — and is the JVM twin of `bb bin/editor-client.bb --source-context`.
+   `navigation-context` and `production-position` are pure source analysis — they need no
+   registered system and read no artifacts — and are the JVM twins of
+   `bb bin/editor-client.bb --source-context` and `--production-position`.
 
    Resolution reuses the analyzer's own logic (`ctor/resolve-record-type`
    for record/Java constructors, the serialized
@@ -265,6 +267,29 @@
         (log/errorf "navigation-context failed: cursor=%s bytes=%s class=%s"
                     (pr-str cursor) (or source-byte-length "n/a") (Class/.getName e))
         {:error :source-context-failed}))))
+
+(s/defn production-position :- schema/ProductionPositionResponse
+  "Answers a `schema/ProductionPositionInput` from the shared production-position operation: the
+   opening 1-based `{:line :column}` of `:production` in `:source`.
+
+   No explorer system is needed — this is pure source analysis over the displayed buffer text — and
+   neither logs nor errors ever print `:source`."
+  [input]
+  (let [{:keys [source production production-macros]} input
+        source-byte-length (get-source-byte-length source)]
+    (log/infof "production-position: production=%s bytes=%s macros=%d"
+               production (or source-byte-length "n/a") (count production-macros))
+    (try
+      (let [result (source-context/find-production-position input)]
+        (if (:error result)
+          (log/warnf "production-position: production=%s error=%s" production (:error result))
+          (log/infof "production-position: production=%s line=%d column=%d"
+                     production (:line result) (:column result)))
+        result)
+      (catch Throwable e
+        (log/errorf "production-position failed: production=%s bytes=%s class=%s"
+                    production (or source-byte-length "n/a") (Class/.getName e))
+        {:error :production-position-failed}))))
 
 (defn- jvm-runtime
   "The `nav/navigate` runtime map over the editor's live

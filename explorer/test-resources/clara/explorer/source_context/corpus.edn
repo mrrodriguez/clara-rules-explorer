@@ -1583,4 +1583,148 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "Application"}
-   :note "An unknown tag and an incomplete form after the cursor's form are masked out of the fallback parse, so neither affects navigation."}]}
+   :note "An unknown tag and an incomplete form after the cursor's form are masked out of the fallback parse, so neither affects navigation."}]
+
+ :position-cases
+ [{:id "position/plain-defrule"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n\n‸(defrule my-rule [A] => 1)"}
+
+  {:id "position/aliased-defrule"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(r/defrule my-rule [A] => 1)"}
+
+  {:id "position/deep-alias-defrule"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(my.alias/defrule my-rule [A] => 1)"}
+
+  {:id "position/defquery"
+   :production "my.ns/my-query"
+   :source "(ns my.ns)\n‸(r/defquery my-query [?x] [A])"}
+
+  {:id "position/unqualified-production-input"
+   :production "my-rule"
+   :source "(ns my.ns)\n‸(r/defrule my-rule [A] => 1)"}
+
+  {:id "position/single-metadata-on-name"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(r/defrule ^:private my-rule [A] => 1)"}
+
+  {:id "position/multiple-metadata-on-name"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(r/defrule ^:a ^:b my-rule [A] => 1)"}
+
+  {:id "position/map-metadata-with-spaces-and-newline"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(r/defrule ^{:doc \"hello world\"}\n  my-rule [A] => 1)"
+   :note "Map metadata with spaces defeated the old fallback-head regexes."}
+
+  {:id "position/metadata-on-form"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n^:private ‸(r/defrule my-rule [A] => 1)"
+   :note "Lands on the opening `(` of the production list, not the leading metadata."}
+
+  {:id "position/nested-in-let"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n\n(let [x 1]\n  ‸(r/defrule my-rule [A] => x))"}
+
+  {:id "position/nested-in-do"
+   :production "my.ns/my-query"
+   :source "(ns my.ns)\n(do\n  (def x 1)\n  ‸(defquery my-query [] [A]))"}
+
+  {:id "position/custom-production-macros"
+   :production "my.ns/my-data"
+   :production-macros {"defdata" :rule "defview" :query}
+   :source "(ns my.ns)\n(r/defrule my-data [A] => 1)\n‸(g/defdata my-data [A] => 1)"
+   :note "Custom macro table replaces defaults: `r/defrule` is ignored."}
+
+  {:id "position/empty-production-macros"
+   :production "my.ns/my-rule"
+   :production-macros {}
+   :source "(ns my.ns)\n(r/defrule my-rule [A] => 1)"
+   :expect-error :not-found}
+
+  {:id "position/punctuation-in-name-and-prefix-sibling"
+   :production "my.ns/app-outcome-approved?"
+   :source "(ns my.ns)\n(r/defrule app-outcome-approved-args-demo [A] => 1)\n‸(r/defrule app-outcome-approved? [A] => 1)"}
+
+  {:id "position/skips-comments-strings-and-references"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n;; (r/defrule my-rule [A] => 1)\n(def doc \"(r/defrule my-rule [A] => 1)\")\n(defn helper [] (refer-to my-rule))\n‸(r/defrule my-rule [A] => 1)"}
+
+  {:id "position/skips-discarded-production"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n#_ (r/defrule my-rule [Old] => 1)\n‸(r/defrule my-rule [New] => 2)"}
+
+  {:id "position/skips-comment-form"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n(comment\n  (r/defrule my-rule [Old] => 1))\n‸(r/defrule my-rule [New] => 2)"}
+
+  {:id "position/skips-quoted-form"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n'(r/defrule my-rule [Old] => 1)\n‸(r/defrule my-rule [New] => 2)"}
+
+  {:id "position/reader-conditional-clj"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n#?(:cljs (r/defrule my-rule [Cljs] => 1)\n   :clj ‸(r/defrule my-rule [Clj] => 2))"
+   :note "Prefers `:clj`/`:default` over other reader-conditional branches."}
+
+  {:id "position/reader-conditional-default"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n#?(:default ‸(r/defrule my-rule [A] => 1))"}
+
+  {:id "position/splicing-reader-conditional"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n#?@(:clj [‸(r/defrule my-rule [A] => 1)])"}
+
+  {:id "position/tab-indentation"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n\t‸(r/defrule my-rule [A] => 1)"
+   :note "Tab counts as 1 code point, so the form starts at column 2."}
+
+  {:id "position/astral-and-combining-on-same-line"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n(let [s \"😀 e\u0301\"] ‸(r/defrule my-rule [A] => 1))"
+   :note "Column counts Unicode code points: `😀` is 1 and `e` + U+0301 is 2."}
+
+  {:id "position/crlf-line-endings"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\r\n\r\n‸(r/defrule my-rule [A] => 1)\r\n"}
+
+  {:id "position/broken-form-before-target"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n(def broken [1)\n‸(r/defrule my-rule [A] => 1)"}
+
+  {:id "position/broken-form-after-target-with-astral-same-line"
+   :production "my.ns/my-rule"
+   :source "(def a \"😀\") ‸(r/defrule my-rule [A] => 1)\n(def broken ("
+   :note "Masked fallback preserves UTF-16 offsets and converts against original source so astral chars stay 1 code point."}
+
+  {:id "position/unclosed-target-at-eof"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n‸(r/defrule my-rule [A] => (insert! "}
+
+  {:id "position/discarded-production-in-broken-buffer"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n#_ (r/defrule my-rule [A] => 1)\n(def broken ("
+   :expect-error :not-found}
+
+  {:id "position/not-found-other-rule"
+   :production "my.ns/missing-rule"
+   :source "(ns my.ns)\n(r/defrule other-rule [A] => 1)"
+   :expect-error :not-found}
+
+  {:id "position/not-found-plain-def"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n(def my-rule 1)\n(defn my-rule [] 2)"
+   :expect-error :not-found}
+
+  {:id "position/not-found-non-symbol-name"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n(r/defrule \"my-rule\" [A] => 1)"
+   :expect-error :not-found}
+
+  {:id "position/unterminated-string-swallowing-target"
+   :production "my.ns/my-rule"
+   :source "(ns my.ns)\n\"unterminated (r/defrule my-rule [A] => 1)"
+   :expect-error :unreadable-source}]}

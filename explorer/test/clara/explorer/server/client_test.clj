@@ -581,3 +581,44 @@
         (is (not (str/includes? logged secret)))
         (is (not (str/includes? logged ":ns-form")))
         (is (not (str/includes? logged "{:source")))))))
+
+;; ---------------------------------------------------------------------------
+;; Production position lookup — no registered system required
+;; ---------------------------------------------------------------------------
+
+(deftest production-position-answers-from-source-alone
+  (client/register! nil)
+  (with-redefs [server/get-current-system (constantly nil)]
+    (is (nil? (client/get-current-system)))
+    (is (= {:line 3 :column 3}
+           (client/production-position
+            {:source "(ns my.ns)\n(let [x 1]\n  (r/defrule foo [A] => x))\n"
+             :production "my.ns/foo"
+             :production-macros source-context-macros})))))
+
+(deftest production-position-reports-stable-errors-and-redacts-logs
+  (is (= {:error :not-found}
+         (client/production-position
+          {:source "(ns my.ns)\n(r/defrule other [A] => 1)"
+           :production "my.ns/missing"
+           :production-macros source-context-macros})))
+  (is (= {:error :unreadable-source}
+         (client/production-position
+          {:source nil
+           :production "my.ns/foo"
+           :production-macros source-context-macros})))
+  (let [secret "TOP-SECRET-POSITION-SOURCE"
+        events (atom [])]
+    (with-redefs [log/infof (fn [& args] (swap! events conj (vec args)))
+                  log/warnf (fn [& args] (swap! events conj (vec args)))
+                  log/errorf (fn [& args] (swap! events conj (vec args)))
+                  source-context/find-production-position
+                  (fn [_] (throw (ex-info secret {})))]
+      (is (= {:error :production-position-failed}
+             (client/production-position
+              {:source secret
+               :production "my.ns/foo"
+               :production-macros source-context-macros})))
+      (let [logged (pr-str @events)]
+        (is (not (str/includes? logged secret)))
+        (is (not (str/includes? logged "{:source")))))))

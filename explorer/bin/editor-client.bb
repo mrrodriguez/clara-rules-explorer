@@ -7,7 +7,8 @@
 ;;   bb bin/editor-client.bb '<selection-edn>' '<navigate-input-edn>'
 ;;   bb bin/editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'
 ;;   bb bin/editor-client.bb --list-units '<registry-root>'
-;;   bb bin/editor-client.bb --source-context   # request EDN on stdin
+;;   bb bin/editor-client.bb --source-context       # request EDN on stdin
+;;   bb bin/editor-client.bb --production-position  # request EDN on stdin
 ;;
 ;; `--list-units` prints `[{:key :entry} …]` for every unit under the root, sorted by key:
 ;; `:key` is the display unit-key (`repo`, or `repo@<variant path>` for a variant), `:entry` the
@@ -39,12 +40,13 @@
 ;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
 ;; bb loads no rule namespaces.
 ;;
-;; `--source-context` answers `clara.explorer.server.source-context/->navigation-context`: pure
-;; source/cursor analysis, no registry unit, no composed analysis. Its request is a whole buffer,
-;; so it arrives as one EDN map on stdin — never argv, where it would hit `ARG_MAX` and appear in
-;; the process list — and it is printed on neither stdout nor stderr. The response keeps the
-;; operation's small context/error map; a failure outside the operation's own two error codes
-;; answers `{:error :source-context-failed}` plus the exception class on stderr.
+;; `--source-context` and `--production-position` answer the pure source operations in
+;; `clara.explorer.server.source-context` (`->navigation-context` and `find-production-position`):
+;; no registry unit, no composed analysis. Their requests carry a whole buffer, so they arrive as
+;; one EDN map on stdin — never argv, where they would hit `ARG_MAX` and appear in the process list
+;; — and are printed on neither stdout nor stderr. Responses stay small; unexpected failures answer
+;; `{:error :source-context-failed}` / `{:error :production-position-failed}` plus only the
+;; exception class on stderr.
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs]
          '[clojure.edn :as edn])
@@ -75,26 +77,39 @@
     (catch Throwable e
       (die (format "Could not read %s from stdin: %s" what (.getName (class e)))))))
 
-(defn- run-source-context
-  "Answer `source-context/->navigation-context` from the request map on stdin. The request is the
-  whole current buffer; it stays out of output and diagnostics because only its size and cursor
-  are safe to report."
-  []
-  (let [input (read-stdin-request "source-context request")]
+(defn- run-stdin-source-op
+  "Answer a pure source-bearing operation from one EDN map on stdin without printing the request."
+  [op label failure-code]
+  (let [input (read-stdin-request (format "%s request" label))]
     (try
-      (prn (source-context/->navigation-context input))
+      (prn (op input))
       (catch Throwable e
         (binding [*out* *err*]
-          (println (format "source-context failed: %s" (.getName (class e)))))
-        (prn {:error :source-context-failed})))))
+          (println (format "%s failed: %s" label (.getName (class e)))))
+        (prn {:error failure-code})))))
 
-;; Source context needs only bb's built-in rewrite-clj and these source files. Handle it before
-;; bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
-(when (= "--source-context" (first *command-line-args*))
-  (when (next *command-line-args*)
-    (die "usage: bb editor-client.bb --source-context < request.edn"))
-  (run-source-context)
-  (System/exit 0))
+;; Pure source operations need only bb's built-in rewrite-clj and these source files. Handle them
+;; before bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
+(case (first *command-line-args*)
+  "--source-context"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --source-context < request.edn"))
+    (run-stdin-source-op source-context/->navigation-context
+                         "source-context"
+                         :source-context-failed)
+    (System/exit 0))
+
+  "--production-position"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --production-position < request.edn"))
+    (run-stdin-source-op source-context/find-production-position
+                         "production-position"
+                         :production-position-failed)
+    (System/exit 0))
+
+  nil)
 
 (load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
 

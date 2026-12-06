@@ -1,6 +1,7 @@
---- Tier 2: jump module — definition-site regexes, locate (REPL → open buffer →
--- source roots), and the show step (jump-list push, window choice, line vs
--- search).  Fixtures are written under `target/` so `make clean` removes them.
+--- Tier 2: jump module — locate (REPL → open buffer → source roots) and the show
+-- step (shared production-position lookup, jump-list push, window choice,
+-- code-point column placement, zero side effects on miss). Fixtures are written
+-- under `target/` so `make clean` removes them.
 
 local conjure = require("clara-explorer.conjure")
 local jump = require("clara-explorer.jump")
@@ -52,66 +53,6 @@ local function locate(target, eval_edn)
   end)
   return location, reason
 end
-
-describe("jump.fallback_regex", function()
-  local function matches(pattern, text) return vim.regex(pattern):match_str(text) ~= nil end
-
-  it("matches aliased and unaliased defrule/defquery heads", function()
-    assert.is_true(matches(jump.fallback_regex("my-rule"), "(r/defrule my-rule [A] => 1)"))
-    assert.is_true(matches(jump.fallback_regex("my-rule"), "(defrule my-rule [A] => 1)"))
-    assert.is_true(matches(jump.fallback_regex("my-q"), "(r/defquery my-q [] [A])"))
-  end)
-
-  it(
-    "skips metadata between the head and the name",
-    function() assert.is_true(matches(jump.fallback_regex("my-rule"), "(r/defrule ^:private my-rule [A] => 1)")) end
-  )
-
-  it(
-    "does not match a different name",
-    function() assert.is_false(matches(jump.fallback_regex("my-rule"), "(r/defrule other-rule [A] => 1)")) end
-  )
-
-  it("matches names ending in punctuation", function()
-    assert.is_true(matches(jump.fallback_regex("app-outcome-approved?"), "(r/defrule app-outcome-approved? [A] => 1)"))
-    assert.is_true(matches(jump.fallback_regex("process-loan!"), "(r/defquery process-loan! [] [A])"))
-  end)
-
-  it("C5 an empty macro list matches nothing, and the whole-symbol fallback still does", function()
-    with_restore(vim.g, "clara_explorer_production_macros", {}, function()
-      assert.is_false(matches(jump.fallback_regex("my-rule"), "(r/defrule my-rule [A] => 1)"))
-      assert.is_true(matches(jump.symbol_token_regex("my-rule"), "(r/defrule my-rule [A] => 1)"))
-    end)
-  end)
-
-  it("C2 follows a custom macro list", function()
-    with_restore(vim.g, "clara_explorer_production_macros", { defdata = "rule" }, function()
-      assert.is_true(matches(jump.fallback_regex("my-data"), "(d/defdata my-data [A] => 1)"))
-      assert.is_false(matches(jump.fallback_regex("my-rule"), "(r/defrule my-rule [A] => 1)"))
-    end)
-  end)
-end)
-
-describe("jump.symbol_token_regex", function()
-  local function matches(pattern, text) return vim.regex(pattern):match_str(text) ~= nil end
-
-  it("matches whole symbols ending in punctuation", function()
-    assert.is_true(matches(jump.symbol_token_regex("my-thing?"), "x my-thing? y"))
-    assert.is_true(matches(jump.symbol_token_regex("fact*"), "x fact* y"))
-    assert.is_true(matches(jump.symbol_token_regex("done!"), "x done! y"))
-  end)
-
-  it("does not match a prefix of a longer symbol", function()
-    assert.is_false(matches(jump.symbol_token_regex("my-thing"), "x my-thing? y"))
-    assert.is_false(matches(jump.symbol_token_regex("fact"), "x fact* y"))
-  end)
-
-  it("matches a bare symbol bounded by delimiters or line edges", function()
-    assert.is_true(matches(jump.symbol_token_regex("my-thing"), "x my-thing y"))
-    assert.is_true(matches(jump.symbol_token_regex("my-thing"), "(my-thing)"))
-    assert.is_true(matches(jump.symbol_token_regex("my-thing?"), "my-thing?"))
-  end)
-end)
 
 describe("jump.source_loc_code", function()
   it("asks for the var metadata first, then the munged resources", function()
@@ -461,14 +402,20 @@ describe("jump.show", function()
     return a, win_a
   end
 
+  local function with_position(pos, err, err_code, fn)
+    with_restore(conjure, "production_position", function(_source, _production, cb) cb(pos, err, err_code) end, fn)
+  end
+
   it("J7 prefers the window already showing the file", function()
     local a, win_a = two_windows("j7")
-    with_restore(
-      vim,
-      "notify",
-      function() end,
-      function() jump.show({ path = a, line = 2 }, { name = "a/rule-a", ns = "a" }) end
-    )
+    with_position({ line = 2, column = 1 }, nil, nil, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = a }, { name = "a/rule-a", ns = "a" }) end
+      )
+    end)
     assert.are.same(win_a, vim.api.nvim_get_current_win())
     assert.are.same({ 2, 0 }, vim.api.nvim_win_get_cursor(0))
     vim.cmd("only")
@@ -479,55 +426,68 @@ describe("jump.show", function()
     local win_b = vim.api.nvim_get_current_win()
     local extra = scratch("j-split-targets")
     local c = write_file(extra .. "/c.clj", { "(ns c)", "(r/defrule rule-c [A] => 1)" })
-    with_restore(
-      vim,
-      "notify",
-      function() end,
-      function() jump.show({ path = c, line = 2 }, { name = "c/rule-c", ns = "c" }) end
-    )
+    with_position({ line = 2, column = 1 }, nil, nil, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = c }, { name = "c/rule-c", ns = "c" }) end
+      )
+    end)
     assert.are.same(win_b, vim.api.nvim_get_current_win(), "navigate stays in the current split")
     assert.are.same(a, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_a)), "neighbor split is untouched")
 
     local d = write_file(extra .. "/d.clj", { "(ns d)", "(r/defrule rule-d [A] => 1)" })
-    with_restore(
-      vim,
-      "notify",
-      function() end,
-      function() jump.show({ path = d, line = 2 }, { name = "d/rule-d", ns = "d" }, { keep_window = true }) end
-    )
+    with_position({ line = 2, column = 1 }, nil, nil, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = d }, { name = "d/rule-d", ns = "d" }, { keep_window = true }) end
+      )
+    end)
     assert.are.same(win_a, vim.api.nvim_get_current_win(), "keep_window opens in the previous window")
     assert.are.same(c, vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win_b)), "the view split stays in place")
     vim.cmd("only")
   end)
 
-  it("lands on the first non-blank character of the reported line", function()
-    local dir = scratch("j-indent")
-    local file = write_file(dir .. "/a.clj", { "(ns a)", "  (r/defrule rule-a [A] => 1)" })
+  it("lands on the exact code-point column after multibyte, astral, and combining text", function()
+    local dir = scratch("j-multibyte")
+    local line2 = '  (let [s "日本語 😀 e\204\129"] (r/defrule rule-a [A] => 1))'
+    local file = write_file(dir .. "/a.clj", { "(ns a)", line2 })
+    local expected_byte_col = line2:find("(r/defrule", 1, true) - 1
+    local expected_cp_col = conjure.byte_col_to_column(line2, expected_byte_col)
     vim.cmd("only")
-    with_restore(
-      vim,
-      "notify",
-      function() end,
-      function() jump.show({ path = file, line = 2 }, { name = "a/rule-a", ns = "a" }) end
-    )
-    assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+    with_position({ line = 2, column = expected_cp_col }, nil, nil, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = file }, { name = "a/rule-a", ns = "a" }) end
+      )
+    end)
+    assert.are.same({ 2, expected_byte_col }, vim.api.nvim_win_get_cursor(0))
     vim.cmd("only")
   end)
 
-  it("restores the view when neither the line nor the search finds the form", function()
-    local dir = scratch("j-miss")
-    local file = write_file(dir .. "/a.clj", { "(ns a)", "", "(def other 1)" })
-    vim.cmd("only")
-    vim.cmd.edit(file)
-    vim.api.nvim_win_set_cursor(0, { 3, 2 })
-    local notified
-    with_restore(
-      vim,
-      "notify",
-      function(msg) notified = msg end,
-      function() jump.show({ path = file }, { name = "a/rule-a", ns = "a" }) end
-    )
-    assert.are.same({ 3, 2 }, vim.api.nvim_win_get_cursor(0))
+  it("leaves windows, cursor, and jump history untouched when the production is not found", function()
+    local a = two_windows("j-miss")
+    local win_b = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_cursor(0, { 1, 3 })
+    local notified, pushed = nil, false
+    with_position(nil, "clara-explorer: production not found", "not-found", function()
+      with_restore(jump, "push_jump", function() pushed = true end, function()
+        with_restore(
+          vim,
+          "notify",
+          function(msg) notified = msg end,
+          function() jump.show({ path = a }, { name = "a/missing", ns = "a" }) end
+        )
+      end)
+    end)
+    assert.is_false(pushed)
+    assert.are.same(win_b, vim.api.nvim_get_current_win())
+    assert.are.same({ 1, 3 }, vim.api.nvim_win_get_cursor(0))
     assert.truthy(notified:find("not found", 1, true))
     vim.cmd("only")
   end)
@@ -536,13 +496,15 @@ describe("jump.show", function()
     local a, win_a = two_windows("j8")
     local origin = vim.api.nvim_get_current_win()
     local pushed_win
-    with_restore(jump, "push_jump", function() pushed_win = vim.api.nvim_get_current_win() end, function()
-      with_restore(
-        vim,
-        "notify",
-        function() end,
-        function() jump.show({ path = a, line = 2 }, { name = "a/rule-a", ns = "a" }) end
-      )
+    with_position({ line = 2, column = 1 }, nil, nil, function()
+      with_restore(jump, "push_jump", function() pushed_win = vim.api.nvim_get_current_win() end, function()
+        with_restore(
+          vim,
+          "notify",
+          function() end,
+          function() jump.show({ path = a }, { name = "a/rule-a", ns = "a" }) end
+        )
+      end)
     end)
     assert.are.same(origin, pushed_win)
     assert.are.same(win_a, vim.api.nvim_get_current_win())
@@ -557,15 +519,18 @@ describe("jump.show", function()
     local origin = vim.api.nvim_get_current_win()
     local missing = dir .. "/missing/my/ns.clj"
     for _, path in ipairs({ missing, "src/my/ns.clj", "resource:my/ns.clj" }) do
-      local notified, pushed = nil, false
-      with_restore(jump, "push_jump", function() pushed = true end, function()
-        with_restore(
-          vim,
-          "notify",
-          function(msg) notified = msg end,
-          function() jump.show({ path = path, line = 3 }, { name = "my.ns/a-rule", ns = "my.ns" }) end
-        )
+      local notified, pushed, looked_up = nil, false, false
+      with_restore(conjure, "production_position", function() looked_up = true end, function()
+        with_restore(jump, "push_jump", function() pushed = true end, function()
+          with_restore(
+            vim,
+            "notify",
+            function(msg) notified = msg end,
+            function() jump.show({ path = path, line = 3 }, { name = "my.ns/a-rule", ns = "my.ns" }) end
+          )
+        end)
       end)
+      assert.is_false(looked_up, path)
       assert.is_false(pushed, path)
       assert.are.same(origin, vim.api.nvim_get_current_win(), path)
       assert.truthy(notified:find("cannot open", 1, true), path)
@@ -575,83 +540,86 @@ describe("jump.show", function()
     vim.cmd("only")
   end)
 
-  it("J2 checks the reported line in the shown buffer, unsaved edits included", function()
+  it("sends the displayed unsaved buffer text rather than disk to production_position", function()
     local a, win_a = two_windows("j2-show")
     local buf = vim.api.nvim_win_get_buf(win_a)
     -- Unsaved: the rule moved from line 2 (on disk) to line 3 (in the buffer).
-    vim.api.nvim_buf_set_lines(buf, 1, 1, false, { "" })
+    vim.api.nvim_buf_set_lines(buf, 1, 1, false, { ";; unsaved shift" })
     assert.is_true(vim.bo[buf].modified)
-    local target = { name = "a/rule-a", ns = "a" }
-    with_restore(vim, "notify", function() end, function() jump.show({ path = a, line = 3 }, target) end)
+    local seen_source, seen_production
+    with_restore(conjure, "production_position", function(source, production, cb)
+      seen_source, seen_production = source, production
+      cb({ line = 3, column = 1 }, nil, nil)
+    end, function()
+      with_restore(
+        vim,
+        "notify",
+        function() end,
+        function() jump.show({ path = a, line = 2 }, { name = "a/rule-a", ns = "a" }) end
+      )
+    end)
+    assert.are.same("a/rule-a", seen_production)
+    assert.truthy(seen_source:find(";; unsaved shift", 1, true))
     assert.are.same(win_a, vim.api.nvim_get_current_win())
     assert.are.same(buf, vim.api.nvim_get_current_buf())
     assert.are.same({ 3, 0 }, vim.api.nvim_win_get_cursor(0))
-
-    -- The disk line no longer holds the rule in the buffer, so the form is searched.
-    local searched = {}
-    with_restore(vim.fn, "search", function(pattern)
-      searched[#searched + 1] = pattern
-      return 3
-    end, function()
-      with_restore(vim.cmd, "normal", function() end, function() jump.show({ path = a, line = 2 }, target) end)
-    end)
-    assert.are.same(jump.fallback_regex("rule-a"), searched[1])
-    vim.api.nvim_buf_set_option(buf, "modified", false)
+    vim.api.nvim_set_option_value("modified", false, { buf = buf })
     vim.cmd("only")
   end)
 
-  it("trusts a line only when the whole symbol is on it", function()
-    local dir = scratch("j-symbol")
-    local file =
-      write_file(dir .. "/a.clj", { "(ns a)", "(r/defrule rule-a-longer [A] => 1)", "(r/defrule rule-a [A] => 1)" })
-    vim.cmd("only")
-    local searched = {}
-    with_restore(vim.fn, "search", function(pattern)
-      searched[#searched + 1] = pattern
-      return 3
-    end, function()
-      with_restore(
-        vim.cmd,
-        "normal",
-        function() end,
-        function() jump.show({ path = file, line = 2 }, { name = "a/rule-a", ns = "a" }) end
-      )
-    end)
-    assert.are.same(jump.fallback_regex("rule-a"), searched[1])
-  end)
+  it("end-to-end through real bb --production-position on unsaved multibyte text and miss", function()
+    if vim.fn.executable("bb") ~= 1 then
+      pending("bb not on PATH")
+      return
+    end
+    local a, win_a = two_windows("j-bb-e2e")
+    local win_b = vim.api.nvim_get_current_win()
+    local buf_a = vim.api.nvim_win_get_buf(win_a)
+    local nested_line = '  (let [s "日本語 😀 e\204\129"] (r/defrule rule-a [A] => 1))'
+    vim.api.nvim_buf_set_lines(buf_a, 0, -1, false, {
+      "(ns a)",
+      ";; (r/defrule rule-a [CommentedOut] => 0)",
+      nested_line,
+    })
+    assert.is_true(vim.bo[buf_a].modified)
 
-  it("searches for the form when no line was trusted", function()
-    local a = two_windows("j9")
-    local searched = {}
-    with_restore(vim.fn, "search", function(pattern)
-      searched[#searched + 1] = pattern
-      return 2
-    end, function()
-      with_restore(
-        vim.cmd,
-        "normal",
-        function() end,
-        function() jump.show({ path = a }, { name = "a/rule-a", ns = "a" }) end
-      )
+    -- 1. Missing production leaves origin window, cursor, and jump history untouched.
+    vim.api.nvim_win_set_cursor(0, { 1, 2 })
+    local notified, pushed = nil, false
+    with_restore(jump, "push_jump", function() pushed = true end, function()
+      with_restore(vim, "notify", function(msg) notified = msg end, function()
+        jump.show({ path = a }, { name = "a/no-such-rule", ns = "a" }, { transport = "bb" })
+        vim.wait(10000, function() return notified ~= nil end, 25)
+      end)
     end)
-    assert.are.same(jump.fallback_regex("rule-a"), searched[1])
+    assert.is_not_nil(notified, "bb production-position timed out on miss")
+    assert.truthy(notified:find("not found", 1, true))
+    assert.is_false(pushed)
+    assert.are.same(win_b, vim.api.nvim_get_current_win())
+    assert.are.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0))
+
+    -- 2. Nested production in unsaved buffer lands on exact opening `(` after multibyte text.
+    local expected_byte_col = nested_line:find("(r/defrule", 1, true) - 1
+    with_restore(vim, "notify", function() end, function()
+      jump.show({ path = a }, { name = "a/rule-a", ns = "a" }, { transport = "bb" })
+      vim.wait(10000, function() return vim.api.nvim_get_current_win() == win_a end, 25)
+    end)
+    assert.are.same(win_a, vim.api.nvim_get_current_win())
+    assert.are.same({ 3, expected_byte_col }, vim.api.nvim_win_get_cursor(0))
+    vim.api.nvim_set_option_value("modified", false, { buf = buf_a })
     vim.cmd("only")
   end)
 
   it("opens a jar: URL through the zipfile form", function()
     local edited
-    with_restore(vim.g, "loaded_zipPlugin", "v32", function()
-      with_restore(vim.cmd, "edit", function(path) edited = path end, function()
-        with_restore(vim.cmd, "normal", function() end, function()
-          with_restore(
-            vim.fn,
-            "search",
-            function() return 1 end,
-            function()
-              jump.show({ path = "jar:file:/repo/lib.jar!/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" })
-            end
-          )
-        end)
+    with_position({ line = 1, column = 1 }, nil, nil, function()
+      with_restore(vim.g, "loaded_zipPlugin", "v32", function()
+        with_restore(
+          vim.cmd,
+          "edit",
+          function(path) edited = path end,
+          function() jump.show({ path = "jar:file:/repo/lib.jar!/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" }) end
+        )
       end)
     end)
     assert.are.same("zipfile:///repo/lib.jar::my/ns.clj", edited)
@@ -659,18 +627,14 @@ describe("jump.show", function()
 
   it("uses the older zipfile syntax when the plugin is below the boundary", function()
     local edited
-    with_restore(vim.g, "loaded_zipPlugin", "v30", function()
-      with_restore(vim.cmd, "edit", function(path) edited = path end, function()
-        with_restore(vim.cmd, "normal", function() end, function()
-          with_restore(
-            vim.fn,
-            "search",
-            function() return 1 end,
-            function()
-              jump.show({ path = "jar:file:/repo/lib.jar!/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" })
-            end
-          )
-        end)
+    with_position({ line = 1, column = 1 }, nil, nil, function()
+      with_restore(vim.g, "loaded_zipPlugin", "v30", function()
+        with_restore(
+          vim.cmd,
+          "edit",
+          function(path) edited = path end,
+          function() jump.show({ path = "jar:file:/repo/lib.jar!/my/ns.clj" }, { name = "my.ns/my-rule", ns = "my.ns" }) end
+        )
       end)
     end)
     assert.are.same("zipfile:/repo/lib.jar::my/ns.clj", edited)
@@ -694,18 +658,11 @@ describe("jump.show", function()
     local dir = scratch("file-scheme")
     local a = write_file(dir .. "/a.clj", { "(ns a)", "(r/defrule rule-a [A] => 1)" })
     local nargs, edited
-    with_restore(vim.cmd, "edit", function(...)
-      nargs = select("#", ...)
-      edited = ...
-    end, function()
-      with_restore(vim.cmd, "normal", function() end, function()
-        with_restore(
-          vim.fn,
-          "search",
-          function() return 1 end,
-          function() jump.show({ path = "file:" .. a }, { name = "a/rule-a", ns = "a" }) end
-        )
-      end)
+    with_position({ line = 2, column = 1 }, nil, nil, function()
+      with_restore(vim.cmd, "edit", function(...)
+        nargs = select("#", ...)
+        edited = ...
+      end, function() jump.show({ path = "file:" .. a }, { name = "a/rule-a", ns = "a" }) end)
     end)
     assert.are.same(1, nargs)
     assert.are.same(a, edited)

@@ -99,6 +99,32 @@
   (s/conditional #(contains? % :error) NavigationContextError
                  #(not (contains? % :error)) NavigationContext))
 
+(s/defschema ProductionPositionInput
+  "Input for `clara.explorer.server.source-context/find-production-position`.
+   `:production` is the target production's name (`\"ns/rule\"` or `\"rule\"`); `:production-macros`
+   maps an unqualified macro name to its kind and is supplied by the editor."
+  {:source s/Str
+   :production s/Str
+   :production-macros {s/Str (s/enum :rule :query)}})
+
+(s/defschema ProductionPosition
+  "A found production form's opening position: 1-based line and 1-based Unicode code-point column."
+  {:line s/Int
+   :column s/Int})
+
+(s/defschema ProductionPositionError
+  "A failed production-position response. `clara.explorer.server.source-context/find-production-position`
+   itself answers only `:not-found` and `:unreadable-source`; a transport shell adds
+   `:production-position-failed` when the operation throws unexpectedly, so a bug cannot surface a
+   source-bearing exception message."
+  {:error (s/enum :not-found :unreadable-source :production-position-failed)})
+
+(s/defschema ProductionPositionResponse
+  "A `clara.explorer.server.source-context/find-production-position` result: a `ProductionPosition`
+   or a stable error code."
+  (s/conditional #(contains? % :error) ProductionPositionError
+                 #(not (contains? % :error)) ProductionPosition))
+
 ;; ---------------------------------------------------------------------------
 ;; Fact type provenance (producer / consumer trees)
 ;; ---------------------------------------------------------------------------

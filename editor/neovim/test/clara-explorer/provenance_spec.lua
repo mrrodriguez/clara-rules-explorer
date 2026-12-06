@@ -683,6 +683,7 @@ describe("provenance view", function()
   it("P7 visit locates through the origin buffer and shows with keep_window", function()
     local origin = vim.api.nvim_create_buf(false, true)
     open_with(fact_type("T", "T", { production("x/alpha") }), nil, origin)
+    provenance.view_state(buffer()).transport = "bb"
     cursor_on("alpha x")
     local located_opts, show_opts
     with_restore(jump, "locate", function(_, opts, cb)
@@ -692,7 +693,7 @@ describe("provenance view", function()
       with_restore(jump, "show", function(_, _, opts) show_opts = opts end, function() provenance.visit(buffer()) end)
     end)
     assert.are.same(origin, located_opts.origin_bufnr)
-    assert.are.same({ keep_window = true }, show_opts)
+    assert.are.same({ keep_window = true, origin_bufnr = origin, transport = "bb" }, show_opts)
     vim.api.nvim_buf_delete(origin, { force = true })
   end)
 

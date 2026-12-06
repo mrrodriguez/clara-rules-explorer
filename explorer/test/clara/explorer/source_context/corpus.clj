@@ -31,6 +31,9 @@
 (def ^:private expected-errors
   #{:invalid-cursor :unreadable-source})
 
+(def ^:private expected-position-errors
+  #{:not-found :unreadable-source})
+
 ;; ---------------------------------------------------------------------------
 ;; Corpus loading and cursor resolution
 ;; ---------------------------------------------------------------------------
@@ -114,6 +117,41 @@
   []
   (mapv ->resolved-case (:cases (read-corpus))))
 
+(defn ->resolved-position-case
+  "One production-position corpus case with its marker resolved to `{:line :column}` and macros
+   defaulted. Error cases carry `:expect-error` and no marker."
+  [{:keys [id production source expect-error note production-macros]}]
+  (let [indexes (vec (find-marker-indexes source))]
+    (cond
+      (and expect-error (seq indexes))
+      (throw (ex-info "position corpus case has both a marker and :expect-error" {:id id}))
+
+      expect-error
+      (cond-> {:id id
+               :production production
+               :source source
+               :production-macros (or production-macros default-production-macros)
+               :expect-error expect-error}
+        note (assoc :note note))
+
+      (= 1 (count indexes))
+      (let [index (first indexes)]
+        (cond-> {:id id
+                 :production production
+                 :source (str (subs source 0 index) (subs source (inc index)))
+                 :production-macros (or production-macros default-production-macros)
+                 :expected (->line-column source index)}
+          note (assoc :note note)))
+
+      :else
+      (throw (ex-info "position corpus case must have exactly one marker or :expect-error"
+                      {:id id :marker-count (count indexes)})))))
+
+(defn position-cases
+  "Every production-position corpus case, marker-resolved and macro-defaulted, in file order."
+  []
+  (mapv ->resolved-position-case (:position-cases (read-corpus))))
+
 ;; ---------------------------------------------------------------------------
 ;; Structural validation
 ;; ---------------------------------------------------------------------------
@@ -150,11 +188,26 @@
                                   (str (:caller-ns expected) "/"))))
       (conj {:case id :problem :production-not-qualified-by-caller-ns}))))
 
+(defn get-position-case-errors
+  "Structural validation for one resolved position corpus case."
+  [{:keys [id production expected expect-error]}]
+  (cond-> []
+    (not (string? production))
+    (conj {:case id :problem :missing-production})
+
+    (and expect-error (not (expected-position-errors expect-error)))
+    (conj {:case id :problem :unknown-position-expect-error :value expect-error})
+
+    (and (nil? expect-error)
+         (not (and (pos-int? (:line expected)) (pos-int? (:column expected)))))
+    (conj {:case id :problem :invalid-expected-position :expected expected})))
+
 (defn get-corpus-errors
   "Every structural problem in the corpus, as data. Empty means valid."
   []
   (let [cases (corpus-cases)
-        duplicate-ids (->> cases
+        pos-cases (position-cases)
+        duplicate-ids (->> (concat cases pos-cases)
                            (map :id)
                            frequencies
                            (keep (fn [[id n]] (when (> n 1) id)))
@@ -162,7 +215,8 @@
     (into (if (seq duplicate-ids)
             [{:problem :duplicate-ids :ids duplicate-ids}]
             [])
-          (mapcat get-case-errors cases))))
+          (concat (mapcat get-case-errors cases)
+                  (mapcat get-position-case-errors pos-cases)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Large deterministic sources

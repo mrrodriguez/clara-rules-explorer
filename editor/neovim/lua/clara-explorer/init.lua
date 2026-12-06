@@ -14,7 +14,7 @@ local M = {}
 -- `jump.jump` so an offline jump can derive its default source root from that
 -- buffer's project; without it the first jump to a file that is not already
 -- open has nothing to search.
-function M.handle_result(result, caller_ns, origin_bufnr)
+function M.handle_result(result, caller_ns, origin_bufnr, transport)
   conjure.debug_log("handle-result", result)
   if result.error then
     vim.notify(result.error, vim.log.levels.INFO)
@@ -24,7 +24,7 @@ function M.handle_result(result, caller_ns, origin_bufnr)
     result.direction,
     result.type,
     result.targets,
-    function(target) jump.jump(target, { caller_ns = caller_ns, origin_bufnr = origin_bufnr }) end
+    function(target) jump.jump(target, { caller_ns = caller_ns, origin_bufnr = origin_bufnr, transport = transport }) end
   )
 end
 
@@ -81,7 +81,7 @@ function M.navigate(side)
               vim.notify("clara-explorer: no result from navigate", vim.log.levels.ERROR)
               return
             end
-            M.handle_result(result, ctx.caller_ns, bufnr)
+            M.handle_result(result, ctx.caller_ns, bufnr, transport)
           end)
         end)
         return
@@ -108,7 +108,7 @@ function M.navigate(side)
             vim.notify(decode_err, vim.log.levels.ERROR)
             return
           end
-          M.handle_result(result, ctx.caller_ns, bufnr)
+          M.handle_result(result, ctx.caller_ns, bufnr, transport)
         end,
         on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
       })

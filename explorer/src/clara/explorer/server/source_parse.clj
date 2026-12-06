@@ -95,7 +95,7 @@
    whose value is another `:meta` node), so this repeats until the value is not metadata."
   [node]
   (loop [node node]
-    (if (= :meta (n/tag node))
+    (if (and node (= :meta (n/tag node)))
       (if-let [value (last (significant-children node))]
         (recur value)
         node)
@@ -203,6 +203,27 @@
             end (+ (nth line-starts (dec end-row)) (dec end-col))]
         (when (<= 0 start end)
           {:start start :end end})))))
+
+(defn ->node-public-position
+  "The 1-based `{:line :column}` opening position of `node` in `source` (code-point column),
+   or nil when `node` has no position metadata.
+
+   `line-starts` must describe the original `source` (not a masked copy), so astral characters
+   earlier on the same line still count as one code point each."
+  [^String source line-starts node]
+  (let [{:keys [row col]} (meta node)
+        line-count (count line-starts)]
+    (when (and (pos-int? row)
+               (pos-int? col)
+               (<= row line-count))
+      (let [line-start (nth line-starts (dec row))
+            line-end (if (< row line-count)
+                       (dec (nth line-starts row))
+                       (.length source))
+            line-text (subs source line-start line-end)]
+        (when-let [public-col (utf16-offset->public-column line-text (dec col))]
+          {:line row
+           :column public-col})))))
 
 (defn slice-source
   "`source` from `start` to `end`, clamped to it; nil when `start` is past the end.
@@ -618,3 +639,45 @@
      :line-starts line-starts}
     (catch Exception _
       (parse-masked source cursor-offset))))
+
+(defn find-in-source
+  "Parse `source` and apply `finder` to its top-level nodes; on a whole-buffer parse failure,
+   fall back to splitting top-level spans and applying `finder` to each span containing `needle`
+   (masked in place so original positions survive).
+
+   `finder` receives `{:nodes [...] :line-starts [...]}` and returns a truthy result or nil.
+   Answers `{:found value}`, `{:error :unreadable-source}` when no match is found and a candidate
+   span could not parse, or `{:error :not-found}`."
+  [{:keys [^String source ^String needle line-starts]} finder]
+  (let [whole (try
+                {:nodes (parse-nodes source)
+                 :line-starts line-starts}
+                (catch Exception _ nil))]
+    (if whole
+      (if-let [found (finder whole)]
+        {:found found}
+        {:error :not-found})
+      (let [spans (split-top-level-spans source)
+            matching (filter (fn [{:keys [start end]}]
+                               (str/includes? (subs source start end) needle))
+                             spans)]
+        (loop [remaining matching
+               unreadable? false]
+          (if-let [{:keys [open unterminated-string?] :as span} (first remaining)]
+            (if unterminated-string?
+              (recur (rest remaining) true)
+              (let [masked (mask-kept-spans source [span])
+                    suffix (when open (str "\n" (apply str open)))
+                    analysis-text (str masked suffix)
+                    parsed (try
+                             {:nodes (parse-nodes analysis-text)
+                              :line-starts (->line-starts analysis-text)}
+                             (catch Exception _ nil))]
+                (if-not parsed
+                  (recur (rest remaining) true)
+                  (if-let [found (finder parsed)]
+                    {:found found}
+                    (recur (rest remaining) unreadable?)))))
+            (if unreadable?
+              {:error :unreadable-source}
+              {:error :not-found})))))))

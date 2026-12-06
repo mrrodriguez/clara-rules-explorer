@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–4 and 2b complete; step 5 is next**. This is a follow-up to
+Status: **in progress — steps 0–5 and 2b complete; step 6 (optional) / step 7 next**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -20,9 +20,9 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 2b — replace the reader with a rewrite-clj CST | **done — corpus, transports, and both editor suites pass on the rewritten parser (§14.4)** |
 | 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
 | 4 — migrate both editors and delete their structural parsers | **done — both editors run on shared `source-context`; Elisp/Lua structural walkers, tree-sitter finder, and `:ns-form` scanners deleted (§14.11)** |
-| 5 — shared production-position lookup | **pending — next** |
+| 5 — shared production-position lookup | **done — `find-production-position` shared across JVM and bb, 32 target-position corpus cases, both editors migrated and old regex searchers deleted (§14.12)** |
 | 6 — optional source-root unification | **pending; separate slice** |
-| 7 — documentation and full verification | **pending** |
+| 7 — documentation and full verification | **pending — next (or after optional step 6)** |
 
 The raw-token simplification in §12 is a separate follow-up, not a prerequisite for this plan.
 
@@ -855,3 +855,73 @@ Verification:
   assertions), `make lint`, `make reflection-check`, and `make format-check` all pass.
 
 Step 5 is next.
+
+### 14.12 Step 5 — shared production-position lookup (done)
+
+Landed:
+
+- **Shared Clojure operation (`explorer/src/clara/explorer/server/`).**
+  - Extended `source_parse.clj` with nil-safe `unwrap-meta`, `->node-public-position` (converts a CST
+    node's `(meta node)` UTF-16 `:row`/`:col` against the original source and `line-starts` into
+    1-based `{:line :column}` code-point coordinates), and `find-in-source` (whole-buffer parse fast
+    path; on failure splits top-level spans, filters to spans containing the target production name,
+    masks each candidate in place + appends missing `:open` closers, and short-circuits on the first
+    match).
+  - Added `find-production-position` to `source_context.clj` (no new namespace added): walks
+    significant CST nodes skipping `#_` discards, `(comment …)`/`(clojure.core/comment …)`, `:quote`,
+    and `:syntax-quote`; orders `:clj`/`:default` branches ahead of other reader-conditional branches;
+    descends into wrapping forms (`let`/`do`/splicing conditionals); matches configured
+    `:production-macros` and `unwrap-meta`'d symbol names; returns `{:line L :column C}` at the
+    opening `(` or `{:error :not-found | :unreadable-source}`.
+  - Added Malli schemas (`ProductionPositionInput`, `ProductionPosition`, `ProductionPositionError`,
+    `ProductionPositionResponse`) in `schema.clj`.
+- **Transport shells.**
+  - JVM (`explorer/src/clara/explorer/server/client.clj`): added system-free `production-position`
+    mirroring `navigation-context` with redacted logging and `{:error :production-position-failed}` on
+    unexpected failures.
+  - Babashka (`explorer/bin/editor-client.bb`): factored stdin source-op dispatch into
+    `run-stdin-source-op` and added `--production-position` before `bootstrap.bb` (reads one EDN map
+    from stdin, refuses positional argv, never echoes source).
+- **Shared corpus & Clojure tests.**
+  - Added 32 `:position-cases` to `explorer/test-resources/clara/explorer/source_context/corpus.edn`
+    (aliased/unaliased/custom macros, metadata, nested forms, reader conditionals, comments/discards/
+    quotes/strings, multibyte/astral/combining prefixes, CRLF, broken unrelated forms, and
+    `:not-found`), verified on both JVM and bb (including forcing every case through the fallback
+    path and 10K-line fixtures).
+  - Added unit/shell tests in `source_context_test.clj`, `client_test.clj`, and
+    `editor_client_source_context_test.clj`.
+- **Emacs (`editor/emacs/clara-explorer.el`, `editor/emacs/test/clara-explorer-test.el`).**
+  - Added `clara-explorer--production-position-request`, `--production-position-code` (chunked),
+    `--bb-production-position` (stdin), `--production-position`, `--goto-position` (exact code-point
+    column, widens only when target is outside narrowing), `--find-buffer-position`, and
+    `--report-position-error`.
+  - Updated `clara-explorer--jump-to-production` and `--show-production` to resolve the target
+    position against the authoritative displayed/unsaved buffer text *before* calling `before-show`
+    or switching windows, keeping native CIDER var jumps first and guaranteeing zero UI side effects
+    on `:not-found` or errors.
+  - Deleted `--fallback-head-regexp`, `--symbol-chars`, `--symbol-boundary-rx`, `--fallback-regexp`,
+    `--whole-symbol-regexp`, `--search-production-form`, and `--goto-reported-line`.
+- **Neovim (`editor/neovim/lua/clara-explorer/`).**
+  - Factored `bb_run_stdin` and `source_str_expr` in `conjure.lua`, and added
+    `production_position_request`, `production_position_code`, `bb_production_position`,
+    `production_position_error_message`, and `production_position` (redacted, stdin/chunked).
+  - Rewrote `jump.show` to read authoritative buffer/file text (unsaved buffer edits win over disk)
+    and call `conjure.production_position` *before* pushing the jump list or changing windows, then
+    land on `{ target_line, conjure.column_to_byte_col(line_text, pos.column) }`. Native Conjure
+    `def-str` stays first for var-backed targets; `init.lua` and `provenance.lua` forward transport
+    and origin buffer.
+  - Deleted `SYMBOL_CHARS`, `NON_SYMBOL`, `head_alternation`, `jump.fallback_regex`,
+    `jump.symbol_token_regex`, `current_line_holds_name`, `first_nonblank_col`, and the
+    `vim.fn.search` fallback.
+
+Verification:
+
+- Explorer: `make test` (637 tests, 4 569 assertions), `make test-source-context-bb` (16 tests, 457
+  assertions), `make bb-smoke-test` (20 namespaces), `make lint` (0 errors, 0 warnings),
+  `make reflection-check`, and `make format-check` all pass.
+- Emacs: `make test-tier1` (102 tests, 93 passed, 9 Tier-2 skipped), `make test` / Eldev Tier 2
+  (102 tests, 102 passed, 0 skipped), `make check-elisp` passed (0 byte-compile diagnostics).
+- Neovim: `mise exec -- make check` (`stylua --check`, `selene` 0 errors/0 warnings, plenary suite:
+  218 tests across 5 spec files, 0 failures, 0 errors).
+
+Step 6 (optional source-root unification) or Step 7 (documentation and full verification) is next.

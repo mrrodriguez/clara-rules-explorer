@@ -308,55 +308,118 @@
       (should (= (length (if (vectorp targets) (append targets nil) targets)) 2)))))
 
 ;; ---------------------------------------------------------------------------
-;; Jump fallback regexes (removed in step 5)
+;; Production position transport & cursor placement
 ;; ---------------------------------------------------------------------------
 
-(ert-deftest fallback-regexp-enumeration ()
-  "Independent test for `clara-explorer--fallback-regexp` - succinct enumeration of expected matches."
-  (cl-labels ((should-match (s rule) (should (string-match-p (clara-explorer--fallback-regexp rule) s)))
-              (should-not-match (s rule) (should-not (string-match-p (clara-explorer--fallback-regexp rule) s))))
-    ;; primary rx should match plain, aliased, and ^:meta forms
-    (should-match "(defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(r/defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(my.alias/defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^:my-meta my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^:a ^:b my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^String my-rule [A] => 1)" "my-rule")
-    (should-match "(defquery my-query [?x] [A])" "my-query")
-    (should-match "(defquery ^:m my-query [?x] [A])" "my-query")
-    ;; rule names that end in a non-word Clojure symbol char (? ! * + < > -)
-    ;; must still be bounded correctly — `\b` would fail after `?`.
-    (should-match "(r/defrule app-outcome-approved? [A] => 1)" "app-outcome-approved?")
-    (should-match "(r/defrule retry! [A] => 1)" "retry!")
-    (should-match "(r/defrule key+ [A] => 1)" "key+")
-    ;; negative: wrong head or wrong name
-    (should-not-match "(def my-rule [A] => 1)" "my-rule")
-    (should-not-match "(defrule other-rule [A] => 1)" "my-rule")
-    ;; a ?-suffixed name must not match its own longer siblings
-    (should-not-match "(defrule app-outcome-approved-args-demo [A] => 1)" "app-outcome-approved?")
-    ;; ^{:map} contains space, so primary truncates - goto-fallback then uses
-    ;; the whole-symbol fallback
-    (should-not-match "(defrule ^{:doc \"hi\"} my-rule [A] => 1)" "my-rule")
-    (should (string-match-p (clara-explorer--whole-symbol-regexp "my-rule")
-                            "(defrule ^{:doc \"hi\"} my-rule [A] => 1)"))
-    (should-not (string-match-p (clara-explorer--whole-symbol-regexp "app-outcome-approved?")
-                                "app-outcome-approved-args-demo"))))
+(ert-deftest goto-position-lands-on-exact-code-point-column-and-widens ()
+  (with-temp-buffer
+    (insert "(ns my.ns)\n(let [s \"😀 e\u0301\"] (r/defrule my-rule [A] => 1))\n")
+    ;; Narrow to line 1 only; jumping to line 2 must widen and land on `(`
+    (goto-char (point-min))
+    (narrow-to-region (point) (line-end-position))
+    ;; "(let [s \"😀 e\u0301\"] " has 16 code points -> `(` is column 17
+    (clara-explorer--goto-position 2 17)
+    (should (= 2 (line-number-at-pos)))
+    (should (looking-at-p "(r/defrule my-rule"))))
 
-(ert-deftest fallback-regexp-follows-the-production-macros-test ()
-  "The jump search finds a production made by any configured macro, nested too."
-  (cl-labels ((matches-p (s rule) (string-match-p (clara-explorer--fallback-regexp rule) s)))
-    (progn ; the defaults find nested forms but not unknown macros
-      (should (matches-p "(let [x 1] (r/defrule my-rule [A] => x))" "my-rule"))
-      (should (matches-p "(do (defquery my-query [] [A]))" "my-query"))
-      (should-not (matches-p "(g/defdata my-rule [A] => 1)" "my-rule")))
-    (progn ; a customized list replaces the defaults
-      (let ((clara-explorer-production-macros '(("defdata" . rule) ("rule" . rule))))
-        (should (matches-p "(g/defdata my-rule [A] => 1)" "my-rule"))
-        (should (matches-p "(do (rule ^:m my-rule [A] => 1))" "my-rule"))
-        (should-not (matches-p "(r/defrule my-rule [A] => 1)" "my-rule"))))
-    (progn ; an empty list matches nothing, leaving the whole-symbol fallback
-      (let ((clara-explorer-production-macros '()))
-        (should-not (matches-p "(r/defrule my-rule [A] => 1)" "my-rule"))))))
+(ert-deftest production-position-request-and-code-wire-contract ()
+  (let ((req (clara-explorer--production-position-request "(defrule a [] => 1)" "my.ns/a"))
+        (code (clara-explorer--production-position-code "a\"b" "my.ns/a")))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") req))
+    (should (string-match-p (regexp-quote ":source \"(defrule a [] => 1)\"") req))
+    (should (string-match-p (regexp-quote "clara.explorer.server.client/production-position") code))
+    (should (string-match-p (regexp-quote ":source (str \"a\\\"b\")") code))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") code))))
+
+(ert-deftest production-position-dispatches-by-transport-and-redacts ()
+  (let (bb-args bb-req nrepl-code nrepl-redact)
+    (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
+               (lambda (args req)
+                 (setq bb-args args bb-req req)
+                 (test--make-ctx-hash :line 2 :column 3)))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional redact)
+                 (setq nrepl-code code nrepl-redact redact)
+                 (test--make-ctx-hash :line 4 :column 5))))
+      (let ((bb-res (clara-explorer--production-position "src" "ns/r" 'bb)))
+        (should (equal '("--production-position") bb-args))
+        (should (string-match-p (regexp-quote ":production \"ns/r\"") bb-req))
+        (should (= 2 (gethash :line bb-res))))
+      (let ((nrepl-res (clara-explorer--production-position "src" "ns/r" 'nrepl 'conn)))
+        (should (string-match-p (regexp-quote "client/production-position") nrepl-code))
+        (should (eq t nrepl-redact))
+        (should (= 4 (gethash :line nrepl-res)))))))
+
+(ert-deftest production-position-bb-answers-modified-buffer-with-multibyte ()
+  "Real `bb --production-position' finds a nested rule in an unsaved modified buffer."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let* ((file (expand-file-name "pos-unsaved.clj" test--scratch-dir))
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (make-directory test--scratch-dir t)
+    (with-temp-file file
+      (insert "(ns demo.ns)\n(r/defrule rule-a [] => 1)\n"))
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-current-buffer buf
+            ;; Unsaved edit: shift rule-a down and place multibyte text before it on its line
+            (erase-buffer)
+            (insert "(ns demo.ns)\n\n;; shifted\n(let [s \"😀 e\u0301\"] (r/defrule rule-a [] => 1))\n"))
+          (with-temp-buffer
+            (let ((clara-explorer-transport 'bb))
+              (cl-letf (((symbol-function 'cider-var-info) (lambda (&rest _) nil))
+                        ((symbol-function 'cider-sync-request:ns-path) (lambda (&rest _) ""))
+                        ((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file))
+                        ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should (clara-explorer--goto node))
+                (should (eq (current-buffer) buf))
+                (should (= 4 (line-number-at-pos)))
+                (should (looking-at-p "(r/defrule rule-a"))))))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
+
+(ert-deftest jump-to-production-not-found-has-no-ui-side-effects ()
+  "When `find-production-position' answers `:not-found', nothing switches windows,
+moves point, or pushes jump history."
+  (let* ((file (expand-file-name "pos-not-found.clj" test--scratch-dir))
+         (events '())
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/missing" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (test--write-demo-ns file)
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-temp-buffer
+            (insert "origin text")
+            (goto-char 5)
+            (let ((origin-buf (current-buffer)))
+              (cl-letf (((symbol-function 'clara-explorer--locate-production)
+                         (lambda (&rest _) (list :buffer buf)))
+                        ((symbol-function 'clara-explorer--production-position)
+                         (lambda (&rest _) (test--make-ctx-hash :error :not-found)))
+                        ((symbol-function 'pop-to-buffer)
+                         (lambda (&rest _) (push 'pop-to-buffer events)))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should-not
+                 (clara-explorer--jump-to-production
+                  node nil (lambda (_b) (push 'before-show events)))))
+              (should (eq origin-buf (current-buffer)))
+              (should (= 5 (point)))
+              (should-not events)
+              (should (cl-find-if (lambda (m) (string-match-p "missing not found in demo\\.ns" m))
+                                  messages)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Editor-side token resolution (resolve-before-send)
@@ -1331,19 +1394,41 @@ the whole source survives encoding, not just the prefix the reader reaches."
     (should-not (nth 2 (aref tabulated-list-format 0)))
     (should-error (tabulated-list-sort 0))))
 
+(defun test--tier1-production-position-stub (source production &optional _transport _conn)
+  "Tier-1 stub for `clara-explorer--production-position' when real parseedn/bb are absent.
+In Tier 2 (real parseedn + bb), `test--with-repl-lookup' runs the real bb operation."
+  (let ((rule-name (clara-explorer--unqualified-name production)))
+    (with-temp-buffer
+      (insert source)
+      (goto-char (point-min))
+      (if (re-search-forward (concat "(r/defrule " (regexp-quote rule-name) "\\_>") nil t)
+          (progn
+            (goto-char (match-beginning 0))
+            (let ((pos (clara-explorer--cursor-position)))
+              (test--make-ctx-hash :line (car pos) :column (cdr pos))))
+        (test--make-ctx-hash :error :not-found)))))
+
 (defmacro test--with-repl-lookup (var-info-fn ns-path-fn &rest body)
   "Run BODY with the REPL's var lookup and `cider/ns-path' answered by stubs.
 `cider-find-file' visits the path as is, and messages and jump pushes are
-silenced.  Messages are collected in `messages', which BODY's caller binds."
+silenced.  Messages are collected in `messages', which BODY's caller binds.
+In Tier 2, target positioning runs through real `bb --production-position'; in
+Tier 1 (where `parseedn-read-str' is stubbed), a local test stub answers."
   (declare (indent 2))
-  `(cl-letf (((symbol-function 'cider-var-info) ,var-info-fn)
-             ((symbol-function 'cider-sync-request:ns-path) ,ns-path-fn)
-             ((symbol-function 'cider-find-file) #'find-file-noselect)
-             ((symbol-function 'message)
-              (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
-             ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
-             ((symbol-function 'clara-explorer--log) (lambda (&rest _) nil)))
-     ,@body))
+  `(let ((clara-explorer-transport 'bb)
+         (real-pos-fn (symbol-function 'clara-explorer--production-position)))
+     (cl-letf (((symbol-function 'cider-var-info) ,var-info-fn)
+               ((symbol-function 'cider-sync-request:ns-path) ,ns-path-fn)
+               ((symbol-function 'cider-find-file) #'find-file-noselect)
+               ((symbol-function 'clara-explorer--production-position)
+                (if (and (test-helper--parseedn-real-p) (executable-find "bb"))
+                    real-pos-fn
+                  #'test--tier1-production-position-stub))
+               ((symbol-function 'message)
+                (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+               ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
+               ((symbol-function 'clara-explorer--log) (lambda (&rest _) nil)))
+       ,@body)))
 
 (defun test--write-demo-ns (file)
   "Write a demo.ns source to FILE: the ns form on line 1, rule-a on line 3."
@@ -1509,6 +1594,8 @@ buffer there, whose missing session then broke the next jump)."
                  (lambda (&optional _) (vector "T" "ns/p")))
                 ((symbol-function 'clara-explorer--locate-production)
                  (lambda (&rest _) (list :buffer 'source-buffer)))
+                ((symbol-function 'clara-explorer--find-buffer-position)
+                 (lambda (&rest _) (list :line 3 :column 1)))
                 ((symbol-function 'clara-explorer--navigation-window)
                  (lambda (buffer) (list 'window-for buffer)))
                 ((symbol-function 'clara-explorer--push-jump)
@@ -1516,8 +1603,8 @@ buffer there, whose missing session then broke the next jump)."
                 ((symbol-function 'select-window)
                  (lambda (window &rest _) (push (list 'select window) events) window))
                 ((symbol-function 'clara-explorer--show-production)
-                 (lambda (location &rest _)
-                   (push (list 'show (plist-get location :buffer)) events)
+                 (lambda (buffer &rest _)
+                   (push (list 'show buffer) events)
                    t)))
         (clara-explorer-provenance-visit))
       (should (equal (reverse events)
@@ -1526,7 +1613,7 @@ buffer there, whose missing session then broke the next jump)."
                        (show source-buffer)))))))
 
 (ert-deftest provenance-goto-fallback-finds-the-form-test ()
-  "With nothing loaded, NS's classpath path is visited and searched."
+  "With nothing loaded, NS's classpath path is visited and positioned on its opening paren."
   (let* ((file (expand-file-name "provenance-goto-fallback.clj" test--scratch-dir))
          (messages '())
          (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
@@ -1538,9 +1625,8 @@ buffer there, whose missing session then broke the next jump)."
             (cl-letf (((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file)))
               (should (clara-explorer--goto node))
               (should (equal (buffer-file-name) file))
-              ;; the fallback regexp consumes the symbol's boundary char, so search back
-              (should (save-excursion
-                        (re-search-backward "rule-a" (line-beginning-position) t))))))
+              (should (= 3 (line-number-at-pos)))
+              (should (looking-at-p "(r/defrule rule-a")))))
       (when-let* ((visited (find-buffer-visiting file))) (kill-buffer visited))
       (delete-file file))))
 
@@ -1732,7 +1818,8 @@ files come first, so a checkout's source sorts ahead of a nested copy."
             (should (clara-explorer--goto node))
             (should (equal (buffer-file-name)
                            (expand-file-name "other-repo/src/demo_ns/core.clj" root)))
-            (should (= 4 (line-number-at-pos)))))))))
+            (should (= 4 (line-number-at-pos)))
+            (should (looking-at-p "(r/defrule rule-a"))))))))
 
 (ert-deftest provenance-mode-uses-the-standard-keys-test ()
   (test--group "g and q come from the parent mode, not from us"

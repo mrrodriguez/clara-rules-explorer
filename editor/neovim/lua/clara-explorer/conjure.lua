@@ -773,6 +773,17 @@ function M.source_context_error_message(code)
   return SOURCE_CONTEXT_ERRORS[code] or ("clara-explorer: source-context error (" .. tostring(code) .. ")")
 end
 
+local PRODUCTION_POSITION_ERRORS = {
+  ["not-found"] = "clara-explorer: production not found",
+  ["unreadable-source"] = "clara-explorer: buffer source could not be read",
+  ["production-position-failed"] = "clara-explorer: production-position failed",
+}
+
+--- Human message for a shared production-position `:error` code.
+function M.production_position_error_message(code)
+  return PRODUCTION_POSITION_ERRORS[code] or ("clara-explorer: production-position error (" .. tostring(code) .. ")")
+end
+
 --- Serialize a production-macro table (`{defrule = "rule"}`) as the EDN map
 -- `{"defrule" :rule}` the shared source-context operation takes. Keys are
 -- sorted so the request is deterministic.
@@ -810,6 +821,9 @@ end
 --- Clojure form that answers a source-context request over nREPL.
 local SOURCE_CONTEXT_FORM = [[((requiring-resolve 'clara.explorer.server.client/navigation-context) %s)]]
 
+--- Clojure form that answers a production-position request over nREPL.
+local PRODUCTION_POSITION_FORM = [[((requiring-resolve 'clara.explorer.server.client/production-position) %s)]]
+
 --- Largest UTF-8 byte size of one source literal sent over nREPL.
 -- The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
 -- and the compiler rejects a larger literal, which a 10K-line buffer is. 30000
@@ -839,19 +853,24 @@ function M.source_chunks(source)
   return chunks
 end
 
+--- Clojure `(str ...)` expression of bounded literals reconstructing SOURCE.
+local function source_str_expr(source)
+  local literals = {}
+  for _, chunk in ipairs(M.source_chunks(source)) do
+    literals[#literals + 1] = M.edn_string(chunk)
+  end
+  return "(str " .. table.concat(literals, " ") .. ")"
+end
+
 --- Build the nREPL form for a source-context request over SOURCE.
 -- SOURCE is a `(str chunk ...)' of bounded literals, not one literal: a
 -- 10K-line buffer exceeds the JVM's class-file string-constant limit and a
 -- single large literal fails to compile.
 function M.source_context_code(source, line, column, macros)
-  local literals = {}
-  for _, chunk in ipairs(M.source_chunks(source)) do
-    literals[#literals + 1] = M.edn_string(chunk)
-  end
   local request = table.concat({
-    "{:source (str ",
-    table.concat(literals, " "),
-    ") :cursor {:line ",
+    "{:source ",
+    source_str_expr(source),
+    " :cursor {:line ",
     tostring(math.floor(line)),
     " :column ",
     tostring(math.floor(column)),
@@ -862,15 +881,42 @@ function M.source_context_code(source, line, column, macros)
   return SOURCE_CONTEXT_FORM:format(request)
 end
 
---- Answer REQUEST_EDN through `bb editor-client.bb --source-context`.
--- The request is the whole buffer, so it goes to the subprocess on stdin —
--- never argv, which has OS limits and is visible in the process list. Debug
--- tracing records sizes and the exit status only, never the request or the
--- response's `:ns-form`.
-function M.bb_source_context(request_edn, cb)
+--- EDN request for shared production-position lookup over SOURCE.
+-- SOURCE is the whole current buffer or displayed file text; PRODUCTION is the
+-- target production name; MACROS is the configured production-macro table.
+function M.production_position_request(source, production, macros)
+  return table.concat({
+    "{:source ",
+    M.edn_string(source),
+    " :production ",
+    M.edn_string(production),
+    " :production-macros ",
+    M.source_context_macros(macros),
+    "}",
+  })
+end
+
+--- Build the nREPL form for a production-position request over SOURCE.
+function M.production_position_code(source, production, macros)
+  local request = table.concat({
+    "{:source ",
+    source_str_expr(source),
+    " :production ",
+    M.edn_string(production),
+    " :production-macros ",
+    M.source_context_macros(macros),
+    "}",
+  })
+  return PRODUCTION_POSITION_FORM:format(request)
+end
+
+--- Run `bb editor-client.bb FLAG` with REQUEST_EDN on stdin and decode stdout.
+-- Used by source-bearing operations (`--source-context`, `--production-position`)
+-- so buffer text never enters argv or debug logs.
+local function bb_run_stdin(flag, label, request_edn, cb)
   local script = M.bb_script()
-  M.debug_log("bb-source-context script=" .. script)
-  M.debug_log("bb-source-context request-bytes=" .. #request_edn)
+  M.debug_log("bb-" .. label .. " script=" .. script)
+  M.debug_log("bb-" .. label .. " request-bytes=" .. #request_edn)
   if vim.fn.filereadable(script) ~= 1 then
     cb(nil, "clara-explorer: editor-client.bb not found at " .. script)
     return
@@ -878,7 +924,9 @@ function M.bb_source_context(request_edn, cb)
   local function on_exit(out)
     vim.schedule(function()
       M.debug_log(
-        "bb-source-context exit="
+        "bb-"
+          .. label
+          .. " exit="
           .. tostring(out.code)
           .. " stdout-bytes="
           .. #(out.stdout or "")
@@ -888,9 +936,9 @@ function M.bb_source_context(request_edn, cb)
       if out.code ~= 0 then
         local msg
         if out.code then
-          msg = "clara-explorer: bb source-context failed (exit " .. out.code .. ")"
+          msg = "clara-explorer: bb " .. label .. " failed (exit " .. out.code .. ")"
         else
-          msg = "clara-explorer: bb source-context failed (terminated by signal " .. tostring(out.signal) .. ")"
+          msg = "clara-explorer: bb " .. label .. " failed (terminated by signal " .. tostring(out.signal) .. ")"
         end
         local details = vim.trim(out.stderr or "")
         if details ~= "" then msg = msg .. ": " .. details end
@@ -899,19 +947,27 @@ function M.bb_source_context(request_edn, cb)
       end
       local result, err = edn.decode(out.stdout or "")
       if err then
-        cb(nil, "clara-explorer: bb source-context returned invalid EDN: " .. err)
+        cb(nil, "clara-explorer: bb " .. label .. " returned invalid EDN: " .. err)
         return
       end
       cb(result, nil)
     end)
   end
-  local ok, spawn_err = pcall(
-    vim.system,
-    { "bb", script, "--source-context" },
-    { text = true, stdin = request_edn },
-    on_exit
-  )
+  local ok, spawn_err = pcall(vim.system, { "bb", script, flag }, { text = true, stdin = request_edn }, on_exit)
   if not ok then cb(nil, "clara-explorer: bb not found (" .. tostring(spawn_err) .. ")") end
+end
+
+--- Answer REQUEST_EDN through `bb editor-client.bb --source-context`.
+-- The request is the whole buffer, so it goes to the subprocess on stdin —
+-- never argv, which has OS limits and is visible in the process list. Debug
+-- tracing records sizes and the exit status only, never the request or the
+-- response's `:ns-form`.
+function M.bb_source_context(request_edn, cb) bb_run_stdin("--source-context", "source-context", request_edn, cb) end
+
+--- Answer REQUEST_EDN through `bb editor-client.bb --production-position`.
+-- Passes the source-bearing request on stdin and redacts it from debug output.
+function M.bb_production_position(request_edn, cb)
+  bb_run_stdin("--production-position", "production-position", request_edn, cb)
 end
 
 --- Answer the shared navigation context for SOURCE at LINE/COLUMN on TRANSPORT
@@ -1001,6 +1057,69 @@ function M.navigation_context(bufnr, line, byte_col, cb, opts)
     query(opts.transport)
   else
     M.with_transport(query, { origin_bufnr = bufnr })
+  end
+end
+
+--- Locate PRODUCTION's opening form in SOURCE through the shared Clojure
+-- operation. Resolves the transport once unless `opts.transport` is given,
+-- sends SOURCE via stdin (bb) or bounded literals (nREPL), and calls
+-- `cb(pos, err, err_code)` where `pos` is `{line, column}` (1-based line and
+-- 1-based Unicode code-point column). Never logs SOURCE.
+function M.production_position(source, production, cb, opts)
+  opts = opts or {}
+  local macros = opts.macros or M.production_macros()
+  local function handle(raw, err)
+    if err then
+      cb(nil, err, nil)
+      return
+    end
+    if type(raw) ~= "table" then
+      cb(nil, M.production_position_error_message("production-position-failed"), "production-position-failed")
+      return
+    end
+    if raw.error then
+      cb(nil, M.production_position_error_message(raw.error), raw.error)
+      return
+    end
+    if type(raw.line) ~= "number" or type(raw.column) ~= "number" then
+      cb(nil, M.production_position_error_message("production-position-failed"), "production-position-failed")
+      return
+    end
+    M.debug_log(
+      "production-position production="
+        .. tostring(production)
+        .. " line="
+        .. tostring(raw.line)
+        .. " column="
+        .. tostring(raw.column)
+    )
+    cb({ line = raw.line, column = raw.column }, nil, nil)
+  end
+  local function query(transport)
+    if transport == "bb" then
+      M.bb_production_position(M.production_position_request(source, production, macros), handle)
+      return
+    end
+    M.eval_edn({
+      code = M.production_position_code(source, production, macros),
+      origin_bufnr = opts.origin_bufnr,
+      passive = true,
+      redact = true,
+      on_value = function(value)
+        local result, err = edn.decode(value)
+        if err then
+          handle(nil, "clara-explorer: production-position returned invalid EDN: " .. err)
+          return
+        end
+        handle(result, nil)
+      end,
+      on_error = function(msg) handle(nil, msg) end,
+    })
+  end
+  if opts.transport then
+    query(opts.transport)
+  else
+    M.with_transport(query, { origin_bufnr = opts.origin_bufnr })
   end
 end
 

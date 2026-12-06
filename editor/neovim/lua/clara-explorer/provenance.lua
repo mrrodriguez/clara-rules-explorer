@@ -423,12 +423,17 @@ function M.visit(bufnr)
     return
   end
   local target = { name = node.name, ns = node.ns }
+  local transport = (state.transport == "nrepl" and not conjure.connected()) and nil or state.transport
   jump.locate(target, { origin_bufnr = state.origin_bufnr }, function(location, reason)
     if not location then
       vim.notify(reason or "clara-explorer: cannot locate production", vim.log.levels.WARN)
       return
     end
-    jump.show(location, target, { keep_window = true })
+    jump.show(location, target, {
+      keep_window = true,
+      origin_bufnr = state.origin_bufnr,
+      transport = transport,
+    })
   end)
 end
 

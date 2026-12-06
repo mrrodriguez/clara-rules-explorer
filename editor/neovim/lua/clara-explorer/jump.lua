@@ -7,10 +7,12 @@
 --      loaded var's `:file`/`:line` from the REPL (which reaches a namespace
 --      loaded from a checkout that is not on the classpath), then an open
 --      buffer whose own `ns` form names the namespace, then the source roots.
---   2. *show* — push the jump list, choose the window (one already showing the
---      file, else the previous window when jumping from the provenance split,
---      else the current window), open the file, and jump to the reported line
---      or search for the form.
+--   2. *show* — ask the shared Clojure `production-position` operation for the
+--      production's opening form in the authoritative buffer/file text; only
+--      when found, push the jump list, choose the window (one already showing
+--      the file, else the previous window when jumping from the provenance
+--      split, else the current window), open the file, and land on the opening
+--      `(` at its code-point column.
 --
 -- Navigate's var-backed targets keep Conjure's `def-str` (the picker runs from
 -- the source buffer, where Conjure can resolve its client); the provenance view
@@ -37,51 +39,6 @@ function M.push_jump()
       items = { { tagname = "clara-explorer", from = vim.fn.getpos(".") } },
     }, "a")
   end
-end
-
--- Vim regexes are built from Lua long-bracket strings (no `\\` doubling in
--- source) and Vim's `\v` (very magic) / `\V` (very nomagic) switches: `\v`
--- makes the structural metacharacters readable, and `\V` matches a macro name
--- literally without escaping its punctuation.  Rule names are Clojure symbols,
--- so they never contain a backslash.
-
--- Clojure symbol character class for whole-symbol fallback boundary checks.
-local SYMBOL_CHARS = "A-Za-z0-9._:/!?*+<>-"
-local NON_SYMBOL = "[^" .. SYMBOL_CHARS .. "]"
-
---- Vim regex alternation over the configured production macro names.
--- Each name is matched literally (`\V` … `\m`) and the modes switch back to
--- very magic for the `|`.  An empty list becomes `\%x00` — a NUL byte, which a
--- buffer line cannot hold — so the head search matches nothing and only the
--- whole-symbol fallback can find the name.
-local function head_alternation()
-  local names = {}
-  for name in pairs(conjure.production_macros()) do
-    names[#names + 1] = name
-  end
-  if #names == 0 then return [[\%x00]] end
-  table.sort(names)
-  local parts = {}
-  for _, name in ipairs(names) do
-    parts[#parts + 1] = [[\V]] .. name .. [[\m\v]]
-  end
-  return table.concat(parts, "|")
-end
-
---- Vim regex for the definition-site search: `(alias/<macro> NAME` /
--- `(<macro> NAME`, with optional `^meta` between the head and the name.  The
--- macros come from `conjure.production_macros`; the name must be followed by
--- whitespace, `)` or end-of-line.
-function M.fallback_regex(rule_name)
-  local head = [[\v\(([^ \t\n()]*/)?(]] .. head_alternation() .. [[)(\s+\^[^ \t\n()]*)*\s+]]
-  return head .. [[\V]] .. rule_name .. [[\v\ze(\s|$|\))]]
-end
-
---- Vim regex matching `rule_name` as a whole Clojure symbol — bounded by
--- non-symbol characters (or line start/end), so trailing `?`/`!`/`*`/`+` are
--- part of the name (Vim's `\<`/`\>` word boundaries would split on them).
-function M.symbol_token_regex(rule_name)
-  return [[\v(^|]] .. NON_SYMBOL .. [[)\zs\V]] .. rule_name .. [[\v\ze(]] .. NON_SYMBOL .. [[|$)]]
 end
 
 --- Convert a `jar:file:/…!/entry` resource URL to Neovim's `zipfile://…::entry`
@@ -114,8 +71,8 @@ end
 --- Open a located source in the current window: an absolute path, a `file:`
 -- URL, or a `jar:` URL (through Neovim's zipfile support).  A file that already
 -- has a loaded buffer is shown as that buffer rather than re-edited: `:edit` of
--- a modified buffer's own file fails with E37, and its unsaved text is what the
--- line check reads.
+-- a modified buffer's own file fails with E37, and its unsaved text is what
+-- `production-position` reads.
 local function open_source(path)
   if not path or path == "" or path == "nil" then return false end
   local file = file_path(path)
@@ -468,20 +425,6 @@ local SOURCE_LOC_FORM = [[(do (require 'clojure.string 'clojure.java.io)
 --- The source-location form for NAME in NS.
 function M.source_loc_code(ns, name) return SOURCE_LOC_FORM:format(conjure.edn_string(name), conjure.edn_string(ns)) end
 
---- The unqualified part of a fully-qualified production NAME.
-local function unqualified_name(name) return (name or ""):match("/([^/]+)$") or name end
-
---- True when LINE of the current buffer holds NAME as a whole symbol.
--- A reported line is trusted only when the rule name is on it, and it is checked
--- in the buffer being shown, not the file on disk: unsaved edits shift lines,
--- and a var evaluated from an unsaved buffer reports the buffer's line.  A stale
--- line is worse than searching.
-local function current_line_holds_name(line, name)
-  if type(line) ~= "number" or line < 1 or not name then return false end
-  local text = vim.api.nvim_buf_get_lines(0, line - 1, line, false)[1]
-  return text ~= nil and vim.fn.match(text, M.symbol_token_regex(name)) >= 0
-end
-
 --- The REPL eval `locate` and `project_dir` use unless a test injects one.
 -- Conjure's `eval-str` never calls back without a connection (it only logs
 -- `; No connection`), so asking it then would leave the jump waiting forever
@@ -526,10 +469,10 @@ end
 --
 -- Order: the REPL's var metadata and resource (step 1), an already-open buffer
 -- whose `ns` form names the namespace (step 2), then the source roots (step 3).
--- The REPL's line is passed through as is; `show` trusts it only when the
--- production's name is on that line of the displayed buffer.  Without a Conjure
--- connection the REPL step is skipped (see `repl_eval`), and a REPL error is
--- named in the final reason.
+-- `show` positions point using the shared `production-position` operation
+-- against the displayed/unsaved buffer text.  Without a Conjure connection the
+-- REPL step is skipped (see `repl_eval`), and a REPL error is named in the
+-- final reason.
 function M.locate(target, opts, cb)
   opts = opts or {}
   local eval_edn = opts.eval_edn or repl_eval
@@ -597,20 +540,52 @@ local function openable(path)
   return zipfile_url(path) ~= nil
 end
 
---- The 0-based column of LINE's first non-blank character.
-local function first_nonblank_col(line)
-  local text = vim.api.nvim_buf_get_lines(0, line - 1, line, false)[1] or ""
-  return #(text:match("^%s*") or "")
+--- Authoritative source text for PATH without changing windows or pushing jumps.
+-- An open loaded buffer's text (including unsaved edits) wins over the file on
+-- disk. For a jar URL, reads an already-loaded buffer or temporarily loads the
+-- zipfile entry when the archive exists on disk; returns nil only when a
+-- filesystem path cannot be read.
+local function source_text_for_path(path)
+  local file = file_path(path)
+  if file then
+    local existing = vim.fn.bufnr(file)
+    if existing ~= -1 and vim.api.nvim_buf_is_loaded(existing) then
+      return table.concat(vim.api.nvim_buf_get_lines(existing, 0, -1, false), "\n")
+    end
+    local ok, lines = pcall(vim.fn.readfile, file)
+    if ok and type(lines) == "table" then return table.concat(lines, "\n") end
+    return nil
+  end
+  local zip = zipfile_url(path)
+  if zip then
+    local existing = vim.fn.bufnr(zip)
+    if existing ~= -1 and vim.api.nvim_buf_is_loaded(existing) then
+      return table.concat(vim.api.nvim_buf_get_lines(existing, 0, -1, false), "\n")
+    end
+    local jar_file = path:match("^jar:file:(.+)!/")
+    if jar_file and vim.fn.filereadable(jar_file) == 1 then
+      local buf = vim.fn.bufadd(zip)
+      pcall(vim.fn.bufload, buf)
+      local text = ""
+      if vim.api.nvim_buf_is_loaded(buf) then
+        text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+      end
+      pcall(vim.api.nvim_buf_delete, buf, { force = true })
+      return text
+    end
+    return ""
+  end
+  return nil
 end
 
---- Show a located source: push the jump, choose the window, open it, and jump to
--- the reported line or search for the production form.  `opts.keep_window`
--- preserves the current split (the provenance view) by preferring the previous
--- window when no window already shows PATH; ordinary navigate jumps stay in the
--- current window instead of clobbering a neighbor split.  A path that cannot be
--- opened is refused before anything moves; if opening fails anyway, the origin
--- window is restored and nothing is searched.  A failed search restores the
--- view, so a jump that does not land leaves point where it was.
+--- Show a located source at TARGET's opening production form.
+-- Resolves the position through the shared Clojure `production-position`
+-- operation against the authoritative buffer/file text BEFORE pushing the jump
+-- list or changing windows, so a missing production or unreadable source leaves
+-- every window, point, and jump history untouched. `opts.keep_window` preserves
+-- the current split (the provenance view) by preferring the previous window
+-- when no window already shows PATH; ordinary navigate jumps stay in the
+-- current window instead of clobbering a neighbor split.
 function M.show(location, target, opts)
   opts = opts or {}
   local path = location and location.path
@@ -618,30 +593,48 @@ function M.show(location, target, opts)
     vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
     return
   end
-  local origin = vim.api.nvim_get_current_win()
-  M.push_jump()
-  local win = navigation_window(path, opts.keep_window)
-  if win and win ~= vim.api.nvim_get_current_win() then pcall(vim.api.nvim_set_current_win, win) end
-  local opened, ok = pcall(open_source, path)
-  if not ok or not opened then
-    if vim.api.nvim_win_is_valid(origin) then pcall(vim.api.nvim_set_current_win, origin) end
+  local production = target and target.name
+  if type(production) ~= "string" or production == "" then
+    vim.notify("clara-explorer: missing production name", vim.log.levels.WARN)
+    return
+  end
+  local source = source_text_for_path(path)
+  if source == nil then
     vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
     return
   end
-  local unqualified = unqualified_name(target and target.name)
-  if current_line_holds_name(location.line, unqualified) then
-    pcall(vim.api.nvim_win_set_cursor, 0, { location.line, first_nonblank_col(location.line) })
-    return
-  end
-  if not unqualified then return end
-  local view = vim.fn.winsaveview()
-  vim.cmd.normal({ "gg", bang = true })
-  local found = vim.fn.search(M.fallback_regex(unqualified), "w")
-  if not found or found == 0 then found = vim.fn.search(M.symbol_token_regex(unqualified), "w") end
-  if not found or found == 0 then
-    vim.fn.winrestview(view)
-    vim.notify(("clara-explorer: production %s not found in %s"):format(target.name, target.ns), vim.log.levels.WARN)
-  end
+  local origin = vim.api.nvim_get_current_win()
+  conjure.production_position(source, production, function(pos, err, err_code)
+    if err or not pos then
+      if err_code == "not-found" then
+        vim.notify(
+          ("clara-explorer: production %s not found in %s"):format(production, target.ns or path),
+          vim.log.levels.WARN
+        )
+      else
+        vim.notify(err or "clara-explorer: production-position failed", vim.log.levels.WARN)
+      end
+      return
+    end
+    if vim.api.nvim_win_is_valid(origin) then pcall(vim.api.nvim_set_current_win, origin) end
+    M.push_jump()
+    local win = navigation_window(path, opts.keep_window)
+    if win and win ~= vim.api.nvim_get_current_win() then pcall(vim.api.nvim_set_current_win, win) end
+    local opened, ok = pcall(open_source, path)
+    if not ok or not opened then
+      if vim.api.nvim_win_is_valid(origin) then pcall(vim.api.nvim_set_current_win, origin) end
+      vim.notify("clara-explorer: cannot open " .. tostring(path), vim.log.levels.WARN)
+      return
+    end
+    local line_count = vim.api.nvim_buf_line_count(0)
+    local target_line = math.max(1, math.min(pos.line, line_count))
+    local line_text = vim.api.nvim_buf_get_lines(0, target_line - 1, target_line, false)[1] or ""
+    local byte_col = conjure.column_to_byte_col(line_text, pos.column) or 0
+    pcall(vim.api.nvim_win_set_cursor, 0, { target_line, byte_col })
+  end, {
+    transport = opts.transport,
+    origin_bufnr = opts.origin_bufnr,
+  })
 end
 
 --- Jump to `target` (decoded table with `name`, `ns`, `source.var?`, …).
@@ -663,7 +656,10 @@ function M.jump(target, opts)
       vim.notify(reason or "clara-explorer: cannot locate production", vim.log.levels.WARN)
       return
     end
-    M.show(location, target)
+    M.show(location, target, {
+      origin_bufnr = opts.origin_bufnr,
+      transport = opts.transport,
+    })
   end)
 end
 

@@ -123,3 +123,42 @@
           (is (not (zero? exit)))
           (is (empty? out))
           (is (re-find #"one EDN map" err)))))))
+
+(defn- run-production-position
+  "Spawn `bb editor-client.bb --production-position`, feeding `request` on stdin."
+  [request]
+  (shell/sh "bb" (str editor-client-script) "--production-position" :in (pr-str request)))
+
+(deftest production-position-answers-through-stdin
+  (when (force runnable?)
+    (testing "finds a nested rule after multibyte text"
+      (let [{:keys [exit out err]}
+            (run-production-position
+             {:source "(ns my.ns)\n(let [s \"😀\"] (r/defrule foo [A] => 1))\n"
+              :production "my.ns/foo"
+              :production-macros corpus/default-production-macros})]
+        (is (zero? exit) err)
+        (is (= {:line 2 :column 14} (edn/read-string out)))))
+    (testing "finds a target in the 10K-line fixture"
+      (let [fixture (get (corpus/->large-fixtures) :realistic-10k)
+            {:keys [exit out err]}
+            (run-production-position
+             {:source (:source fixture)
+              :production "big.ns/rule-999"
+              :production-macros corpus/default-production-macros})]
+        (is (zero? exit) err)
+        (is (= {:line 9993 :column 1} (edn/read-string out)))))
+    (testing "returns :not-found when absent"
+      (let [{:keys [exit out err]}
+            (run-production-position
+             {:source "(ns my.ns)\n(r/defrule other [A] => 1)"
+              :production "my.ns/missing"
+              :production-macros corpus/default-production-macros})]
+        (is (zero? exit) err)
+        (is (= {:error :not-found} (edn/read-string out)))))
+    (testing "refuses positional arguments in argv"
+      (let [{:keys [exit err]}
+            (shell/sh "bb" (str editor-client-script) "--production-position"
+                      "(r/defrule foo [A] => 1)")]
+        (is (not (zero? exit)))
+        (is (re-find #"--production-position < request.edn" err))))))

@@ -443,3 +443,102 @@
                                      :production-macros production-macros
                                      :parsed parsed})))
         {:error :invalid-cursor}))))
+
+;; ---------------------------------------------------------------------------
+;; Production position lookup
+;; ---------------------------------------------------------------------------
+
+(defn- comment-form?
+  "Whether `node` is a `(comment …)` / `(clojure.core/comment …)` list."
+  [node]
+  (and (source-parse/list-node? node)
+       (let [head (first (source-parse/significant-children node))]
+         (and (n/symbol-node? head)
+              (contains? #{"comment" "clojure.core/comment"} (n/string head))))))
+
+(defn- matching-production-node?
+  "Whether `node` is a configured production list defining `target-name` (or `production`)."
+  [production-macros production target-name node]
+  (when (source-parse/list-node? node)
+    (let [children (source-parse/significant-children node)
+          head (first children)
+          head-text (when (and head (n/symbol-node? head)) (n/string head))
+          kind (when head-text (get production-macros (unqualified-name head-text)))]
+      (when (contains? #{:rule :query} kind)
+        (when-let [name-node (source-parse/unwrap-meta (second children))]
+          (and (n/symbol-node? name-node)
+               (let [name-text (n/string name-node)]
+                 (or (= name-text target-name)
+                     (= name-text production)))))))))
+
+(defn- position-search-children
+  "Child nodes to descend into when locating a production definition, skipping quoted and
+   `(comment …)` forms and ordering `:clj`/`:default` branches ahead of other conditional branches."
+  [node]
+  (cond
+    (contains? #{:quote :syntax-quote} (n/tag node)) ()
+    (comment-form? node) ()
+
+    (source-parse/conditional-node? node)
+    (let [pairs (source-parse/conditional-pairs node)
+          preferred (keep (fn [{:keys [feature form]}]
+                            (when (and form
+                                       (or (source-parse/keyword-named? feature ":clj")
+                                           (source-parse/keyword-named? feature ":default")))
+                              form))
+                          pairs)
+          others (keep (fn [{:keys [feature form]}]
+                         (when (and form
+                                    (not (source-parse/keyword-named? feature ":clj"))
+                                    (not (source-parse/keyword-named? feature ":default")))
+                           form))
+                       pairs)]
+      (concat preferred others))
+
+    :else (source-parse/navigation-children node)))
+
+(defn- find-production-node
+  "The first configured production `:list` node matching `target-name` in `node`, in source order."
+  [production-macros production target-name node]
+  (if (matching-production-node? production-macros production target-name node)
+    node
+    (some #(find-production-node production-macros production target-name %)
+          (position-search-children node))))
+
+(defn find-production-position
+  "Find the opening position (`{:line :column}`, 1-based line and Unicode code-point column) of
+   `production`'s defining form in `source`.
+
+   The request is `clara.explorer.server.schema/ProductionPositionInput`: the whole buffer text,
+   the target production name (`\"ns/rule\"` or `\"rule\"`), and the editor's production-macro
+   table. Matches only an actual production definition — skipping comments, strings, `#_` discards,
+   `(comment …)`, and quoted forms — and descends through wrappers (`let`, `do`, reader
+   conditionals). Uses `source-parse/find-in-source`, so an unrelated broken form elsewhere in the
+   buffer does not hide the target.
+
+   Answers `{:line L :column C}`, `{:error :not-found}`, or `{:error :unreadable-source}`."
+  [{:keys [source production production-macros]}]
+  (cond
+    (not (string? source))
+    {:error :unreadable-source}
+
+    (or (not (string? production))
+        (str/blank? production))
+    {:error :not-found}
+
+    :else
+    (let [target-name (unqualified-name production)]
+      (if (or (str/blank? target-name) (empty? production-macros))
+        {:error :not-found}
+        (let [line-starts (source-parse/->line-starts source)
+              outcome (source-parse/find-in-source
+                       {:source source
+                        :needle target-name
+                        :line-starts line-starts}
+                       (fn [{:keys [nodes]}]
+                         (some #(find-production-node production-macros production target-name %)
+                               nodes)))]
+          (if-let [node (:found outcome)]
+            (or (source-parse/->node-public-position source line-starts node)
+                {:error :unreadable-source})
+            outcome))))))

@@ -57,3 +57,58 @@
            (s/validate schema/NavigationContextResponse
                        (source-context/->navigation-context
                         (assoc input :cursor {:line 0 :column 0})))))))
+
+(defn- position-for [case]
+  (source-context/find-production-position
+   {:source (:source case)
+    :production (:production case)
+    :production-macros (:production-macros case)}))
+
+(deftest position-corpus-passes
+  (doseq [case (corpus/position-cases)]
+    (testing (:id case)
+      (is (= (expected-for case) (position-for case))))))
+
+(deftest position-corpus-passes-through-the-fallback-too
+  (testing "a broken form appended at EOF must not change any position success case"
+    (doseq [case (corpus/position-cases)
+            :when (nil? (:expect-error case))]
+      (testing (:id case)
+        (is (= (:expected case)
+               (source-context/find-production-position
+                {:source (str (:source case) "\n(def zz-broken (")
+                 :production (:production case)
+                 :production-macros (:production-macros case)})))))))
+
+(deftest position-finds-target-in-large-fixtures
+  (let [realistic (get (corpus/->large-fixtures) :realistic-10k)
+        multibyte (get (corpus/->large-fixtures) :multibyte-10k)]
+    ;; `(ns big.ns\n  (:require ...))\n` = 2 lines, then 999 * 10 = 9990 lines -> rule-999 opens on line 9993
+    (is (= {:line 9993 :column 1}
+           (source-context/find-production-position
+            {:source (:source realistic)
+             :production "big.ns/rule-999"
+             :production-macros corpus/default-production-macros})))
+    ;; multibyte-10k adds 1 comment line before the blocks -> rule-999 opens on line 9994
+    (is (= {:line 9994 :column 1}
+           (source-context/find-production-position
+            {:source (:source multibyte)
+             :production "big.ns/rule-999"
+             :production-macros corpus/default-production-macros})))))
+
+(deftest schema-accepts-position-responses
+  (let [case (first (corpus/position-cases))
+        input {:source (:source case)
+               :production (:production case)
+               :production-macros (:production-macros case)}
+        success (source-context/find-production-position input)]
+    (is (= input (s/validate schema/ProductionPositionInput input)))
+    (is (= success (s/validate schema/ProductionPositionResponse success)))
+    (is (= {:error :not-found}
+           (s/validate schema/ProductionPositionResponse
+                       (source-context/find-production-position
+                        (assoc input :production "my.ns/missing")))))
+    (is (= {:error :unreadable-source}
+           (s/validate schema/ProductionPositionResponse
+                       (source-context/find-production-position
+                        (assoc input :source nil)))))))
