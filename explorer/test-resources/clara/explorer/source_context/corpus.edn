@@ -1522,6 +1522,29 @@
               :token "Application"}
    :note "`#=` is an inert syntax-tree node, never evaluated; the rest of the production stays readable."}
 
+  {:id "malformed/discarded-production-before-broken-form"
+   :source "(ns my.ns)\n#_ (r/defrule foo [Application‸] => 1)\n(def broken ("
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"}
+   :note "A discarded top-level form stays a discard when a later form is broken: the fallback keeps the whole `#_` span, so the production is not re-parsed as live code."}
+
+  {:id "malformed/top-level-metadata-before-broken-form"
+   :source "(ns my.ns)\n^:no-doc‸ (defn f [] 1)\n(def broken ("
+   :expected {:caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token ":no-doc"}
+   :note "A cursor on top-level metadata keeps the metadata and its form in one span, so the fallback parses them instead of reporting an unreadable source."}
+
+  {:id "ns-form/reader-conditional-before-broken-form"
+   :source "#?(:clj (ns my.ns))\n(r/defrule foo [Application‸] => 1)\n(def broken ("
+   :expected {:production "my.ns/foo"
+              :kind :rule
+              :side :lhs
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "The span carrying the namespace is confirmed by parsing, so a conditional `ns` form is kept on the fallback path too."}
+
   {:id "malformed/unclosed-string"
    :source "(ns my.ns)\n(r/defrule foo \"unterminated [Application‸"
    :expect-error :unreadable-source

@@ -1,7 +1,7 @@
 ;; Probe: the fallback for a buffer that does not parse as a whole.
 ;;
-;; Supports docs/planning/repl-free-navigation-editor-unification-plan-updates.md
-;; §4.3. bb exposes only `parse-string`/`parse-string-all`, so there is no
+;; Supports docs/planning/repl-free-navigation-editor-unification-progress.md
+;; (step 2b in §6, landed in §14.4). bb exposes only `parse-string`/`parse-string-all`, so there is no
 ;; streaming parse that could stop before later broken text. Instead:
 ;;
 ;;   1. a tolerant top-level splitter (strings, comments, char literals,

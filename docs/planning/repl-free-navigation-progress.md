@@ -230,7 +230,7 @@ REPL resolution still wins.
   auto-imported `BigDecimal` with no `:import` clause), S6 (alias, `:refer` + `:rename`, current
   ns, `:refer :all`, `:use`), S7 (two refer-all namespaces, form order), S8 (unknown class and
   unknown constructor), S9 (pass-through shapes), S10 (missing/unreadable/non-`ns` text), S11 (`::`
-  never read in the ambient ns; every temporary namespace removed). Added by review 1: refer-all
+  never read in the ambient ns; every temporary namespace removed). Added during the first review pass: refer-all
   `:exclude` / `:rename` per clause and the rename's precedence behind the current namespace;
   callsite-only constructors expose their `:fq-sym` and invent no class token; custom callsite
   builders resolve; Java constructor syntax (`Foo.`, `Foo/new`); an echoed base answer does not
@@ -281,9 +281,9 @@ only. A record *class* in that position already unions every candidate through
 `:resolve-token-candidates`; doing the same for callsite-only helpers would need a second
 multi-answer runtime capability, which this pass did not add.
 
-## 7. Review 1 fixes
+## 7. Fixes from the first review pass
 
-Review findings were vetted before any change. What landed:
+Findings were vetted before any change. What landed:
 
 - **Alias-qualified constructors** (`alias/->Foo`, `alias/map->Foo`) now beat a base answer that
   read the alias as a namespace, in `:resolve-token` and `:token->fq-sym` alike. This was the

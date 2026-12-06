@@ -59,42 +59,13 @@
 ;; Production detection
 ;; ---------------------------------------------------------------------------
 
-(defn- production-node
-  "`node` as a configured production containing `offset`, or nil."
-  [line-starts offset production-macros node]
-  (when (and (source-parse/list-node? node)
-             (contains-offset? line-starts node offset))
-    (let [children (source-parse/significant-children node)
-          head (first children)
-          name-node (source-parse/unwrap-meta (second children))
-          head-text (when (and head (n/symbol-node? head)) (n/string head))
-          kind (when head-text (get production-macros (unqualified-name head-text)))]
-      (when (and (contains? #{:rule :query} kind)
-                 (n/symbol-node? name-node))
-        {:form node
-         :kind kind
-         :name (n/string name-node)}))))
+(defn- production-parts
+  "The production's docstring, props map, and remaining body nodes, in source order.
 
-(defn- find-production
-  "The innermost configured production containing `offset`, or nil."
-  [line-starts offset production-macros node]
-  (when (contains-offset? line-starts node offset)
-    (or (some #(find-production line-starts offset production-macros %)
-              (source-parse/navigation-children node))
-        (production-node line-starts offset production-macros node))))
-
-;; ---------------------------------------------------------------------------
-;; Production parts: docstring, props, conditions, side
-;; ---------------------------------------------------------------------------
-
-(defn- production-body
-  "The production form's parts after its name.
-
-   Returns `{:docstring node-or-nil :props node-or-nil :body [node …]}`: a string directly after the
-   name is the docstring, a map directly after that (or after the name) is the props map, and `:body`
-   is everything after them, still including the `=>` and the RHS."
-  [production]
-  (let [children (vec (source-parse/significant-children (:form production)))
+   A string directly after the name is the docstring and a map directly after that (or after the
+   name) is the props map; the body keeps the conditions, the `=>`, and the RHS."
+  [form]
+  (let [children (vec (source-parse/significant-children form))
         after-name (subvec children (min 2 (count children)))
         docstring (when (and (seq after-name)
                              (source-parse/string-node? (first after-name)))
@@ -108,11 +79,43 @@
      :props props
      :body body}))
 
+(defn- production-node
+  "`node` as a configured production containing `offset`, or nil.
+
+   The docstring, props map, and body are computed once here and carried on the result, so token and
+   side selection do not re-walk the form for each part."
+  [line-starts offset production-macros node]
+  (when (and (source-parse/list-node? node)
+             (contains-offset? line-starts node offset))
+    (let [children (source-parse/significant-children node)
+          head (first children)
+          name-node (source-parse/unwrap-meta (second children))
+          head-text (when (and head (n/symbol-node? head)) (n/string head))
+          kind (when head-text (get production-macros (unqualified-name head-text)))]
+      (when (and (contains? #{:rule :query} kind)
+                 (n/symbol-node? name-node))
+        (merge {:form node
+                :kind kind
+                :name (n/string name-node)}
+               (production-parts node))))))
+
+(defn- find-production
+  "The innermost configured production containing `offset`, or nil."
+  [line-starts offset production-macros node]
+  (when (contains-offset? line-starts node offset)
+    (or (some #(find-production line-starts offset production-macros %)
+              (source-parse/navigation-children node))
+        (production-node line-starts offset production-macros node))))
+
+;; ---------------------------------------------------------------------------
+;; Production parts: docstring, props, conditions, side
+;; ---------------------------------------------------------------------------
+
 (defn- condition-nodes
   "The production's condition nodes, in source order, up to the top-level `=>`."
   [production]
   (take-while #(not (source-parse/symbol-named? % "=>"))
-              (:body (production-body production))))
+              (:body production)))
 
 (defn- get-props-token
   "The props fact type containing `offset`, or nil.
@@ -120,7 +123,7 @@
    Map entries are consecutive significant children of the source-ordered map node, so entries past
    array-map size still pair correctly."
   [production line-starts offset source]
-  (when-let [props (:props (production-body production))]
+  (when-let [props (:props production)]
     (some (fn [[key-node value-node]]
             (when (and key-node
                        value-node
@@ -140,7 +143,7 @@
   (if props
     :rhs
     (let [arrow (some #(when (source-parse/symbol-named? % "=>") %)
-                      (:body (production-body production)))]
+                      (:body production))]
       (if-let [arrow-start (when arrow
                              (:start (source-parse/->node-span line-starts arrow)))]
         (if (< offset arrow-start) :lhs :rhs)
@@ -266,8 +269,8 @@
 
 (defn- fact-type-shaped? [^String token]
   (or (re-find #"[:/.]" token)
-      (and (pos? (.length token))
-           (<= (int \A) (int (.charAt token 0)) (int \Z)))
+      (and (pos? (String/.length token))
+           (<= (int \A) (int (String/.charAt token 0)) (int \Z)))
       (str/includes? token "->")))
 
 (defn- get-docstring-token
@@ -276,36 +279,36 @@
    The whole docstring is the token when the word is not fact-type-shaped: that odd fallback is
    current editor behavior and is preserved while the parser changes."
   [production line-starts offset source]
-  (when-let [docstring (:docstring (production-body production))]
+  (when-let [docstring (:docstring production)]
     (when-let [{:keys [start end]} (source-parse/->node-span line-starts docstring)]
       (when (and (< start offset) (< offset end))
         (let [content-start (inc start)
               content-end (dec end)
               content (source-parse/slice-source source content-start content-end)]
-          (when (and content (pos? (.length ^String content)))
-            (let [content-length (.length ^String content)
+          (when (and content (pos? (String/.length content)))
+            (let [content-length (String/.length content)
                   inner-offset (- offset content-start)
                   inner-offset (if (and (pos? inner-offset)
                                         (<= inner-offset content-length)
                                         (or (= inner-offset content-length)
                                             (not (token-character?
-                                                  (.charAt ^String content inner-offset))))
+                                                  (String/.charAt content inner-offset))))
                                         (token-character?
-                                         (.charAt ^String content (dec inner-offset))))
+                                         (String/.charAt content (dec inner-offset))))
                                  (dec inner-offset)
                                  inner-offset)]
               (when (and (<= 0 inner-offset)
                          (< inner-offset content-length)
-                         (token-character? (.charAt ^String content inner-offset)))
+                         (token-character? (String/.charAt content inner-offset)))
                 (let [token-start (loop [index inner-offset]
                                     (if (and (pos? index)
                                              (token-character?
-                                              (.charAt ^String content (dec index))))
+                                              (String/.charAt content (dec index))))
                                       (recur (dec index))
                                       index))
                       token-end (loop [index (inc inner-offset)]
                                   (if (and (< index content-length)
-                                           (token-character? (.charAt ^String content index)))
+                                           (token-character? (String/.charAt content index)))
                                     (recur (inc index))
                                     index))
                       token (subs content token-start token-end)]
@@ -417,17 +420,10 @@
 (defn ->navigation-context
   "Answer the navigation context for `source` at `cursor`.
 
-   Input:
-
-   ```clojure
-   {:source \"…\"
-    :cursor {:line 1 :column 1}
-    :production-macros {\"defrule\" :rule \"defquery\" :query}}
-   ```
-
-   `:cursor` is 1-based lines and Unicode code-point columns. The production-macro table is request
-   data; this namespace reads no editor global. A successful result carries `:ns-form` and
-   `:caller-ns` from the buffer's own `ns` form, never from a connected REPL.
+   The request is `clara.explorer.server.schema/NavigationContextInput`: the whole buffer text, a
+   cursor of 1-based lines and Unicode code-point columns, and the editor's production-macro table.
+   The macro table is request data, so this namespace reads no editor global; `:ns-form` and
+   `:caller-ns` come from the buffer's own `ns` form, never from a connected REPL.
 
    A success returns a `NavigationContext` map with only the keys the source proves. Failures are
    `{:error :invalid-cursor}` or `{:error :unreadable-source}`; a cursor on no fact type is a

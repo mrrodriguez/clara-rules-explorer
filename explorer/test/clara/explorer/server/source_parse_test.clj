@@ -10,11 +10,13 @@
 
 (defn- parse-for
   "Parse `source` with the cursor at the first occurrence of `marker`."
-  [source marker]
-  (source-parse/parse-with-spans
-   {:source source
-    :cursor-offset (or (.indexOf ^String source ^String marker) 0)
-    :line-starts (source-parse/->line-starts source)}))
+  [^String source ^String marker]
+  (let [offset (String/.indexOf source marker)]
+    (assert (not (neg? offset)) (str "marker not found: " (pr-str marker)))
+    (source-parse/parse-with-spans
+     {:source source
+      :cursor-offset offset
+      :line-starts (source-parse/->line-starts source)})))
 
 (defn- span-texts [source]
   (let [spans (source-parse/split-top-level-spans source)]
@@ -22,12 +24,12 @@
 
 (deftest coordinate-columns-round-trip
   (let [line "a\t😀e\u0301b"
-        line-length (.codePointCount ^String line 0 (.length ^String line))]
+        line-length (String/.codePointCount line 0 (String/.length line))]
     (doseq [column (range 1 (inc (inc line-length)))]
       (testing (str "column " column)
         (let [offset (source-parse/public-column->utf16-offset line column)]
           (is (integer? offset))
-          (is (<= 0 offset (.length ^String line)))
+          (is (<= 0 offset (String/.length line)))
           (is (= column (source-parse/utf16-offset->public-column line offset))))))
     (is (nil? (source-parse/public-column->utf16-offset line 0)))
     (is (nil? (source-parse/public-column->utf16-offset line (+ line-length 2))))))
@@ -43,7 +45,7 @@
   (testing "unmatched openers list their closers innermost first"
     (let [[span] (source-parse/split-top-level-spans "(a [b")]
       (is (= "])" (apply str (:open span))))
-      (is (= (.length "(a [b") (:end span)))))
+      (is (= (String/.length "(a [b") (:end span)))))
   (testing "a trailing comment cannot swallow the synthetic closers"
     (let [[span] (source-parse/split-top-level-spans "(a [b ; comment")]
       (is (= "])" (apply str (:open span)))))))

@@ -1,8 +1,8 @@
 ;; Probe: cost of a whole-file rewrite-clj parse plus cursor lookup, against the
 ;; current edamame-based `->navigation-context`, over the shared large fixtures.
 ;;
-;; Supports docs/planning/repl-free-navigation-editor-unification-plan-updates.md
-;; §2.2. The JVM run also reports bytes allocated per call (short-lived garbage,
+;; Supports docs/planning/repl-free-navigation-editor-unification-progress.md
+;; §14.2 and §14.4. The JVM run also reports bytes allocated per call (short-lived garbage,
 ;; not retained memory).
 ;;
 ;; Run from explorer/:

@@ -29,6 +29,17 @@
       (testing (:id case)
         (is (= (expected-for case) (context-for case)))))))
 
+(deftest corpus-passes-through-the-fallback-too
+  (testing "a broken form after the cursor's form must not change any success case's answer"
+    (doseq [case (corpus/corpus-cases)
+            :when (nil? (:expect-error case))]
+      (testing (:id case)
+        (is (= (:expected case)
+               (source-context/->navigation-context
+                {:source (str (:source case) "\n(def zz-broken (")
+                 :cursor (:cursor case)
+                 :production-macros (:production-macros case)})))))))
+
 (deftest large-fixtures-pass
   (doseq [[fixture-name fixture] (corpus/->large-fixtures)]
     (testing (name fixture-name)

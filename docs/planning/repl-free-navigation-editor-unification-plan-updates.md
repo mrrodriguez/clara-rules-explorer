@@ -366,24 +366,20 @@ sequences, ZWJ sequences, CRLF, and line-end insertion. Add no more without a re
   found.
 - **Step 6 (optional source roots):** unaffected.
 
-## 8. Documentation cleanup (progress-doc plan and log updated; remaining items at the end of step 2b)
+## 8. Documentation cleanup (done)
 
-Already done, before the code work, so the plan reads correctly from here on:
-
-- **Progress doc:** the step-2 status row says “done on edamame; the parser is replaced in step 2b”,
-  step 2b is the next row, and step 4 is marked blocked on it. §14.1–§14.8 are replaced by a short
-  history paragraph and a root-cause summary, with links here; only the decisions that still bind
-  (§14.3) are kept, and §14.9–§14.10 (transport) are untouched. The case inventories are gone.
+- **Progress doc:** the status table shows steps 0–3 and 2b done and step 4 next. §14.1–§14.8 are a
+  short history plus a root-cause summary, with links here; only the decisions that still bind
+  (§14.3) are kept. §14.4 records step 2b and its post-implementation feedback, and §14.9–§14.10
+  (transport) are untouched. Case inventories are gone, and feedback rounds are summarized inline
+  rather than pointing at separate review notes.
 - **Progress doc §5–§6:** the reader-specific step-1 requirements and the step-2 policy bullets
   (reader seeding, restart bounds, every-insertion-position round trips, early/middle/late restart
-  benchmarks) are replaced by §4.3 and §5.1 here, and step 2b now has its own subsection there.
-
-Step 2b has since landed (progress doc §14.4), which also:
-
-- deleted `repl-free-navigation-editor-unification-rev-3.md`, whose review items became moot when the
-  reader was replaced;
-- left this file and `probes/source-context-rewrite-clj/` in place as ephemeral planning material,
-  to be archived with the rest of the planning docs when the feature completes.
+  benchmarks) are replaced by §4.3 and §5.1 here, and step 2b has its own subsection there.
+- **Review notes:** deleted once their items were incorporated or became moot; the progress log says
+  what was raised and how it was addressed.
+- This file and `probes/source-context-rewrite-clj/` are ephemeral planning material, archived with
+  the rest of the planning docs when the feature completes.
 
 ## 9. Risks and open points
 

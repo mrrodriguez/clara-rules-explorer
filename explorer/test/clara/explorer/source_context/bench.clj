@@ -46,7 +46,7 @@
                                    (measure-elapsed-ms
                                     (fn [] (source-context/->navigation-context input))))))]
     {:id id
-     :source-bytes (alength (.getBytes ^String source java.nio.charset.StandardCharsets/UTF_8))
+     :source-bytes (alength (String/.getBytes source java.nio.charset.StandardCharsets/UTF_8))
      :context-ms-min (apply min timings)
      :context-ms-median (median-of timings)
      :context-ms-max (apply max timings)

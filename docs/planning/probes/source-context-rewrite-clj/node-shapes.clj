@@ -2,8 +2,8 @@
 ;; `clara.explorer.server.source-context` needed custom machinery for as an
 ;; ordinary positioned CST node.
 ;;
-;; Supports docs/planning/repl-free-navigation-editor-unification-plan-updates.md
-;; §2. Each case prints the significant children with their `:row`/`:col`/
+;; Supports docs/planning/repl-free-navigation-editor-unification-progress.md
+;; §14.2. Each case prints the significant children with their `:row`/`:col`/
 ;; `:end-col` metadata (end-exclusive, UTF-16 columns), or the parse error.
 ;;
 ;; Run from explorer/ (bb bundles rewrite-clj; no classpath needed):

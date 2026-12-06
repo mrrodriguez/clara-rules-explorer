@@ -1,25 +1,16 @@
 (ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.source-parse
   "Concrete-syntax-tree parsing and position helpers for the editor source operations.
 
-   Navigation asks which source node is at a position, what its neighbours are, and where a form
+   Navigation asks which source node is at a position, what its neighbors are, and where a form
    starts. `rewrite-clj`'s concrete syntax tree answers that directly: every token, discard,
-   comment, and dispatch form is kept in source order with `:row`/`:col`/`:end-row`/`:end-col`
-   metadata (1-based, end-exclusive, UTF-16 columns). Nothing here evaluates a form, registers a
-   tagged-literal reader, or selects reader features to produce a value.
+   comment, and dispatch form is kept in source order with position metadata, and nothing is
+   evaluated or read through a value reader.
 
-   Coordinates on the public boundary are 1-based lines and Unicode code-point columns. The tree's
-   native columns are UTF-16 code units, which is also what `subs` needs, so the conversion happens
-   once at the cursor boundary and once when returning a found position.
-
-   A whole-buffer parse is the fast path. When it throws — someone is mid-keystroke, or an unrelated
-   form is broken — the buffer is split into top-level spans tolerantly, everything outside the kept
-   spans is masked to spaces (newlines preserved, so every kept node keeps its row and column),
-   missing closers are appended when a kept span is open at end of file, and the masked text is
-   parsed once. Every returned slice comes from the original source, so synthetic closers never leak
-   into a token or an `ns` form.
-
-   Positions come from node metadata, never from `rewrite-clj.node/string`: that normalizes CRLF to
-   LF, so it cannot reproduce the buffer."
+   Public coordinates are 1-based lines and Unicode code-point columns; the tree counts UTF-16 code
+   units, so conversion happens once at the cursor boundary and once when a found position is
+   returned. A whole-buffer parse is the fast path; `parse-with-spans` documents the single
+   broken-buffer fallback. Positions come from node metadata, never from
+   `rewrite-clj.node/string`, which normalizes CRLF."
   (:require [clojure.string :as str]
             [rewrite-clj.node :as n]
             [rewrite-clj.parser :as parser]))
@@ -29,16 +20,17 @@
 ;; ---------------------------------------------------------------------------
 
 (defn ->line-starts
-  "The zero-based UTF-16 offset at which each line of `source` starts."
+  "The zero-based UTF-16 offset at which each line of `source` starts.
+
+   Substring search rather than a character loop: under babashka the interpreted per-character
+   variant dominated the whole operation's time on large buffers."
   [^String source]
-  (let [length (.length source)]
-    (loop [index 0
-           starts [0]]
-      (if (>= index length)
-        starts
-        (if (= \newline (.charAt source index))
-          (recur (inc index) (conj starts (inc index)))
-          (recur (inc index) starts))))))
+  (loop [starts (transient [0])
+         index 0]
+    (let [newline (String/.indexOf source "\n" index)]
+      (if (neg? newline)
+        (persistent! starts)
+        (recur (conj! starts (inc newline)) (inc newline))))))
 
 (defn public-column->utf16-offset
   "Convert a 1-based public code-point `column` in `line-text` to a zero-based UTF-16 offset.
@@ -46,9 +38,9 @@
    `column` may be `line-code-point-count + 1`, the end-of-line insertion position. Returns nil
    when the column is outside the valid range."
   [^String line-text column]
-  (let [line-length (.codePointCount line-text 0 (.length line-text))]
+  (let [line-length (String/.codePointCount line-text 0 (String/.length line-text))]
     (when (and (pos-int? column) (<= column (inc line-length)))
-      (.offsetByCodePoints line-text 0 (dec column)))))
+      (String/.offsetByCodePoints line-text 0 (dec column)))))
 
 (defn utf16-offset->public-column
   "Convert a zero-based UTF-16 offset in `line-text` to a 1-based public code-point column.
@@ -56,8 +48,8 @@
    `offset` must be a valid string index; an offset inside a surrogate pair counts as the preceding
    code point, as Java's `codePointCount` does."
   [^String line-text offset]
-  (when (and (integer? offset) (<= 0 offset (.length line-text)))
-    (inc (.codePointCount line-text 0 offset))))
+  (when (and (integer? offset) (<= 0 offset (String/.length line-text)))
+    (inc (String/.codePointCount line-text 0 offset))))
 
 (defn ->cursor-offset
   "Validate a public `cursor` against `line-starts` and return its absolute UTF-16 offset, or nil.
@@ -75,7 +67,7 @@
         (let [line-start (nth line-starts (dec line))
               line-end (if (< line (count line-starts))
                          (dec (nth line-starts line))
-                         (.length source))]
+                         (String/.length source))]
           (when-let [offset (public-column->utf16-offset (subs source line-start line-end) column)]
             (+ line-start offset)))))))
 
@@ -117,10 +109,9 @@
   "Whether `node` is a string literal: `:multi-line` for one containing a newline, otherwise a
    `:token` starting with a double quote. Regex literals are `:regex` and stay out."
   [node]
-  (case (n/tag node)
-    :multi-line true
-    (= :token (n/tag node)) (str/starts-with? (n/string node) "\"")
-    false))
+  (or (= :multi-line (n/tag node))
+      (and (= :token (n/tag node))
+           (str/starts-with? (n/string node) "\""))))
 
 (defn symbol-named?
   "Whether `node` is a symbol whose source text is exactly `text`."
@@ -219,7 +210,7 @@
    This is the only place text leaves this namespace, so synthetic recovery delimiters — which are
    appended after the original text — can never appear in a result."
   [^String source start end]
-  (let [length (.length source)]
+  (let [length (String/.length source)]
     (when (and (integer? start) (integer? end) (<= 0 start end) (< start length))
       (subs source start (min end length)))))
 
@@ -271,54 +262,35 @@
 (def ^:private closer-for {\( \) \[ \] \{ \}})
 (def ^:private closer-chars #{\) \] \}})
 
+(def ^:private atom-terminators
+  #{\( \) \[ \] \{ \} \" \' \; \@ \^ \` \~ \\ \#})
+
 (defn- whitespace-or-comma? [character]
   (or (= character \,) (Character/isWhitespace (int character))))
 
-(defn- skip-trivia
-  "Index of the first non-trivia character at or after `index`: whitespace, commas, and `;`
-   comments ending at a newline."
-  [^String source index]
-  (let [length (.length source)]
-    (loop [index index]
-      (if (>= index length)
-        index
-        (let [character (.charAt source index)]
-          (cond
-            (whitespace-or-comma? character) (recur (inc index))
-            (= character \;)
-            (let [newline (.indexOf source "\n" (inc index))]
-              (if (neg? newline) length (inc newline)))
-            :else index))))))
-
-(defn- get-first-form-head
-  "The head symbol text of the form starting at `start`, or nil.
-
-   Used only to decide which broken span is worth keeping in the fallback, never to decide
-   readability: the parsed nodes decide that afterwards."
-  [^String source start end]
-  (let [index (skip-trivia source start)]
-    (when (and (< index end) (= \( (.charAt source index)))
-      (let [head-start (skip-trivia source (inc index))]
-        (when (< head-start end)
-          (let [head-end (loop [index head-start]
-                           (if (or (>= index end)
-                                   (whitespace-or-comma? (.charAt source index))
-                                   (contains? #{\( \) \[ \] \{ \} \" \' \; \@ \^ \` \~ \\ \#}
-                                              (.charAt source index)))
-                             index
-                             (recur (inc index))))]
-            (when (< head-start head-end)
-              (subs source head-start head-end))))))))
+(defn- skip-trivia-until
+  "Index of the first non-trivia character at or after `index`, bounded by `end`."
+  [^String source index end]
+  (loop [index index]
+    (if (>= index end)
+      index
+      (let [character (String/.charAt source index)]
+        (cond
+          (whitespace-or-comma? character) (recur (inc index))
+          (= character \;)
+          (let [newline (String/.indexOf source "\n" (inc index))]
+            (if (or (neg? newline) (>= newline end)) end (inc newline)))
+          :else index)))))
 
 (defn- get-string-end
   "Index just past the string literal opening at `index`, or nil when it runs to end of file."
   [^String source index]
-  (let [length (.length source)]
+  (let [length (String/.length source)]
     (loop [index (inc index)]
       (cond
         (>= index length) nil
-        (= \\ (.charAt source index)) (recur (+ index 2))
-        (= \" (.charAt source index)) (inc index)
+        (= \\ (String/.charAt source index)) (recur (+ index 2))
+        (= \" (String/.charAt source index)) (inc index)
         :else (recur (inc index))))))
 
 (defn- get-char-literal-end
@@ -328,30 +300,138 @@
    Unicode literals such as `\\newline`, `\\o101`, and `\\u00e9`. Consuming the run keeps the
    literal a single token, so its tail cannot shift a following sibling."
   [^String source index]
-  (let [length (.length source)
+  (let [length (String/.length source)
         first-character (inc index)]
     (if (>= first-character length)
       length
-      (if (Character/isLetterOrDigit (int (.charAt source first-character)))
+      (if (Character/isLetterOrDigit (int (String/.charAt source first-character)))
         (loop [index (inc first-character)]
           (if (and (< index length)
-                   (Character/isLetterOrDigit (int (.charAt source index))))
+                   (Character/isLetterOrDigit (int (String/.charAt source index))))
             (recur (inc index))
             index))
         (inc first-character)))))
+
+(defn- get-balanced-end
+  "Index after the collection opening at `index`, bounded by `end`, or nil when it is unbalanced."
+  [^String source index end]
+  (let [opening (String/.charAt source index)]
+    (loop [index (inc index)
+           stack [opening]]
+      (cond
+        (empty? stack) index
+        (>= index end) nil
+        :else
+        (let [character (String/.charAt source index)]
+          (cond
+            (= character \") (if-let [string-end (get-string-end source index)]
+                               (recur string-end stack)
+                               nil)
+            (= character \;) (let [newline (String/.indexOf source "\n" index)]
+                               (recur (if (or (neg? newline) (>= newline end))
+                                        end
+                                        (inc newline))
+                                      stack))
+            (= character \\) (recur (get-char-literal-end source index) stack)
+            (contains? closer-for character) (recur (inc index) (conj stack (closer-for character)))
+            (contains? closer-chars character) (when (= character (peek stack))
+                                                 (recur (inc index) (pop stack)))
+            :else (recur (inc index) stack)))))))
+
+(defn- get-atom-end
+  "Index after the atom starting at `index`, bounded by `end`."
+  [^String source index end]
+  (loop [index index]
+    (if (or (>= index end)
+            (whitespace-or-comma? (String/.charAt source index))
+            (contains? atom-terminators (String/.charAt source index)))
+      index
+      (recur (inc index)))))
+
+(declare get-form-end)
+
+(defn- get-form-prefix-end
+  "Index after the reader prefix at `index`, or nil when that character starts a value form.
+
+   Only the prefix is consumed — plus a metadata payload for `^` — never the form it applies to, so
+   a caller can tell a prefix that is still waiting for its form from a complete form."
+  [^String source index end]
+  (let [character (String/.charAt source index)]
+    (cond
+      (contains? #{\' \` \@} character) (inc index)
+      (= character \~) (if (and (< (inc index) end) (= \@ (String/.charAt source (inc index))))
+                         (+ index 2)
+                         (inc index))
+      (= character \^) (get-form-end source (inc index) end)
+      (= character \#) (when (< (inc index) end)
+                         (let [dispatch (String/.charAt source (inc index))]
+                           (cond
+                             (= dispatch \_) (+ index 2)
+                             (= dispatch \') (+ index 2)
+                             (= dispatch \=) (+ index 2)
+                             (= dispatch \?) (if (and (< (+ index 2) end)
+                                                      (= \@ (String/.charAt source (+ index 2))))
+                                               (+ index 3)
+                                               (+ index 2))
+                             (= dispatch \^) (get-form-end source (+ index 2) end)
+                             (contains? #{\{ \( \" \! \: \# \<} dispatch) nil
+                             (whitespace-or-comma? dispatch) nil
+                             :else (get-atom-end source (inc index) end))))
+      :else nil)))
+
+(defn- get-form-end
+  "Index after the single form starting at `index`, bounded by `end`, or nil."
+  [^String source index end]
+  (let [index (skip-trivia-until source index end)]
+    (when (< index end)
+      (let [character (String/.charAt source index)]
+        (cond
+          (= character \") (let [string-end (get-string-end source index)]
+                             (when (and string-end (<= string-end end)) string-end))
+          (= character \\) (let [literal-end (get-char-literal-end source index)]
+                             (when (<= literal-end end) literal-end))
+          (contains? closer-for character) (get-balanced-end source index end)
+          (contains? #{\^ \# \' \` \~ \@} character)
+          (when-let [prefix-end (get-form-prefix-end source index end)]
+            (get-form-end source prefix-end end))
+          :else (get-atom-end source index end))))))
+
+(defn- prefix-only-form?
+  "Whether `[start end)` holds only reader prefixes — and their metadata — with no value form.
+
+   A span that whitespace split from its form must continue into the next span; otherwise the
+   fallback would parse `#_ (defrule …)` as live code."
+  [^String source start end]
+  (loop [index (skip-trivia-until source start end)]
+    (if (>= index end)
+      true
+      (if-let [prefix-end (get-form-prefix-end source index end)]
+        (recur (skip-trivia-until source prefix-end end))
+        false))))
+
+(defn- get-first-form-head
+  "The head symbol text of the form starting at `start`, or nil.
+
+   Used only to reject an unclosed `ns` form in the fallback, never to decide readability: parsed
+   nodes decide that."
+  [^String source start end]
+  (let [index (skip-trivia-until source start end)]
+    (when (and (< index end) (= \( (String/.charAt source index)))
+      (let [head-start (skip-trivia-until source (inc index) end)
+            head-end (get-atom-end source head-start end)]
+        (when (< head-start head-end)
+          (subs source head-start head-end))))))
 
 (defn split-top-level-spans
   "Tolerant top-level form spans of `source`, in order.
 
    One linear pass tracking only strings, `;` comments, character literals, and delimiter depth. A
    mismatched closer unwinds to its matching opener, so one broken form cannot swallow the forms
-   after it. Each span is `{:start :end}`, plus:
-
-   - `:open` — the closers still missing at end of file, innermost first (only a final span can
-     have this);
-   - `:unterminated-string?` — a final span whose string literal runs to end of file."
+   after it. A final span open at end of file records the closers still missing, and one whose
+   string literal runs to end of file is marked unterminated. A span holding only a reader prefix
+   continues into the following form instead of ending at whitespace."
   [^String source]
-  (let [length (.length source)]
+  (let [length (String/.length source)]
     (loop [index 0
            start nil
            stack []
@@ -360,7 +440,7 @@
         (if (some? start)
           (conj spans {:start start :end length :open (seq (rseq stack))})
           spans)
-        (let [character (.charAt source index)]
+        (let [character (String/.charAt source index)]
           (cond
             (= character \")
             (let [string-start (or start index)
@@ -372,7 +452,7 @@
                 (conj spans {:start string-start :end length :unterminated-string? true})))
 
             (= character \;)
-            (let [newline (.indexOf source "\n" index)]
+            (let [newline (String/.indexOf source "\n" index)]
               (recur (if (neg? newline) length newline) start stack spans))
 
             (= character \\)
@@ -394,50 +474,53 @@
                 (recur (inc index) start stack spans)))
 
             (whitespace-or-comma? character)
-            (if (and (some? start) (empty? stack))
-              (recur (inc index) nil stack (conj spans {:start start :end index}))
-              (recur (inc index) start stack spans))
+            (cond
+              (nil? start) (recur (inc index) nil stack spans)
+              (seq stack) (recur (inc index) start stack spans)
+              (prefix-only-form? source start index) (recur (inc index) start stack spans)
+              :else (recur (inc index) nil stack (conj spans {:start start :end index})))
 
             :else
             (recur (inc index) (or start index) stack spans)))))))
 
-(defn- blank-range!
-  "Overwrite `[start end)` of `builder` with spaces, keeping newlines so rows do not move."
-  [^StringBuilder builder start end]
-  (loop [index start]
-    (when (< index end)
-      (when-not (= \newline (.charAt builder index))
-        (.setCharAt builder index \space))
-      (recur (inc index)))))
+(defn- blank-text
+  "`text` with every character except `\\n` replaced by a space, preserving UTF-16 length.
+
+   Native replacement per run rather than a per-character loop; replacing one code point at a time
+   would shorten the text for astral characters and shift every following node."
+  [^String text]
+  (str/replace text #"[^\n]+"
+               (fn [^String run] (String/.repeat " " (String/.length run)))))
 
 (defn mask-kept-spans
   "`source` with every character outside `spans` replaced by a space, keeping newlines.
 
    A masked character still occupies its UTF-16 position, so every kept node keeps its row and
-   column and node offsets need no adjustment. `\\r` outside a kept span is masked too: it is not a
-   line break to the parser, and leaving it would not help."
+   column and node offsets need no adjustment."
   [^String source spans]
-  (let [length (.length source)
-        builder (StringBuilder. source)
-        kept (sort-by :start spans)]
+  (let [length (String/.length source)
+        kept (->> spans
+                  (map (fn [{:keys [start end]}]
+                         {:start (max 0 (min start length))
+                          :end (max 0 (min end length))}))
+                  (sort-by :start))
+        builder (StringBuilder.)]
     (loop [index 0
            spans kept]
       (cond
-        (>= index length) nil
+        (>= index length) (str builder)
 
-        (empty? spans)
-        (blank-range! builder index length)
+        (empty? spans) (do (StringBuilder/.append builder (blank-text (subs source index)))
+                           (str builder))
 
         :else
-        (let [{:keys [start end]} (first spans)
-              start (max 0 (min start length))
-              end (max start (min end length))]
+        (let [{:keys [start end]} (first spans)]
           (cond
-            (< index start) (do (blank-range! builder index start)
+            (< index start) (do (StringBuilder/.append builder (blank-text (subs source index start)))
                                 (recur start spans))
-            (< index end) (recur end spans)
-            :else (recur index (rest spans))))))
-    (str builder)))
+            (< index end) (do (StringBuilder/.append builder (subs source index end))
+                              (recur end spans))
+            :else (recur index (rest spans))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Parse, with one fallback
@@ -461,35 +544,48 @@
                        (and (= offset end) (= offset source-length)))
                      spans))))
 
-(defn- get-ns-candidate-span
-  "The first span whose first form is headed by `ns`, or nil.
+(defn- get-unclosed-ns-span
+  "The first span whose first form is headed by `ns` and that is not closed, or nil.
 
-   This only decides which broken text to keep in the fallback; `find-ns-node` still decides from
-   parsed nodes whether an `ns` form is really there."
+   Only the “an unclosed `ns` form is unreadable” rule uses this lexical check; which span really
+   carries the namespace is decided from parsed nodes by `get-ns-span`."
   [^String source spans]
-  (first (filter (fn [{:keys [start end]}]
-                   (contains? #{"ns" "clojure.core/ns"}
-                              (get-first-form-head source start end)))
+  (first (filter (fn [{:keys [start end] :as span}]
+                   (and (or (:open span) (:unterminated-string? span))
+                        (contains? #{"ns" "clojure.core/ns"}
+                                   (get-first-form-head source start end))))
                  spans)))
+
+(defn- get-ns-span
+  "The first complete top-level span that parses to an `ns` form, or nil.
+
+   Confirmed by parsing rather than by a text prefix, so `#?(:clj (ns …))` and a metadata-wrapped
+   `ns` form are found. A span that does not parse cannot be the namespace and is skipped."
+  [^String source spans]
+  (some (fn [{:keys [start end] :as span}]
+          (when-not (or (:open span) (:unterminated-string? span))
+            (when (try
+                    (some? (find-ns-node (parse-nodes (subs source start end))))
+                    (catch Exception _ false))
+              span)))
+        spans))
 
 (defn- parse-masked
   [^String source cursor-offset]
-  (let [source-length (.length source)
+  (let [source-length (String/.length source)
         spans (split-top-level-spans source)
-        target (containing-span spans cursor-offset source-length)
-        ns-candidate (get-ns-candidate-span source spans)]
+        target (containing-span spans cursor-offset source-length)]
     (cond
       (and target (:unterminated-string? target))
       {:error :unreadable-source}
 
-      (and ns-candidate
-           (or (:unterminated-string? ns-candidate) (:open ns-candidate)))
-      ;; An unclosed or unterminated `ns` form cannot be recovered into a namespace; guessing one
-      ;; would qualify a production with a namespace the buffer does not have.
+      ;; An unclosed `ns` form cannot be recovered into a namespace; guessing one would qualify a
+      ;; production with a namespace the buffer does not have.
+      (some? (get-unclosed-ns-span source spans))
       {:error :unreadable-source}
 
       :else
-      (let [kept (->> [ns-candidate target] (remove nil?) distinct)
+      (let [kept (->> [(get-ns-span source spans) target] (remove nil?) distinct)
             masked (mask-kept-spans source kept)
             suffix (when-let [open (:open target)]
                      (str "\n" (apply str open)))
@@ -498,23 +594,22 @@
           {:path :masked
            :nodes (parse-nodes analysis-text)
            :line-starts (->line-starts analysis-text)}
-          (catch Throwable _
+          (catch Exception _
             {:error :unreadable-source}))))))
 
 (defn parse-with-spans
-  "Parse `source`, falling back to a masked copy when the whole buffer does not parse.
+  "Parse `source`, falling back to a masked copy when the whole buffer fails to parse.
 
-   Input: `{:source text :cursor-offset utf16 :line-starts vector}`. The `:line-starts` value
-   describes `source` and is reused when the whole buffer parses.
-
-   Returns `{:path :whole|:masked :nodes [top-level node …] :line-starts vector}`, or
-   `{:error :unreadable-source}`. `:line-starts` describes the text that was parsed — masked, plus
-   any synthetic closers — so offsets for original characters equal the original offsets and a
-   recovered last form's end lies beyond the original text."
+   `cursor-offset` is the buffer's UTF-16 cursor offset and decides which broken top-level form to
+   keep; `line-starts` describes `source` and is reused when the whole buffer parses. A success
+   carries the parsed top-level nodes and the line index of the text that was actually parsed —
+   masked, plus any synthetic closers — so offsets for original characters equal the original
+   offsets and a recovered last form ends beyond the original text. Failure answers an `:error` of
+   `:unreadable-source`."
   [{:keys [^String source cursor-offset line-starts]}]
   (try
     {:path :whole
      :nodes (parse-nodes source)
      :line-starts line-starts}
-    (catch Throwable _
+    (catch Exception _
       (parse-masked source cursor-offset))))

@@ -6,11 +6,9 @@ Status: **in progress — steps 0–3 and 2b complete; step 4 is next**. This is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
 Emacs Lisp and Lua.
 
-The parser decision is amended by
-[`repl-free-navigation-editor-unification-plan-updates.md`](./repl-free-navigation-editor-unification-plan-updates.md)
-(step 2b, with probes under
-[`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/)). Where the two documents
-disagree, the update wins.
+The parser decision was revised after step 2: the operation is built on rewrite-clj's concrete
+syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidence backing it lives under
+[`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/).
 
 ## Status
 
@@ -21,7 +19,7 @@ disagree, the update wins.
 | 2 — shared navigation-context operation | **done; parser replaced in 2b (§14.4). The decisions in §14.3 still bind** |
 | 2b — replace the reader with a rewrite-clj CST | **done — corpus, transports, and both editor suites pass on the rewritten parser (§14.4)** |
 | 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
-| 4 — migrate both editors and delete their structural parsers | **pending — blocked on 2b** |
+| 4 — migrate both editors and delete their structural parsers | **pending — next** |
 | 5 — shared production-position lookup | **pending** |
 | 6 — optional source-root unification | **pending; separate slice** |
 | 7 — documentation and full verification | **pending** |
@@ -147,9 +145,9 @@ its expected output, and large-buffer baseline results are recorded.
 
 ## 5. Step 1 — parser selection (done; superseded by step 2b)
 
-Step 1 spiked a location-aware reader, chose edamame, and review 1 accepted the spike. Its decisions
-about coordinates, containment, and recovery still bind where §14.3 records them; the library choice
-did not hold, and step 2b replaces it (§6, step 2b).
+Step 1 spiked a location-aware reader and chose edamame. Its decisions about coordinates, containment,
+and recovery still bind where §14.3 records them; the library choice did not hold, and step 2b
+replaces it (§6, step 2b).
 
 Requirements a parser must meet on both runtimes:
 
@@ -213,16 +211,15 @@ own, and nothing more. Behavior lives in the corpus; a direct unit test is justi
 public helper with its own contract — coordinate conversion, and the fallback splitter and masker —
 or for a property the corpus cannot see, such as masking leaving every kept node's position unchanged
 (including after an astral character). No test reaches into private functions with `#'` or
-`with-redefs` to count internal events (plan update, §5.1).
+`with-redefs` to count internal events.
 
 **Done when:** the entire shared corpus passes on the JVM and under bb, including large-source and
 coordinate cases.
 
 ### Step 2b — replace the reader with a rewrite-clj CST (done — §14.4)
 
-Step 2's operation is rebuilt on `rewrite-clj`'s concrete syntax tree. Rationale and probe evidence:
-[`repl-free-navigation-editor-unification-plan-updates.md`](./repl-free-navigation-editor-unification-plan-updates.md)
-and [`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/).
+Step 2's operation is rebuilt on `rewrite-clj`'s concrete syntax tree. Rationale: §14.2. Probe
+evidence: [`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/).
 
 - **Dependency.** Replace `borkdude/edamame` with `rewrite-clj/rewrite-clj` (Maven group
   `rewrite-clj`). At implementation time pick the current stable release — the probe validated
@@ -456,23 +453,21 @@ This unification is complete when:
 
 Step 0 produced the shared corpus
 (`explorer/test-resources/clara/explorer/source_context/corpus.edn`) plus deterministic large
-fixtures and the initial large-buffer measurements. Step 1 spiked edamame 1.4.27, review 1 accepted
-it, and step 2 implemented `->navigation-context` on it: streaming `parse-next`, a best-effort reader
+fixtures and the initial large-buffer measurements. Step 1 spiked edamame 1.4.27 and step 2
+implemented `->navigation-context` on it: streaming `parse-next`, a best-effort reader
 tag pre-scan with a seeded-reader cap, bounded operation restarts behind a `*diagnostics*` var, a
 second lexical scanner to position values that are not `IObj`s, and `#_`/`#?`/`#?@` reconciliation.
 The corpus, the coordinate contract, and the containment decisions survive that implementation
 (§14.3); the machinery does not.
 
 Step 2b rebuilds the same operation on rewrite-clj's concrete syntax tree and deletes the machinery.
-Rationale and probe evidence:
-[`repl-free-navigation-editor-unification-plan-updates.md`](./repl-free-navigation-editor-unification-plan-updates.md)
-and [`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/), summarized in
-§14.2 and recorded as landed in §14.4.
+The rationale is summarized in §14.2, the probe evidence lives under
+[`probes/source-context-rewrite-clj/`](./probes/source-context-rewrite-clj/), and what landed is
+recorded in §14.4.
 
-Sections 14.5–14.8 (formerly that implementation's review rounds, policy tests, and per-round
-measurements) were removed with it rather than kept as a case ledger, and
-`repl-free-navigation-editor-unification-rev-3.md` is deleted. The transport sections
-(§14.9–§14.10) are unaffected.
+Sections 14.5–14.8 (formerly that implementation's policy tests and per-round measurements) were
+removed with it rather than kept as a case ledger, and the separate review notes are deleted rather
+than carried forward. The transport sections (§14.9–§14.10) are unaffected.
 
 ### 14.2 Why the reader was replaced
 
@@ -493,7 +488,7 @@ themselves structural, lexical tools, and rewrite-clj is the same kind of tool o
 also removes the reason to stream: a whole-file parse of the 10K fixture takes 36–47 ms on bb and
 ~20 ms on the JVM, against 121–151 ms for the streaming reader, and allocates less.
 
-### 14.3 Decisions that still bind (accepted in review 1)
+### 14.3 Decisions that still bind (settled during steps 1–2)
 
 1. **Public columns are Unicode code points; internal coordinates stay UTF-16.** One conversion at
    each boundary, not one per metadata position:
@@ -615,27 +610,30 @@ Landed:
   reader-policy, elision, and correspondence tests went with the machinery they policed.
   `corpus_test.clj` now validates structure and pins the marker helper; the group/count and
   validator meta-tests are gone. The bench has one operation table and no restart/seeded columns.
-- **Corpus.** 166 cases. Added: cursor on a tagged-literal tag, cursor on a reader-conditional
+- **Corpus.** 169 cases. Added: cursor on a tagged-literal tag, cursor on a reader-conditional
   feature keyword, a splicing conditional in type position with the cursor in a constraint, a
   mismatched closer before the target, and the moved later-forms case. Notes that named reader
   mechanics (tag seeding, restarts, streaming, `#=` reading) now describe the tree instead. One
   expectation changed: `rhs/nested-conditional-elided` now yields the string under the cursor, where
   the reader-era annotation failed closed for the whole collection.
 
-Measurements (one representative run; medians move by roughly ±15 % with load):
+Measurements after the review-4 follow-up (one representative run; medians move by roughly
+±15 % with load):
 
 | Fixture | Source bytes | JVM op median | bb op median | Result |
 | --- | ---: | ---: | ---: | --- |
-| realistic-10k | 534 184 | 24.1 ms | 85.3 ms | expected |
-| multibyte-10k | 534 264 | 23.4 ms | 92.4 ms | expected |
-| argv-stress | 2 000 598 | 21.8 ms | 173.6 ms | expected |
+| realistic-10k | 534 184 | 22.4 ms | 55.1 ms (min 31.6) | expected |
+| multibyte-10k | 534 264 | 22.4 ms | 51.9 ms (min 49.6) | expected |
+| argv-stress | 2 000 598 | 18.8 ms | 28.0 ms (min 27.9) | expected |
 
-The bb figures are higher than the probe's parse-plus-lookup numbers because the operation also
-selects the `ns` text, production, side, and token; they are still below the reader-era operation
-(121–151 ms for the 10K fixture).
+bb's minima are at or below the probe's parse-plus-lookup figures, down from 85/92/174 ms before the
+optional work moved into native string operations; its medians are load-sensitive on this machine.
+JVM time is unchanged. Class-qualified interop (`String/.indexOf`, not `(.indexOf ^String …)`) costs
+roughly 4× a hinted call under babashka's interpreter, which shows up as a few milliseconds in
+`->line-starts` on a 10K-line buffer.
 
-Verification: `make test` (629 tests, 4 316 assertions), `make test-source-context-bb` (11 tests,
-219 assertions), `make lint`, `make reflection-check`, `make format-check`, `make bb-smoke-test`,
+Verification: `make test` (630 tests, 4 482 assertions), `make test-source-context-bb` (12 tests,
+385 assertions), `make lint`, `make reflection-check`, `make format-check`, `make bb-smoke-test`,
 `make bench-source-context`, and `make bench-source-context-bb` all pass. The explorer transport
 tests are unchanged. Emacs Tier 1 and Tier 2 (including a real 10K-line bb request) and
 `make check-elisp` pass, and Neovim `make check` passes with 0 failures.
@@ -644,11 +642,45 @@ Known limits, unchanged or inherited:
 
 - the fallback keeps only the `ns` form and the cursor's form, so a broken buffer resolves the
   cursor's production but not arbitrary other forms;
-- the fallback's `ns` candidate is found lexically (first span whose first form is headed by `ns`)
-  and then confirmed from parsed nodes, so an `ns` form hidden inside another wrapper in an otherwise
-  broken buffer is not recovered;
 - an incomplete first form stays `:unreadable-source` (§14.3 item 5), and aliases created outside
-  the `ns` form are still not modeled.
+  the `ns` form are still not modeled;
+- splitter cost in the fallback and `find-innermost` descent are unoptimised; both wait for step 4's
+  real editor use to show whether fallback latency matters.
+
+#### 14.4.1 Post-implementation feedback (done)
+
+Review of the landed parser replacement confirmed the commit and raised four things: two fallback
+defects (a reader prefix split from its form, which made a discarded production resolve; and a
+conditional `ns` form lost on the masked path), a bb performance problem (character loops rather than
+parsing dominated the time), and missing fallback coverage. All are addressed:
+
+- **A discarded prefix split from its form.** Whitespace closed a span even when that span held only
+  a reader prefix, so `#_ (defrule …)` became `#_` plus a live production span and the fallback
+  resolved the discarded rule. `prefix-only-form?` now keeps prefixes (`#_`, `#'`, `#=`, `#?`/`#?@`,
+  `#tag`, `^…` metadata, `'`, `` ` ``, `~`, `~@`, `@`) attached to the form they apply to. The same
+  fix removes the “cursor on top-level metadata is unreadable” symptom.
+- **A conditional `ns` form was lost in the fallback.** The namespace span is now the first complete
+  span that *parses* to an `ns` form, so `#?(:clj (ns …))` and a metadata-wrapped `ns` form survive
+  masking. The lexical head check remains only for the “unclosed `ns` is unreadable” rule, and the
+  conditional-`ns` limit is gone.
+- **bb time was character-loop bound, not parse bound.** `->line-starts` uses native substring
+  search and masking replaces runs with native regex replacement that preserves UTF-16 length (a
+  per-code-point replacement would shorten astral characters and shift every following node). The
+  splitter speed-up and `find-innermost` pruning are deferred as the review recommended.
+- **Fallback equivalence is now a test.** `corpus-passes-through-the-fallback-too` runs every
+  success case with `"\n(def zz-broken ("` appended and asserts the same answer, so whole-file and
+  masked paths cannot diverge silently.
+- **Corpus additions.** A discarded production before a broken form (no production), a cursor on
+  top-level metadata before a broken form (token, not unreadable), and a conditional `ns` form before
+  a broken form (qualified production).
+- **Cleanup.** `string-node?` no longer relies on a list inside `case`; parse failures catch
+  `Exception` rather than every `Throwable`; docstrings stop enumerating parse-map keys and the
+  request shape points to `schema/NavigationContextInput`; the production's docstring, props, and
+  body are computed once in `production-node`; the splitter test helper asserts its marker.
+
+One thing from that feedback is not split out: the `clj-kondo/clj-kondo` version bump (2026.10.26 →
+2026.12.01) that rode along with the parser change. It is unrelated to this work, so it can be
+separated into its own commit later if that is preferred.
 
 ### 14.9 Step 3 — transport shells (done)
 

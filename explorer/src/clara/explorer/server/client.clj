@@ -237,7 +237,7 @@
    the whole source buffer is never logged."
   [source]
   (when (string? source)
-    (alength (.getBytes ^String source java.nio.charset.StandardCharsets/UTF_8))))
+    (alength (String/.getBytes source java.nio.charset.StandardCharsets/UTF_8))))
 
 (s/defn navigation-context :- schema/NavigationContextResponse
   "Answers a `schema/NavigationContextInput` from the shared source-context operation: the
