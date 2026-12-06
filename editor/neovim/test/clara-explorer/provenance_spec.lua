@@ -721,12 +721,22 @@ describe("provenance view", function()
   end)
 
   it("P8 accepts a cursor inside a defquery", function()
-    local captured
-    local ctx = { production = "ns/my-q", kind = "query", side = "lhs", caller_ns = "ns", token = "Doc" }
+    local captured, captured_opts
+    local ctx = {
+      production = "ns/my-q",
+      kind = "query",
+      side = "lhs",
+      caller_ns = "ns",
+      ns_form = "(ns ns)",
+      token = "Doc",
+    }
     with_restore(conjure, "connected", function() return true end, function()
-      with_restore(require("clara-explorer"), "context", function() return ctx end, function()
+      with_restore(conjure, "navigation_context", function(_buf, _line, _col, cb) cb(ctx, nil, "nrepl") end, function()
         with_restore(conjure, "resolve_token", function(opts) opts.on_resolved("fq.Doc") end, function()
-          with_restore(provenance, "open_root", function(input) captured = input end, function()
+          with_restore(provenance, "open_root", function(input, _origin, opts)
+            captured = input
+            captured_opts = opts
+          end, function()
             with_restore(
               vim.api,
               "nvim_win_get_cursor",
@@ -742,6 +752,34 @@ describe("provenance view", function()
     assert.are.same("fq.Doc", captured.node.input.token)
     assert.are.same("lhs", captured.node.input.side)
     assert.are.same("ns/my-q", captured.node.input.production)
+    assert.are.same("(ns ns)", captured.node.input.ns_form)
     assert.are.same({}, captured.ancestors)
+    assert.are.same({ transport = "nrepl" }, captured_opts)
+  end)
+
+  it("notifies and does not open when navigation_context fails or finds no token", function()
+    local notified = {}
+    local opened = false
+    with_restore(conjure, "connected", function() return false end, function()
+      with_restore(vim, "notify", function(msg) notified[#notified + 1] = msg end, function()
+        with_restore(provenance, "open_root", function() opened = true end, function()
+          with_restore(
+            conjure,
+            "navigation_context",
+            function(_buf, _line, _col, cb) cb(nil, "clara-explorer: buffer source could not be read", "bb") end,
+            function() provenance.open("producer") end
+          )
+          with_restore(
+            conjure,
+            "navigation_context",
+            function(_buf, _line, _col, cb) cb({ caller_ns = "ns", ns_form = "(ns ns)" }, nil, "bb") end,
+            function() provenance.open("producer") end
+          )
+        end)
+      end)
+    end)
+    assert.is_false(opened)
+    assert.are.same("clara-explorer: buffer source could not be read", notified[1])
+    assert.are.same("not on a fact type", notified[2])
   end)
 end)

@@ -24,18 +24,6 @@ function M.connected()
   return ok2 and res == true
 end
 
---- Current buffer namespace (like CIDER's `cider-current-ns`), or nil.
-function M.current_ns()
-  local ok, extract = pcall(require, "conjure.extract")
-  if ok and extract and extract.context then
-    local ok2, ns = pcall(extract.context)
-    if ok2 and type(ns) == "string" and ns ~= "" then return ns end
-  end
-  local ctx = vim.b["conjure#context"]
-  if type(ctx) == "string" and ctx ~= "" then return ctx end
-  return nil
-end
-
 local ESC = { ["\\"] = "\\\\", ['"'] = '\\"', ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r" }
 
 --- Serialize a Lua string as an EDN string literal.
@@ -191,6 +179,7 @@ function M.resolve_token(opts)
     code = M.resolve_code(opts.caller_ns, opts.token),
     bufnr = opts.bufnr,
     win = opts.win,
+    origin_bufnr = opts.bufnr,
     passive = true,
     on_value = function(value)
       local ok, decoded = pcall(edn.decode, value)
@@ -721,6 +710,69 @@ end
 -- ---------------------------------------------------------------------------
 -- Shared source context (structure and cursor)
 
+--- The built-in production macros: unqualified macro name -> `"rule"` | `"query"`.
+local DEFAULT_PRODUCTION_MACROS = { defrule = "rule", defquery = "query" }
+
+--- The configured production macros: unqualified name -> `"rule"` | `"query"`.
+-- `g:clara_explorer_production_macros` replaces the defaults entirely, so a
+-- project whose rules are built by `defdata`/`rule` sets its own list. The
+-- variable is read per call, so a change applies without reloading the plugin.
+-- Entries whose value is neither kind are dropped rather than guessed.
+function M.production_macros()
+  local configured = vim.g.clara_explorer_production_macros
+  if configured == nil then return DEFAULT_PRODUCTION_MACROS end
+  local macros = {}
+  for name, kind in pairs(configured) do
+    if type(name) == "string" and (kind == "rule" or kind == "query") then macros[name] = kind end
+  end
+  return macros
+end
+
+--- Convert a 0-based UTF-8 byte column on LINE_TEXT to a 1-based Unicode
+-- code-point column (`charidx(..., true)` counts composing characters as
+-- separate code points, matching the shared source-context contract).
+function M.byte_col_to_column(line_text, byte_col)
+  if type(line_text) ~= "string" or type(byte_col) ~= "number" or byte_col < 0 then return nil end
+  local idx = vim.fn.charidx(line_text, byte_col, true)
+  if idx < 0 then return nil end
+  return idx + 1
+end
+
+--- Convert a 1-based Unicode code-point column on LINE_TEXT to a 0-based UTF-8
+-- byte column (`byteidxcomp` counts composing characters as separate code
+-- points, the inverse of `byte_col_to_column`).
+function M.column_to_byte_col(line_text, column)
+  if type(line_text) ~= "string" or type(column) ~= "number" or column < 1 then return nil end
+  local idx = vim.fn.byteidxcomp(line_text, column - 1)
+  if idx < 0 then return nil end
+  return idx
+end
+
+--- Snapshot BUFNR's whole current text (unsaved edits included) and convert
+-- the native cursor (1-based LINE, 0-based byte BYTE_COL, as
+-- `nvim_win_get_cursor` returns) to `{source, line, column}`.
+function M.buffer_snapshot(bufnr, line, byte_col)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local line_text = lines[line]
+  local column = line_text and M.byte_col_to_column(line_text, byte_col) or 0
+  return {
+    source = table.concat(lines, "\n"),
+    line = line,
+    column = column,
+  }
+end
+
+local SOURCE_CONTEXT_ERRORS = {
+  ["invalid-cursor"] = "clara-explorer: cursor position is outside the buffer",
+  ["unreadable-source"] = "clara-explorer: buffer source could not be read",
+  ["source-context-failed"] = "clara-explorer: source-context failed",
+}
+
+--- Human message for a shared navigation-context `:error` code.
+function M.source_context_error_message(code)
+  return SOURCE_CONTEXT_ERRORS[code] or ("clara-explorer: source-context error (" .. tostring(code) .. ")")
+end
+
 --- Serialize a production-macro table (`{defrule = "rule"}`) as the EDN map
 -- `{"defrule" :rule}` the shared source-context operation takes. Keys are
 -- sorted so the request is deterministic.
@@ -889,6 +941,67 @@ function M.source_context(source, line, column, macros, cb, opts)
     end,
     on_error = function(msg) cb(nil, msg) end,
   })
+end
+
+--- Gather navigation context for BUFNR at (1-based LINE, 0-based byte BYTE_COL)
+-- through the shared Clojure operation.
+--
+-- Snapshots the whole current buffer (unsaved edits included) and configured
+-- production macros synchronously, resolves the transport once unless
+-- `opts.transport` is given, and calls `cb(ctx, err, transport)`. On success,
+-- `ctx` is `{production, kind, side, caller_ns, ns_form, token}`; `:caller-ns`
+-- and `:ns-form` come from the buffer's own `ns` form even when a REPL is
+-- connected. Debug tracing records only metadata, never source or `:ns-form`.
+function M.navigation_context(bufnr, line, byte_col, cb, opts)
+  opts = opts or {}
+  local snapshot = M.buffer_snapshot(bufnr, line, byte_col)
+  local macros = opts.macros or M.production_macros()
+  local function query(transport)
+    M.source_context(snapshot.source, snapshot.line, snapshot.column, macros, function(raw, err)
+      if err then
+        cb(nil, err, transport)
+        return
+      end
+      if type(raw) ~= "table" then
+        cb(nil, M.source_context_error_message("source-context-failed"), transport)
+        return
+      end
+      if raw.error then
+        cb(nil, M.source_context_error_message(raw.error), transport)
+        return
+      end
+      local ctx = {
+        production = raw.production,
+        kind = raw.kind,
+        side = raw.side,
+        caller_ns = raw["caller-ns"],
+        ns_form = raw["ns-form"],
+        token = raw.token,
+      }
+      M.debug_log(
+        "navigation-context transport="
+          .. tostring(transport)
+          .. " production="
+          .. tostring(ctx.production)
+          .. " kind="
+          .. tostring(ctx.kind)
+          .. " side="
+          .. tostring(ctx.side)
+          .. " caller-ns="
+          .. tostring(ctx.caller_ns)
+          .. " has-token="
+          .. tostring(ctx.token ~= nil)
+          .. " has-ns-form="
+          .. tostring(ctx.ns_form ~= nil)
+      )
+      cb(ctx, nil, transport)
+    end, { transport = transport, origin_bufnr = bufnr })
+  end
+  if opts.transport then
+    query(opts.transport)
+  else
+    M.with_transport(query, { origin_bufnr = bufnr })
+  end
 end
 
 return M

@@ -244,28 +244,6 @@ describe("conjure.connected", function()
   end)
 end)
 
-describe("conjure.current_ns", function()
-  it("reads the buffer namespace from conjure.extract", function()
-    with_restore(
-      package.loaded,
-      "conjure.extract",
-      { context = function() return "my.ns" end },
-      function() assert.are.same("my.ns", conjure.current_ns()) end
-    )
-  end)
-
-  it("falls back to the conjure#context buffer var", function()
-    with_restore(package.loaded, "conjure.extract", { context = function() return nil end }, function()
-      with_restore(
-        vim.b,
-        "conjure#context",
-        "other.ns",
-        function() assert.are.same("other.ns", conjure.current_ns()) end
-      )
-    end)
-  end)
-end)
-
 describe("conjure.eval_edn unavailable", function()
   it("surfaces an error when conjure.eval is missing", function()
     with_restore(package.loaded, "conjure.eval", nil, function()
@@ -283,23 +261,38 @@ describe("conjure.eval_edn unavailable", function()
 end)
 
 describe("init.navigate guards", function()
-  local function with_nav_env(ctx, side, notify_cb)
+  local function with_nav_env(ctx, err, side, notify_cb)
     with_restore(conjure, "connected", function() return true end, function()
       with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
         with_restore(vim.api, "nvim_get_current_win", function() return 1 end, function()
           with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
-            with_restore(init, "context", function() return ctx end, function()
-              with_restore(vim, "notify", notify_cb, function() init.navigate(side) end)
-            end)
+            with_restore(
+              conjure,
+              "navigation_context",
+              function(_buf, _line, _col, cb) cb(ctx, err, "nrepl") end,
+              function()
+                with_restore(vim, "notify", notify_cb, function() init.navigate(side) end)
+              end
+            )
           end)
         end)
       end)
     end)
   end
 
+  it("notifies when source-context fails", function()
+    with_nav_env(
+      nil,
+      "clara-explorer: cursor position is outside the buffer",
+      "lhs",
+      function(msg) assert.are.same("clara-explorer: cursor position is outside the buffer", msg) end
+    )
+  end)
+
   it("notifies when not on a fact type", function()
     with_nav_env(
       { token = nil, kind = "rule", production = "ns/r" },
+      nil,
       "lhs",
       function(msg) assert.are.same("not on a fact type", msg) end
     )
@@ -308,6 +301,7 @@ describe("init.navigate guards", function()
   it("rejects RHS navigation on a query", function()
     with_nav_env(
       { token = "X", kind = "query", production = "ns/q" },
+      nil,
       "rhs",
       function(msg) assert.are.same("queries have no RHS", msg) end
     )
@@ -316,6 +310,7 @@ describe("init.navigate guards", function()
   it("rejects LHS navigation outside a rule/query", function()
     with_nav_env(
       { token = "X", kind = nil, production = nil },
+      nil,
       "lhs",
       function(msg) assert.are.same("not inside a rule/query", msg) end
     )
@@ -440,11 +435,16 @@ describe("init.navigate resolves before sending", function()
         with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
           with_restore(vim.api, "nvim_get_current_win", function() return 1 end, function()
             with_restore(vim.api, "nvim_win_get_cursor", function() return { 1, 0 } end, function()
-              with_restore(init, "context", function() return ctx end, function()
-                with_restore(conjure, "resolve_token", resolve_fn, function()
-                  with_restore(conjure, "eval_edn", eval_fn, function() init.navigate("lhs") end)
-                end)
-              end)
+              with_restore(
+                conjure,
+                "navigation_context",
+                function(_buf, _line, _col, cb) cb(ctx, nil, "nrepl") end,
+                function()
+                  with_restore(conjure, "resolve_token", resolve_fn, function()
+                    with_restore(conjure, "eval_edn", eval_fn, function() init.navigate("lhs") end)
+                  end)
+                end
+              )
             end)
           end)
         end)
@@ -452,13 +452,21 @@ describe("init.navigate resolves before sending", function()
     end)
   end
 
-  local ctx = { production = "ns/rule", kind = "rule", side = "lhs", caller_ns = "ns", token = "Doc" }
+  local ctx = {
+    production = "ns/rule",
+    kind = "rule",
+    side = "lhs",
+    caller_ns = "ns",
+    ns_form = "(ns ns)",
+    token = "Doc",
+  }
 
-  it("sends the resolved token and keeps caller-ns", function()
+  it("sends the resolved token and keeps caller-ns and ns-form", function()
     local seen
     with_resolve_env(ctx, function(o) o.on_resolved("fq.Doc") end, function(o) seen = o.code end)
     assert.truthy(seen:find(':token "fq.Doc"', 1, true))
     assert.truthy(seen:find(':caller-ns "ns"', 1, true))
+    assert.truthy(seen:find(':ns-form "(ns ns)"', 1, true))
   end)
 
   it("falls back to the raw token when resolution fails", function()
@@ -471,6 +479,64 @@ describe("init.navigate resolves before sending", function()
     local passive
     with_resolve_env(ctx, function(o) o.on_resolved("fq.Doc") end, function(o) passive = o.passive end)
     assert.is_true(passive)
+  end)
+
+  it("smoke: nREPL navigate and cursor-provenance flow through shared source-context", function()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+      "(ns my.ns)",
+      ";; 日本語 😀",
+      "(r/defrule r [?x <- Doc] => 1)",
+    })
+    vim.api.nvim_win_set_cursor(0, { 3, 20 }) -- 'D' of Doc
+    local eval_codes = {}
+    local handled, prov_input, prov_opts
+    local provenance = require("clara-explorer.provenance")
+
+    with_restore(conjure, "connected", function() return true end, function()
+      with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
+        with_restore(
+          init,
+          "handle_result",
+          function(result, caller_ns) handled = { result = result, caller_ns = caller_ns } end,
+          function()
+            with_restore(provenance, "open_root", function(input, _origin, opts)
+              prov_input = input
+              prov_opts = opts
+            end, function()
+              stub_eval(function(opts)
+                eval_codes[#eval_codes + 1] = opts.code
+                if opts.code:find("client/navigation-context", 1, true) then
+                  opts["on-result"](
+                    '{:production "my.ns/r" :kind :rule :side :lhs :caller-ns "my.ns" :ns-form "(ns my.ns)" :token "Doc"}'
+                  )
+                elseif opts.code:find("ns-resolve", 1, true) then
+                  opts["on-result"]('"fq.Doc"')
+                elseif opts.code:find("client/navigate", 1, true) then
+                  opts["on-result"]('{:direction :producer :type "fq.Doc" :targets []}')
+                end
+              end)
+              init.navigate("lhs")
+              provenance.open("producer")
+            end)
+          end
+        )
+      end)
+    end)
+
+    assert.are.same(5, #eval_codes)
+    assert.truthy(eval_codes[1]:find(":cursor {:line 3 :column 21}", 1, true))
+    assert.truthy(eval_codes[3]:find(':token "fq.Doc"', 1, true))
+    assert.truthy(eval_codes[3]:find(':ns-form "(ns my.ns)"', 1, true))
+    assert.are.same("my.ns", handled.caller_ns)
+    assert.are.same("fq.Doc", handled.result.type)
+    assert.are.same("my.ns/r", prov_input.node.input.production)
+    assert.are.same("lhs", prov_input.node.input.side)
+    assert.are.same("fq.Doc", prov_input.node.input.token)
+    assert.are.same("(ns my.ns)", prov_input.node.input.ns_form)
+    assert.are.same({ transport = "nrepl" }, prov_opts)
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
 

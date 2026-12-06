@@ -21,7 +21,6 @@ local M = {}
 
 local conjure = require("clara-explorer.conjure")
 local edn = require("clara-explorer.edn")
-local structural = require("clara-explorer.structural")
 
 local function def_str_module()
   local ok, action = pcall(require, "conjure.client.clojure.nrepl.action")
@@ -46,7 +45,7 @@ end
 -- literally without escaping its punctuation.  Rule names are Clojure symbols,
 -- so they never contain a backslash.
 
--- Same symbol character class as `token.lua`'s TOKEN_CHARS.
+-- Clojure symbol character class for whole-symbol fallback boundary checks.
 local SYMBOL_CHARS = "A-Za-z0-9._:/!?*+<>-"
 local NON_SYMBOL = "[^" .. SYMBOL_CHARS .. "]"
 
@@ -57,7 +56,7 @@ local NON_SYMBOL = "[^" .. SYMBOL_CHARS .. "]"
 -- whole-symbol fallback can find the name.
 local function head_alternation()
   local names = {}
-  for name in pairs(structural.production_macros()) do
+  for name in pairs(conjure.production_macros()) do
     names[#names + 1] = name
   end
   if #names == 0 then return [[\%x00]] end
@@ -71,7 +70,7 @@ end
 
 --- Vim regex for the definition-site search: `(alias/<macro> NAME` /
 -- `(<macro> NAME`, with optional `^meta` between the head and the name.  The
--- macros come from `structural.production_macros`; the name must be followed by
+-- macros come from `conjure.production_macros`; the name must be followed by
 -- whitespace, `)` or end-of-line.
 function M.fallback_regex(rule_name)
   local head = [[\v\(([^ \t\n()]*/)?(]] .. head_alternation() .. [[)(\s+\^[^ \t\n()]*)*\s+]]
@@ -300,27 +299,6 @@ function M.ns_name_of_file(path)
   local lines = read_head(path, 200)
   if not lines then return nil end
   return M.ns_name_from_text(table.concat(lines, "\n"))
-end
-
---- The text of the first top-level `(ns …)` / `(clojure.core/ns …)` form in
--- TEXT, or nil.  The form is handed to the backend as `:ns-form`, so an offline
--- query resolves its raw token against the buffer's own requires and aliases
--- (`clara.explorer.server.ns-form`).  The scan reuses `skip_form`, so strings,
--- characters, reader conditionals, and comments inside the form survive as text.
-function M.ns_form_from_text(text)
-  if type(text) ~= "string" then return nil end
-  local start = top_level_ns_form(text)
-  if not start then return nil end
-  local stop = skip_form(text, start)
-  if not stop then return nil end
-  return text:sub(start, stop - 1)
-end
-
---- The `ns` form text of BUFNR (default: the current buffer), or nil.
-function M.ns_form_of_buffer(bufnr)
-  local ok, lines = pcall(vim.api.nvim_buf_get_lines, bufnr or 0, 0, -1, false)
-  if not ok then return nil end
-  return M.ns_form_from_text(table.concat(lines, "\n"))
 end
 
 --- NS's source path relative to a source directory, without an extension.

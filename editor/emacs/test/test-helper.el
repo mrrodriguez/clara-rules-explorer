@@ -110,10 +110,6 @@
 ;; Helpers
 ;; ---------------------------------------------------------------------------
 
-(defun test-helper--mock-cider-symbol (text)
-  "Return a mock `cider-symbol-at-point' that returns TEXT (or nil)."
-  (lambda (&optional _arg) text))
-
 (defun test-helper--real-deps-p ()
   "Non-nil when running under Eldev with real cider/parseedn/clojure-mode."
   (and (featurep 'cider) (featurep 'parseedn) (featurep 'clojure-mode)

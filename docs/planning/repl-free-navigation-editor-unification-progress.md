@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–3 and 2b complete; step 4 is next**. This is a follow-up to
+Status: **in progress — steps 0–4 and 2b complete; step 5 is next**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -19,8 +19,8 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 2 — shared navigation-context operation | **done; parser replaced in 2b (§14.4). The decisions in §14.3 still bind** |
 | 2b — replace the reader with a rewrite-clj CST | **done — corpus, transports, and both editor suites pass on the rewritten parser (§14.4)** |
 | 3 — bb and JVM transport shells | **done — real 10K-line requests through bb, CIDER, and Conjure (§14.9); nREPL sources are chunked below the JVM string-constant limit** |
-| 4 — migrate both editors and delete their structural parsers | **pending — next** |
-| 5 — shared production-position lookup | **pending** |
+| 4 — migrate both editors and delete their structural parsers | **done — both editors run on shared `source-context`; Elisp/Lua structural walkers, tree-sitter finder, and `:ns-form` scanners deleted (§14.11)** |
+| 5 — shared production-position lookup | **pending — next** |
 | 6 — optional source-root unification | **pending; separate slice** |
 | 7 — documentation and full verification | **pending** |
 
@@ -526,9 +526,10 @@ also removes the reason to stream: a whole-file parse of the 10K fixture takes 3
    (- (point) (line-beginning-position))
    (goto-char (+ (line-beginning-position) column-offset))
    ```
-   Neovim uses `vim.fn.charidx(line_text, byte_column)` and
-   `vim.fn.byteidx(line_text, character_column)`, adding one when crossing to or from the public
-   1-based column.
+   Neovim uses `vim.fn.charidx(line_text, byte_column, true)` (`countcc = true`) and
+   `vim.fn.byteidxcomp(line_text, character_column)`, adding one when crossing to or from the public
+   1-based column (default `charidx` / `byteidx` collapse combining characters into their base
+   character rather than counting code points).
 
    Contract wording: 1-based lines; columns count Unicode code points — not bytes, UTF-16 units,
    grapheme clusters, or display cells. A tab is one code point; `😀` is one code point; `e` plus a
@@ -800,7 +801,57 @@ The transport shells now cover the failure modes found in their first integratio
   `requiring-resolve`, matching the other JVM calls.
 
 Step 4 explicitly owns the native cursor adapters: Emacs point offsets from
-`line-beginning-position`, Neovim `charidx`/`byteidx`, and tab + astral round-trip tests. Those
-adapters were not part of the step-3 transport primitives.
+`line-beginning-position`, Neovim `charidx(..., true)`/`byteidxcomp`, and tab + astral + combining
+round-trip tests. Those adapters were not part of the step-3 transport primitives.
 
-Step 4 is next.
+### 14.11 Step 4 — editor migration and parser deletion (done)
+
+Landed:
+
+- **Emacs (`editor/emacs/clara-explorer.el`).**
+  - Added `clara-explorer--cursor-position` (1-based line and code-point column over the widened
+    buffer), `clara-explorer--buffer-source` (whole widened buffer text without properties, unsaved
+    edits included), and `clara-explorer--source-context-error-message`.
+  - Replaced `clara-explorer--context` with a thin wrapper around `clara-explorer--source-context`.
+    `clara-explorer--prepare-query` resolves transport once, forwards it to `--context`, reads
+    `:caller-ns` and `:ns-form` from the shared response even when connected, surfaces
+    `:invalid-cursor` / `:unreadable-source` / `:source-context-failed`, and keeps the existing
+    `"not on a fact type"` and `"queries have no RHS"` guards (the latter now matching `:query`).
+  - Deleted the entire Elisp structural parser (`clara-explorer--skip-ws`,
+    `--enclosing-production`, `--top-level-=>`, `--side-at-point`, `--lhs-type-at-point`,
+    `--props-type-at-point`, `--docstring-*`, `--vector-fact-at-point`, `--string-at-point`,
+    `--token-at-point`, `--type-bounds-*`, `--accumulator-type-bounds`, `--wrapper-inner-type-bounds`,
+    and `--ns-form-text`). Jump fallback regexes and `cider-get-ns-name` remain until step 5/6.
+- **Neovim (`editor/neovim/lua/clara-explorer/`).**
+  - Added `conjure.production_macros`, `conjure.byte_col_to_column` (`vim.fn.charidx(s, col, true)`),
+    `conjure.column_to_byte_col` (`vim.fn.byteidxcomp(s, col - 1)`), `conjure.buffer_snapshot`,
+    `conjure.source_context_error_message`, and `conjure.navigation_context` (synchronous whole-buffer
+    snapshot, single `with_transport` probe, safe debug logging that never logs source or `:ns-form`).
+  - Note on Neovim cursor conversion: default `vim.fn.charidx(s, col)` omits combining marks
+    (`countcc = false`), which disagrees with the code-point contract on combining sequences such as
+    `e\u0301`; passing `countcc = true` and pairing with `vim.fn.byteidxcomp` makes the round trip
+    exact for ASCII, tabs, CJK, astral emoji, combining marks, and ZWJ sequences.
+  - Migrated `init.navigate` and `provenance.open` onto `conjure.navigation_context` (removing the
+    second transport probe; `provenance.open_root` now accepts and pins the already-resolved
+    `opts.transport`). Kept Neovim's existing command guards (`not on a fact type`,
+    `queries have no RHS`, `not inside a rule/query`).
+  - Deleted `token.lua`, `structural.lua`, `token_spec.lua`, `structural_spec.lua`,
+    `conjure.current_ns`, and `jump.ns_form_from_text` / `jump.ns_form_of_buffer`. Neovim no longer
+    depends on a Clojure tree-sitter parser. `jump.ns_name_from_text` / `jump.ns_name_of_file` and
+    jump fallback regexes stay for `jump.locate`/`jump.show` until steps 5–6.
+- **Editor tests.** Deleted the parallel Elisp and Lua structural grammar tests now covered by the
+  shared corpus and retained/added adapter tests in both editors covering multibyte/tab/combining/EOL
+  cursor conversion, unsaved/narrowed whole-buffer snapshots, transport wiring and redaction, error
+  display and command guards, and navigate + cursor-provenance smoke cases on both bb (including real
+  `bb --source-context` round trips) and nREPL.
+
+Verification:
+
+- Emacs: `make test-tier1` (99 tests, 91 passed, 8 Tier-2 skipped), `make test` / Eldev Tier 2
+  (99 tests, 99 passed, 0 skipped), `make check-elisp` passed.
+- Neovim: `mise exec -- make check` (`stylua --check`, `selene` 0 errors/0 warnings, plenary suite:
+  224 tests across 5 spec files, 0 failures, 0 errors).
+- Explorer: `make test` (630 tests, 4 490 assertions), `make test-source-context-bb` (12 tests, 393
+  assertions), `make lint`, `make reflection-check`, and `make format-check` all pass.
+
+Step 5 is next.

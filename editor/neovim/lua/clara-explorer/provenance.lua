@@ -546,49 +546,51 @@ function M.open(direction)
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
-  -- `init.context` is the shared gatherer; requiring it lazily keeps this module
-  -- loadable without the command dispatcher.
-  local ctx = require("clara-explorer").context(bufnr, crow - 1, ccol)
-  local ns_form = jump.ns_form_of_buffer(bufnr)
-  conjure.debug_log("provenance open direction=" .. tostring(direction) .. " ctx=" .. vim.inspect(ctx))
-  if not ctx.token then
-    vim.notify("not on a fact type", vim.log.levels.INFO)
-    return
-  end
-  local function open_with(token)
-    local input = {
-      node = {
-        kind = "cursor",
-        input = {
-          production = ctx.production,
-          -- Structural side only: the traversal direction is `direction`.
-          side = ctx.side,
-          caller_ns = ctx.caller_ns,
-          token = token,
-          ns_form = ns_form,
+  conjure.navigation_context(bufnr, crow, ccol, function(ctx, err, transport)
+    if err then
+      vim.notify(err, vim.log.levels.ERROR)
+      return
+    end
+    if not ctx.token then
+      vim.notify("not on a fact type", vim.log.levels.INFO)
+      return
+    end
+    local function open_with(token)
+      local input = {
+        node = {
+          kind = "cursor",
+          input = {
+            production = ctx.production,
+            -- Structural side only: the traversal direction is `direction`.
+            side = ctx.side,
+            caller_ns = ctx.caller_ns,
+            token = token,
+            ns_form = ctx.ns_form,
+          },
         },
-      },
-      direction = direction,
-      depth = M.depth(),
-      ancestors = {},
-    }
-    M.open_root(input, bufnr)
-  end
-  if not conjure.connected() then
-    open_with(ctx.token)
-    return
-  end
-  conjure.resolve_token({
-    caller_ns = ctx.caller_ns,
-    token = ctx.token,
-    bufnr = bufnr,
-    win = win,
-    on_resolved = function(fq) open_with(fq or ctx.token) end,
-  })
+        direction = direction,
+        depth = M.depth(),
+        ancestors = {},
+      }
+      M.open_root(input, bufnr, { transport = transport })
+    end
+    if not conjure.connected() then
+      open_with(ctx.token)
+      return
+    end
+    conjure.resolve_token({
+      caller_ns = ctx.caller_ns,
+      token = ctx.token,
+      bufnr = bufnr,
+      win = win,
+      on_resolved = function(fq) open_with(fq or ctx.token) end,
+    })
+  end)
 end
 
 --- Open the view for a fully built root INPUT, asking ORIGIN_BUFNR's REPL.
-function M.open_root(input, origin_bufnr)
+-- `opts.transport` pins an already-resolved transport without probing again.
+function M.open_root(input, origin_bufnr, opts)
   local bufnr = ensure_buffer()
   local state = views[bufnr]
   local epoch = (state.epoch or 0) + 1
@@ -597,7 +599,7 @@ function M.open_root(input, origin_bufnr)
   state.origin_bufnr = origin_bufnr
   state.direction = input.direction
   state.input = input
-  state.transport = nil
+  state.transport = opts and opts.transport or nil
   state.root = message_node("querying…")
   M.render(bufnr)
   show_buffer(bufnr)

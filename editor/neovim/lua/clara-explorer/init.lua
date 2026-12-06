@@ -1,55 +1,14 @@
---- Clara Explorer Neovim client: commands, dispatcher, context gathering.
--- Structural skeleton via `structural` (tree-sitter); token resolution via
--- `token` (byte-based port); transport via `conjure`; UI via `picker`/`jump`.
+--- Clara Explorer Neovim client: commands, dispatcher, result handling.
+-- Source structure and token selection live in `clara.explorer.server.source-context`
+-- (Clojure, shared across bb and nREPL); transport via `conjure`; UI via `picker`/`jump`.
 
 local edn = require("clara-explorer.edn")
-local token = require("clara-explorer.token")
-local structural = require("clara-explorer.structural")
 local conjure = require("clara-explorer.conjure")
 local picker = require("clara-explorer.picker")
 local jump = require("clara-explorer.jump")
 
 local M = {}
 
---- Byte offset of a 0-indexed (row, col) in a buffer's line array.
-local function offset_of(lines, row, col)
-  local acc = 0
-  for i = 1, row do
-    acc = acc + #lines[i] + 1
-  end
-  return acc + col
-end
-
---- Gather navigation context at (row, col) in `bufnr` (0-indexed row/col).
--- Returns `{production, kind, side, caller_ns, token}`.
---
--- The caller namespace is the buffer's own `ns` form even when Conjure is not
--- loaded (`conjure.extract` absent, eg. a lazy-loaded Conjure or pure REPL-free
--- usage), so an offline query still names its namespace and enclosing
--- production instead of silently degrading to global navigation.
-function M.context(bufnr, row, col)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local src = table.concat(lines, "\n")
-  local cursor = offset_of(lines, row, col)
-  local enc = structural.enclosing_production(bufnr, row, col)
-  local caller_ns = conjure.current_ns() or jump.ns_name_from_text(src)
-
-  if enc then
-    local form_start = offset_of(lines, enc.range[1], enc.range[2])
-    local side = token.side_at_point(src, form_start, cursor)
-    local tok = token.token_at_point(src, form_start, side, cursor)
-    local production = (enc.name and caller_ns) and (caller_ns .. "/" .. enc.name) or nil
-    return { production = production, kind = enc.kind, side = side, caller_ns = caller_ns, token = tok }
-  end
-
-  return {
-    production = nil,
-    kind = nil,
-    side = nil,
-    caller_ns = caller_ns,
-    token = token.token_at_point(src, nil, nil, cursor),
-  }
-end
 --- Handle a decoded navigate result: relay `error`, else choose/jump to targets.
 -- ORIGIN_BUFNR is the source buffer the query came from.  It rides along to
 -- `jump.jump` so an offline jump can derive its default source root from that
@@ -70,41 +29,38 @@ function M.handle_result(result, caller_ns, origin_bufnr)
 end
 
 --- Shared dispatcher for producer (`"lhs"`) / consumer (`"rhs"`) navigation.
--- With no session, `auto` runs over bb: the raw token is sent with `:ns-form`
--- for the backend to resolve, and no token resolution or transport probe is
--- attempted (both would hang on a missing Conjure connection).
+-- With no session, `auto` runs over bb: the whole buffer goes to shared
+-- navigation-context over stdin, and the returned raw token and `:ns-form` go
+-- to navigate without touching Conjure.
 function M.navigate(side)
   if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
-  local ctx = M.context(bufnr, crow - 1, ccol)
-  local ns_form = jump.ns_form_of_buffer(bufnr)
-  conjure.debug_log("navigate side=" .. tostring(side) .. " ctx=" .. vim.inspect(ctx))
 
-  if not ctx.token then
-    vim.notify("not on a fact type", vim.log.levels.INFO)
-    return
-  end
-  if side == "rhs" and ctx.kind == "query" then
-    vim.notify("queries have no RHS", vim.log.levels.INFO)
-    return
-  end
-  if not ctx.production and side == "lhs" then
-    vim.notify("not inside a rule/query", vim.log.levels.INFO)
-    return
-  end
+  conjure.navigation_context(bufnr, crow, ccol, function(ctx, err, transport)
+    if err then
+      vim.notify(err, vim.log.levels.ERROR)
+      return
+    end
+    if not ctx.token then
+      vim.notify("not on a fact type", vim.log.levels.INFO)
+      return
+    end
+    if side == "rhs" and ctx.kind == "query" then
+      vim.notify("queries have no RHS", vim.log.levels.INFO)
+      return
+    end
+    if not ctx.production and side == "lhs" then
+      vim.notify("not inside a rule/query", vim.log.levels.INFO)
+      return
+    end
 
-  -- Resolve the token to fully-qualified form first when a REPL is connected
-  -- (bb mode just has no explorer JVM on it), then choose the transport: nREPL
-  -- when the connected session has a running explorer system, bb otherwise.
-  local function send(resolved_token)
-    conjure.debug_log("navigate resolved-token=" .. tostring(resolved_token))
-    -- `origin_bufnr` routes the transport probe through the source buffer, so
-    -- the probe still finds a client when navigate is invoked from a command
-    -- line or a picker.
-    conjure.with_transport(function(transport)
-      conjure.debug_log("navigate transport=" .. tostring(transport))
+    -- Resolve the token to fully-qualified form first when a REPL is connected
+    -- (bb mode just has no explorer JVM on it), then send navigate on the
+    -- transport already resolved for navigation-context.
+    local function send(resolved_token)
+      conjure.debug_log("navigate transport=" .. tostring(transport) .. " resolved-token=" .. tostring(resolved_token))
       if transport == "bb" then
         conjure.bb_selection(function(selection)
           if not selection then return end
@@ -113,12 +69,12 @@ function M.navigate(side)
             side = side,
             caller_ns = ctx.caller_ns,
             token = resolved_token,
-            ns_form = ns_form,
+            ns_form = ctx.ns_form,
           })
-          conjure.bb_eval(selection, input, function(result, err)
+          conjure.bb_eval(selection, input, function(result, eval_err)
             if vim.api.nvim_win_is_valid(win) then vim.api.nvim_set_current_win(win) end
-            if err then
-              vim.notify(err, vim.log.levels.ERROR)
+            if eval_err then
+              vim.notify(eval_err, vim.log.levels.ERROR)
               return
             end
             if not result then
@@ -136,7 +92,7 @@ function M.navigate(side)
         side = side,
         caller_ns = ctx.caller_ns,
         token = resolved_token,
-        ns_form = ns_form,
+        ns_form = ctx.ns_form,
       })
 
       conjure.eval_edn({
@@ -147,29 +103,29 @@ function M.navigate(side)
         passive = true,
         on_value = function(value, _, cb_win)
           if vim.api.nvim_win_is_valid(cb_win) then vim.api.nvim_set_current_win(cb_win) end
-          local result, err = edn.decode(value)
-          if err then
-            vim.notify(err, vim.log.levels.ERROR)
+          local result, decode_err = edn.decode(value)
+          if decode_err then
+            vim.notify(decode_err, vim.log.levels.ERROR)
             return
           end
           M.handle_result(result, ctx.caller_ns, bufnr)
         end,
         on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
       })
-    end, { origin_bufnr = bufnr })
-  end
+    end
 
-  if not conjure.connected() then
-    send(ctx.token)
-    return
-  end
-  conjure.resolve_token({
-    caller_ns = ctx.caller_ns,
-    token = ctx.token,
-    bufnr = bufnr,
-    win = win,
-    on_resolved = function(fq) send(fq or ctx.token) end,
-  })
+    if not conjure.connected() then
+      send(ctx.token)
+      return
+    end
+    conjure.resolve_token({
+      caller_ns = ctx.caller_ns,
+      token = ctx.token,
+      bufnr = bufnr,
+      win = win,
+      on_resolved = function(fq) send(fq or ctx.token) end,
+    })
+  end)
 end
 
 --- `:ClaraExplorerRefresh` — re-derive annotations and re-warm the analysis.
