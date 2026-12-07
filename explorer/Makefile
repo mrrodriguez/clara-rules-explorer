@@ -63,4 +63,4 @@ clean:
 	rm -rf target .cpcache
 
 reflection-check:
-	./bin/ci/check-reflection.sh
+	clojure -X:dev:test:check-reflection

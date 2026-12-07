@@ -48,6 +48,13 @@
   :sync-kondo-config {:extra-paths ["dev"]
                       :exec-fn clara.explorer.dev.kondo-config-sync/sync!}
 
+  ;; Compile every namespace under src/, test/, and dev/ with *warn-on-reflection* true.
+  ;;   clojure -X:dev:test:check-reflection
+  :check-reflection {:extra-deps {org.clojure/tools.namespace {:mvn/version "1.3.0"}}
+                     :exec-fn clara.explorer.dev.check-reflection/check!
+                     :exec-args {:dirs ["src" "test" "dev"]
+                                 :path-prefix "clara/explorer/"}}
+
   :demo-setup {:extra-paths ["dev" "test" "test-resources"]
                :extra-deps {ch.qos.logback/logback-classic {:mvn/version "1.6.2"}}
                :main-opts ["-m" "clara.explorer.dev.server.demo-setup"]}
