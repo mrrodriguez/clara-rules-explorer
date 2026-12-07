@@ -26,12 +26,23 @@ The same feature ships as two clients over one shared contract:
 | Emacs  | CIDER  | [Editor Navigation — Emacs](./explorer-editor-navigation-emacs.md)   |
 | Neovim | Conjure | [Editor Navigation — Neovim](./explorer-editor-navigation-neovim.md) |
 
-All semantics live in `clara.explorer.server.client/navigate` and
-`clara.explorer.server.client/fact-type-provenance` (Clojure, thin JVM shells
-over the pure bodies in `clara.explorer.server.navigate`) — pure EDN in, EDN
-out, no HTTP, no transport-specific types. Each editor is thin structural
-navigation + transport + UX glue. No absolute paths or ports are hard-coded
-anywhere in the shipped files.
+All navigation and source-structure semantics live in shared Clojure — pure EDN
+in, EDN out, no HTTP, no transport-specific types:
+
+- **Graph queries:** `clara.explorer.server.navigate` (`navigate` and
+  `fact-type-provenance`), served by `clara.explorer.server.client` on the JVM
+  and `bb bin/editor-client.bb` over persisted artifacts offline.
+- **Source structure, positioning, and source-root lookup:**
+  `clara.explorer.server.source-parse` (rewrite-clj CST),
+  `clara.explorer.server.source-context` (`->navigation-context` and
+  `find-production-position`), and `clara.explorer.server.source-locate`
+  (`locate-production`), served system-free by
+  `clara.explorer.server.client/{navigation-context,production-position,locate-production}`
+  on the JVM and `bb bin/editor-client.bb --source-context | --production-position | --locate-production`
+  (EDN map on stdin) under babashka.
+
+Each editor is a thin buffer/cursor adapter + transport + UX shell. No absolute
+paths or ports are hard-coded anywhere in the shipped files.
 
 ## REPL bootstrap (shared)
 
@@ -53,7 +64,11 @@ Start the server in your REPL and register it:
 
 `navigate` resolves the token under point to a kind-explicit type string
 (`conditions/extract-lhs-fact-types` contract) — class name, keyword,
-`pr-str`'d string/tuple/map. Both editors mirror that contract:
+`pr-str`'d string/tuple/map. Both editors send the whole current buffer text
+(unsaved edits included) and a 1-based line + Unicode code-point column to
+shared `clara.explorer.server.source-context/->navigation-context`, which
+extracts `:production`, `:kind`, `:side`, `:caller-ns`, `:ns-form`, and
+`:token` from one rewrite-clj CST model:
 
 - **Plain / record / class** — `[Application ...]` or `[?v <- Application]` → `Application`
 - **Keyword** — `[?d <- ::supporting-document]` → `::supporting-document` (fully-qualified via `*ns*`)
@@ -67,21 +82,23 @@ Start the server in your REPL and register it:
   - `[?acc <- (acc/all) :from [[:my-thing :qual]]]` → `[:my-thing :qual]`
   - any point inside the condition (including `[this]` or a constraint) returns its fact type
 
-Both editors send the raw token text; the server resolves it against the
-production's declared types and the serialized dynamic-insert/retract callsite
-linkage.
+Source-bearing requests go over stdin under babashka (never argv) and as
+bounded `(str ...)` chunks under nREPL (staying below the JVM 65535-byte
+string-constant limit), with source text redacted from all logs and error
+messages. The server resolves the selected token against the production's
+declared types and the serialized dynamic-insert/retract callsite linkage.
 
 ## Offline navigation (no REPL)
 
 Both operations run with **no REPL at all** when the effective transport is
-babashka: the editor shells out to `bb editor-client.bb` over the persisted
-artifacts and sends, besides the raw token, the text of the buffer's first
-top-level `(ns …)` form as `:ns-form`. The backend resolves the token from
-that text (`clara.explorer.server.ns-form`). A `(clojure.core/ns …)` header and
-an indented one both count; a `(ns …)` that only appears inside a string, a
-comment, or another form does not. Each editor only locates the form's text;
-`clara.explorer.server.ns-form` parses it with the same grammar the analyzer
-uses.
+babashka: the editor gathers context through `bb editor-client.bb --source-context`
+(which returns the raw token, `:caller-ns`, and the buffer's top-level
+`(ns …)` form as `:ns-form`), then shells out to `bb editor-client.bb` over the
+persisted artifacts. The backend resolves the token from `:ns-form`
+(`clara.explorer.server.ns-form`). A `(clojure.core/ns …)` header, reader
+conditional (`#?(:clj (ns …))`), and an indented `ns` form all count; a
+`(ns …)` inside a string, comment, `(comment …)`, `#_` discard, or another form
+does not. Neither editor carries a local `ns`-form scanner for navigation.
 
 | No connection, transport … | Behaviour |
 | --- | --- |
@@ -116,8 +133,10 @@ What static resolution supports:
   takes the first by precedence. One case stays single-candidate: a
   callsite-only constructor reachable under the same name from two
   `:refer :all` namespaces is matched under the first candidate only.
-- **REPL-only** — exact jump lines (static jumps search the file for the
-  production form), and aliases created outside the `ns` form.
+- **REPL-only** — native var-backed jumps (`cider-find-var` / Conjure `def-str`)
+  and aliases created outside the `ns` form. Offline jumps still land on the
+  exact opening `(` line and Unicode code-point column via shared
+  `production-position` / `locate-production`.
 
 `:ns-form` is optional and additive (`NavigateInput`), so an older editor keeps
 working without it. The editor sends the **text**, so an unsaved `ns` form
@@ -138,19 +157,25 @@ Targets are productions. Jump to a target means opening the file at the
    `def-str`, an nREPL `info` op). It resolves `file:`/`jar:` to absolute
    paths and reads a loaded var's off-classpath `:file` from its metadata.
 2. **Non-var navigate targets, and every provenance-view jump** — locate the
-   source first, then show it. The editor asks the connected REPL for the
-   loaded var's location (`:file` plus `:line`); when that is empty it uses an
-   open buffer whose `ns` form names the namespace; then the source roots.
+   source first, then position and show it. The editor checks in this order:
+   1. Connected REPL var metadata (`:file`) / classpath resource.
+   2. An already-open buffer whose `ns` form names the namespace.
+   3. Explicit/default source roots via shared
+      `clara.explorer.server.source-locate/locate-production` (walks
+      namespace-munged `.clj`/`.cljc` candidates, validates each candidate's
+      top-level `ns` form, and returns `{:file :line :column}` in one call).
+
    With no REPL the default source root is the origin buffer's project —
    specifically its parent directory — so a jump still finds a file that is
    not open yet, whether it lives in the current checkout or a sibling one.
-   Neovim spells this *locate → show*; Emacs's
-   `clara-explorer--jump-to-production` is the same order. Only a found
-   location is displayed, selected, or pushed. An empty namespace path is
-   never opened, so a namespace loaded from outside the classpath (e.g. a
-   linked repo, a sibling checkout) still resolves, and a `jar:` source falls
-   back to opening the namespace file and searching for `(defrule|defquery
-   NAME` (the macro names are configurable in both editors).
+   For any open/modified buffer, REPL-located buffer, or `jar:` source,
+   positioning runs through shared
+   `clara.explorer.server.source-context/find-production-position` against the
+   authoritative displayed buffer text (unsaved edits included), returning the
+   opening `(`'s 1-based line and Unicode code-point column — never trusting a
+   stale REPL line and without per-editor regex searchers. Only when both the
+   file and the production form are found is anything displayed, selected, or
+   pushed.
 
 Both editors push the jump list (evil/xref in Emacs, tag stack in Neovim)
 before jumping so `C-o` returns, and choose a window that keeps a provenance
@@ -252,13 +277,17 @@ Neovim `R`) is the one place a transport change is picked up.
 
 ### The editor stays thin
 
-The editor may gather structural context, resolve aliases over a connected REPL
-(offline it sends `:ns-form` and the backend resolves them), choose the
-transport, build the input, cache returned children, render labels from the
-contract's fields, and dispatch expand/jump. It may **not** read analysis
-maps, compute closures, decide which productions match, detect cycles, compute
-bridge types, or shorten fact-type names. A change that makes an editor
-inspect analysis data belongs in `navigate.clj`.
+The editor snapshots buffer text and cursor coordinates, converts between
+native cursor positions and 1-based Unicode code-point columns, resolves
+aliases over a connected REPL (offline it forwards `:ns-form`), chooses the
+transport, supplies configured production macros and source roots, enumerates
+open buffers, opens files/jars, caches returned provenance children, renders
+labels from the contract's fields, and manages windows and jump history. It
+does **not** parse Clojure source structure, scan for production definitions,
+walk source-root directories, read analysis maps, compute closures, detect
+cycles, compute bridge types, or shorten fact-type names. Source semantics live
+in `source_parse.clj` / `source_context.clj` / `source_locate.clj`; graph
+semantics live in `navigate.clj`.
 
 ## Refresh workflow (shared)
 

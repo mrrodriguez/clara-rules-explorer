@@ -66,10 +66,12 @@ breaking the buffer.
   reported once and treated as `0`.
 - **`g:clara_explorer_production_macros`** — table of unqualified macro name →
   `"rule"` or `"query"`, default `{ defrule = "rule", defquery = "query" }`.
-  Setting it **replaces** the defaults. It drives both the cursor-context
-  recognition (`structural.lua`) and the definition-site search (`jump.lua`).
-  The macro must take the production name as its first argument, after any
-  metadata. The whole-symbol fallback search is unchanged and stays last.
+  Setting it **replaces** the defaults. It is sent as `:production-macros`
+  request data to the shared Clojure operations (`navigation-context`,
+  `production-position`, `locate-production`). Each listed macro must take the
+  production name as its first argument, after any metadata. Only actual
+  production definitions match; a miss leaves windows, cursor, and jump history
+  untouched.
 - **`g:clara_explorer_source_roots`** — directories that hold checkouts, used
   by the jump when the REPL cannot answer and no buffer visits the namespace.
   Unset means the parent of the REPL's project directory (`user.dir` from the
@@ -87,36 +89,42 @@ change applies without reloading the plugin. `:ClaraExplorerRefresh` drops the
 cached REPL project directory.
 
 **Jumping from the view.** `<CR>` locates before it displays anything, in the
-same order as Emacs: the loaded var's `:file`/`:line` from the REPL (which
-reaches a namespace loaded from a checkout that is not on the classpath), then
-an open buffer whose own `ns` form names the namespace, then the source roots.
-A reported line is trusted only when the production's name is on it as a whole
-symbol, checked in the buffer being shown (unsaved edits included); otherwise
-the file is searched. A file that already has a buffer is shown as that buffer,
-not re-edited, so unsaved changes are kept. Without a Conjure connection the
-REPL step is skipped rather than waited on. A located path that cannot actually
-be opened — a relative path, a missing file, an unreadable one, or a `jar:` URL
-Neovim cannot show — is refused before anything moves. A production inside a jar
-is opened through Neovim's zip plugin (`zipfile://…::entry`, or the older
+same order as Emacs: the loaded var's `:file` from the REPL (which reaches a
+namespace loaded from a checkout that is not on the classpath), then an open
+buffer whose own `ns` form names the namespace, then the source roots through
+the shared Clojure `locate-production` operation (which validates the file's
+top-level `ns` form and returns `{file, line, column}` in one call). For any
+already-loaded buffer, REPL-located file, or jar entry, `jump.show` resolves
+the opening `(` through shared `production-position` against the authoritative
+displayed text (unsaved edits win over disk) and converts its 1-based code-point
+column to Neovim's byte column via `conjure.column_to_byte_col` (`byteidxcomp`).
+A file that already has a buffer is shown as that buffer, not re-edited, so
+unsaved changes are kept. Without a Conjure connection the REPL step is skipped
+rather than waited on. A located path that cannot actually be opened — a
+relative path, a missing file, an unreadable one, or a `jar:` URL Neovim cannot
+show — is refused before anything moves. A production inside a jar is opened
+through Neovim's zip plugin (`zipfile://…::entry`, or the older
 `zipfile:…::entry` form on older versions); ordinary filesystem and source-root
-jumps do not depend on it. The window already
-showing the file wins, else the previous window, so the provenance split stays
-in place. A failed jump changes no window and pushes no jump-list entry, and it
-names the remedy (load it, open it, or add a source root). Every REPL request
-made from the view runs with the origin buffer current (`nvim_buf_call`), the
-Lua counterpart of Emacs's `clara-explorer--call-with-repl`: Conjure resolves
-its client from the current buffer, and a `nofile` view is not a Clojure buffer.
+jumps do not depend on it. The window already showing the file wins, else the
+previous window, so the provenance split stays in place. A failed jump (whether
+unlocated or missing production form) changes no window, moves no cursor,
+pushes no jump-list entry, and names the remedy. Every REPL request made from
+the view runs with the origin buffer current (`nvim_buf_call`), the Lua
+counterpart of Emacs's `clara-explorer--call-with-repl`: Conjure resolves its
+client from the current buffer, and a `nofile` view is not a Clojure buffer.
 
 ## Requirements
 
-- **Neovim 0.10+** (developed and tested on 0.12; `vim.ui.select` needs 0.9+,
-  the tree-sitter API needs 0.10+).
-- **`conjure`** — nREPL transport (`eval-str`, `def-str`, `current_ns`).
-- **`nvim-treesitter`** with the **`clojure` parser** — the structural skeleton
-  (`enclosing_production`); navigation degrades gracefully (returns `nil`) when
-  the parser is absent, and the structural tests skip.
+- **Neovim 0.10+** (developed and tested on 0.12; uses `vim.system` and `vim.ui.select`).
+- **`bb` (babashka)** on `PATH` — for offline navigation and shared source
+  operations when no explorer nREPL server is connected.
+- **`conjure`** — optional; required for the nREPL transport (`eval-str`,
+  `def-str`, live token resolution).
 
-These are consumer-facing Neovim plugins, installed via lazy.nvim /
+No Clojure tree-sitter parser (`nvim-treesitter`) is required: source structure,
+production positioning, and source-root lookup all run in shared Clojure.
+
+Conjure is a consumer-facing Neovim plugin, installed via lazy.nvim /
 AstroNvim — not mise/brew.
 
 ## Babashka transport (offline artifacts)
@@ -186,7 +194,6 @@ export CLARA_RULES_EXPLORER_HOME="$HOME/Projects/clara-rules-explorer"
 -- ~/.config/nvim/lua/plugins/clara-explorer.lua
 local plugins = {
   "Olical/conjure",
-  { "nvim-treesitter/nvim-treesitter", opts = { ensure_installed = { "clojure" } } },
 }
 
 local clara_root = vim.env.CLARA_RULES_EXPLORER_HOME
@@ -222,30 +229,28 @@ the checkout location comes from `CLARA_RULES_EXPLORER_HOME`.
 
 ```
 lua/clara-explorer/
-├── init.lua       (commands, dispatcher, context gather)
-├── structural.lua (tree-sitter skeleton + the production-macro table)
-├── token.lua      (Clara token resolution — port of the elisp heuristics)
+├── init.lua       (commands, dispatcher, command guards, result handling)
 ├── edn.lua        (EDN subset reader — the only module that knows the wire format)
-├── conjure.lua    (eval-str wrapper, error surfacing, async plumbing, bb transport)
+├── conjure.lua    (nREPL/bb transports, cursor code-point adapters, shared source ops)
 ├── picker.lua     (vim.ui.select)
 ├── provenance.lua (the fact type provenance view: rendering, toggling, caching)
-└── jump.lua       (locate → show: var metadata, open buffers, source roots)
+└── jump.lua       (locate → show: var metadata, open buffers, shared source-root/position)
 ```
 
 - **`edn.lua`** is dependency-free and parses the closed response grammars
-  (`NavigateResponse`, the provenance node tree) into plain Lua tables (keyword
-  keys/values → strings, `nil` → absent key). It is written and tested in
-  isolation. It only decodes; the provenance input is serialized by
-  `conjure.provenance_input`, whose nested `:node` / `:input` maps a flat entry
-  list cannot express.
-- **`token.lua`** is a self-contained byte-based sexp-walker port of the Emacs
-  `forward-sexp`/`down-list` heuristics — no parser, no `vim` dependency, so
-  its tests run without tree-sitter.
-- **`structural.lua`** is the only parser-dependent module; side detection
-  lives in `token.lua` (it depends on the props-type heuristic).
-- **`jump.lua`** is split into *locate* (REPL var metadata → open buffer → source
-  roots, no display) and *show* (jump-list push, window choice, line-or-search),
-  so a failed jump leaves every window and the jump list untouched.
+  (`NavigateResponse`, `NavigationContextResponse`, `ProductionPositionResponse`,
+  `LocateProductionResponse`, and the provenance node tree) into plain Lua
+  tables (keyword keys/values → strings, `nil` → absent key).
+- **`conjure.lua`** owns both transports (Conjure nREPL with bounded `(str ...)`
+  chunking + log redaction, and `vim.system` babashka with stdin for
+  source-bearing operations), the production-macro config table, and Unicode
+  code-point ↔ UTF-8 byte column conversion (`charidx(..., true)` /
+  `byteidxcomp`).
+- **`jump.lua`** is split into *locate* (REPL var metadata → open buffer →
+  shared `locate-production` over source roots, no display) and *show*
+  (shared `production-position` on authoritative buffer/file text → jump-list
+  push, window choice, exact code-point cursor placement), so a failed jump
+  leaves every window, cursor, and the jump list untouched.
 - **`provenance.lua`** keeps its state buffer-local and keyed by the **full tree
   path** (alternating fact-type and production names), so the same production
   under two sibling fact types toggles independently.
@@ -253,34 +258,32 @@ lua/clara-explorer/
 ## Testing
 
 `make -C editor/neovim test` runs the plenary suite headless
-(`nvim --headless --noplugin -u test/minimal_init.lua`). Same three-tier model
-as Emacs:
+(`nvim --headless --noplugin -u test/minimal_init.lua`). Source-structure,
+production-positioning, and source-root walking semantics are tested once in
+the shared Clojure corpus (`explorer/test-resources/clara/explorer/source_context/corpus.edn`)
+and `source_locate_test.clj` on both JVM and babashka; the Neovim specs cover
+the Lua adapter, transport, and UX layer:
 
 | Tier | Scope                          | Files              | Deps                                        |
 | ---- | ------------------------------ | ------------------ | ------------------------------------------- |
-| 1    | pure-Lua unit                  | `edn_spec.lua`, `token_spec.lua`, `structural_spec.lua` | none (structural skips without the clojure parser) |
-| 2    | real modules, mocked transport | `transport_spec.lua`, `bb_transport_spec.lua`, `jump_spec.lua`, `provenance_spec.lua` | stubbed `conjure.eval`/`vim.system`, `vim.ui.select`, `provenance.request`, `vim.cmd.edit`, `vim.fn.search`; scratch fixtures under `target/` |
+| 1    | pure-Lua unit                  | `edn_spec.lua`     | none                                        |
+| 2    | real modules, mocked transport + real bb smoke | `transport_spec.lua`, `bb_transport_spec.lua`, `jump_spec.lua`, `provenance_spec.lua` | stubbed `conjure.eval`/`vim.system`/`vim.ui.select`/`provenance.request`/`vim.cmd.edit` plus real `bb` integration tests; scratch fixtures under `target/` |
 | 3    | live nREPL integration         | (future)           | headless `server` + a live Conjure nREPL    |
 
-- `token_spec.lua` shares the Emacs fixture corpus (the same rule snippets),
-  so the two editors are tested against the same tokens.
-- `transport_spec.lua` asserts the Clojure payload is built correctly, EDN is
-  parsed, 0/1/N dispatch works, the jump path is invoked with the right
-  target, and the `cb` error path surfaces nREPL errors.
-
-On an nREPL error the full stack trace is appended to the Conjure log buffer
-(with `; (err) ` prefixes) and stored for `:ClaraExplorerLastError`; the
-`:ClaraExplorerTransportStatus` command opens the effective transport plus
-the explorer-server probe result in a scratch buffer. Plain stderr output
-(e.g. the INFO logs `client/navigate` writes) is not treated as a navigation
-error, so it cannot swallow the `value` message that follows.
-- `jump_spec.lua` asserts the macro-driven `(<macro> NAME)` head regex and the
-  whole-symbol fallback (including punctuation-bearing names like `my-thing?`),
-  the macro list replacing the defaults (an empty list matches no head), the
-  `ns`-form parser, and the locate order: the var's `:file`/`:line` off the
-  classpath, a drifted line being dropped in favour of a search, an open buffer
-  as the fallback, and the source roots at any depth (shallowest first,
-  `target`/`out`/dot-directories skipped, a wrong `ns` form rejected).
+- `transport_spec.lua` asserts nREPL payload encoding, EDN decoding, 0/1/N
+  dispatch, command guards, token resolution, error surfacing, and a smoke flow
+  through shared `navigation-context`.
+- `bb_transport_spec.lua` asserts Unicode code-point ↔ byte cursor conversion
+  (ASCII, tabs, CJK, astral, combining, ZWJ), whole-buffer unsaved snapshots,
+  source chunking and redaction, stdin-only bb transport, and real `bb`
+  integration tests (including 10K-line `--source-context` and
+  `--production-position`, offline navigate/provenance smoke, and
+  `--locate-production`).
+- `jump_spec.lua` asserts locate order (REPL var metadata → open buffer →
+  shared `locate-production` over source roots), origin project-root derivation,
+  code-point cursor placement after multibyte text, unsaved-buffer precedence,
+  pre-resolved position fast paths, `jar:` / `file:` URL handling, and zero UI
+  side effects on miss (including real `bb` end-to-end tests).
 - `provenance_spec.lua` mirrors the plan's P matrix: contract labels and markers
   (`via …` only when `:bridge?`, no Lua shortening), path-keyed sibling
   toggling, a pre-expanded `:depth 1` response needing no fetch, the `<Tab>`
@@ -289,6 +292,14 @@ error, so it cannot swallow the `value` message that follows.
   (with a cached error retrying), the collapse/re-expand cache, stale rows, and
   a `defquery` cursor.
 - Tier 3 is reserved for a future `make test-integration`; not required for CI.
+
+On an nREPL error the full stack trace is appended to the Conjure log buffer
+(with `; (err) ` prefixes) and stored for `:ClaraExplorerLastError` (with
+source-bearing requests redacted); `:ClaraExplorerTransportStatus` opens the
+effective transport plus the explorer-server probe result in a scratch buffer.
+Plain stderr output (e.g. the INFO logs `client/navigate` writes) is not
+treated as a navigation error, so it cannot swallow the `value` message that
+follows.
 
 ```bash
 cd editor/neovim

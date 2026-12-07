@@ -105,24 +105,27 @@ one does; otherwise in the most recent other window.
 `RET` asks the REPL the view was opened from, never the session of whatever
 buffer the target window shows. It locates the production in this order:
 
-1. The loaded var's `info` (file and line), whether or not the node says
-   `:var? true`. This reaches a namespace loaded from a checkout outside the
-   classpath, such as another repo linked to the session with sesman, where
-   `cider/ns-path` has no answer.
-2. The namespace's classpath resource, searched for the `defrule`/`defquery`
-   form.
+1. The loaded var's `info` (file), whether or not the node says `:var? true`.
+   This reaches a namespace loaded from a checkout outside the classpath, such
+   as another repo linked to the session with sesman, where `cider/ns-path` has
+   no answer.
+2. The namespace's classpath resource (`cider/ns-path`).
 3. An already-open buffer whose `ns` form names the namespace.
-4. The namespace's file under `clara-explorer-source-roots`, found from the
-   name alone: any file at any depth whose path ends in `<ns path>.clj` (or
-   `.cljc`). The ns path is the name munged as Clojure does (dots to `/`, dashes
-   to `_`), and the file is used only when its own `ns` form names the
-   namespace. Shallower matches are tried first. The walk skips dot-directories
-   and the names in `clara-explorer-source-roots-skip-directories` (default
-   `node_modules`, `target`, `out`), because a compiled copy of a `.cljc` file
-   carries the same `ns` form as its source.
+4. The namespace's file under `clara-explorer-source-roots`, delegated to the
+   shared Clojure `locate-production` operation (`--locate-production` under bb
+   or `client/locate-production` over nREPL): walks any depth for
+   `<munged-ns>.clj`/`.cljc`, skips dot-directories, symlinked subdirectories,
+   and `clara-explorer-source-roots-skip-directories` (default `node_modules`,
+   `target`, `out`), validates the file's top-level `ns` form without opening
+   rejected candidates as buffers, and returns `{:file :line :column}` in one
+   call.
 
-Steps 2–4 search the file for the production's defining form (see _Production
-macros_ below), since only the REPL knows the line.
+Steps 1–3 (and any open modified buffer) position point through the shared
+Clojure `production-position` operation against the authoritative displayed
+buffer text (unsaved edits included), landing on the opening `(` at its exact
+code-point column — widening only when the target lies outside active
+narrowing. Nothing is displayed, selected, or pushed unless both the file and
+the production form are found.
 
 `clara-explorer-source-roots` defaults to `nil`, which means the parent
 directory of the connected REPL's project. With checkouts kept side by side,
@@ -195,14 +198,17 @@ you still use them:
 ```
 
 A listed macro must take the production name as its first argument, after any
-metadata. The list is used in two places:
+metadata. The table is sent as `:production-macros` request data to the shared
+Clojure operations and governs two things:
 
-- **Cursor context**: which enclosing form is the production at point. A query
-  has no RHS, so the kind matters.
-- **Jump search**: which form is searched for when the REPL cannot say where a
-  production is defined. Forms nested in a `let` or `do` are found too. A file
-  with no listed head for the name falls back to the name's first whole-symbol
-  occurrence, at the lowest precedence.
+- **Cursor context** (`navigation-context`): which enclosing form is the
+  production at point. A query has no RHS, so the kind matters.
+- **Target positioning** (`production-position` / `locate-production`): which
+  defining form a jump lands on (including forms nested in `let`, `do`, or
+  reader conditionals, while ignoring comments, strings, `#_` discards,
+  `(comment …)`, and quoted forms). Only actual production definitions match;
+  if none is present, the jump reports not-found without moving point or
+  pushing jump history.
 
 ## Jump history (evil, xref)
 

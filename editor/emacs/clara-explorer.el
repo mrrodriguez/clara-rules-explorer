@@ -23,6 +23,7 @@
 ;; against (`clara.explorer.server.ns-form').
 ;;
 ;; All semantics live in `clara.explorer.server.source-context`,
+;; `clara.explorer.server.source-locate`,
 ;; `clara.explorer.server.client/navigate`, and
 ;; `clara.explorer.server.client/fact-type-provenance` (Clojure); this file is
 ;; buffer/cursor adapter + transport + UX glue.  No machine-specific paths, home

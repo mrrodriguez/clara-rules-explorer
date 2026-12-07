@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–6 and 2b complete; step 7 is next**. This is a follow-up to
+Status: **complete — all steps (0–7 and 2b) done**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -22,7 +22,7 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 4 — migrate both editors and delete their structural parsers | **done — both editors run on shared `source-context`; Elisp/Lua structural walkers, tree-sitter finder, and `:ns-form` scanners deleted (§14.11)** |
 | 5 — shared production-position lookup | **done — `find-production-position` shared across JVM and bb, 32 target-position corpus cases, both editors migrated and old regex searchers deleted (§14.12)** |
 | 6 — optional source-root unification | **done — `clara.explorer.server.source-locate` shared across JVM and bb (`--locate-production`), both editors' filesystem walkers deleted (§14.13)** |
-| 7 — documentation and full verification | **pending — next** |
+| 7 — documentation and full verification | **done — shared and editor docs updated, benchmarks and full JVM/bb/Emacs/Neovim gates green (§14.14)** |
 
 The raw-token simplification in §12 is a separate follow-up, not a prerequisite for this plan.
 
@@ -926,6 +926,55 @@ Verification:
 
 Step 6 (optional source-root unification) or Step 7 (documentation and full verification) is next.
 
+### 14.14 Step 7 — documentation and full verification (done)
+
+Documentation updated to reflect the unified rewrite-clj CST architecture and deleted editor-local
+parsers/searchers/walkers:
+
+- `docs/explorer-editor-navigation.md`: documented the shared `source-parse` / `source-context` /
+  `source-locate` operations on both JVM (`client/*`) and babashka (`--source-context`,
+  `--production-position`, `--locate-production` over stdin), stdin/chunked transport and redaction,
+  exact code-point positioning on both transports, and the thinned editor boundary.
+- `docs/explorer-editor-navigation-emacs.md`: updated `RET` locate/position steps (shared
+  `locate-production` + `production-position` against live buffer text) and `clara-explorer-production-macros`
+  (removed the deleted whole-symbol regex fallback).
+- `docs/explorer-editor-navigation-neovim.md`: removed `nvim-treesitter` / `clojure` parser from
+  requirements and install snippet, removed deleted `structural.lua`, `token.lua`,
+  `structural_spec.lua`, and `token_spec.lua` from the architecture/testing sections, and documented
+  the shared `production-position` / `locate-production` flow and current 5-spec suite.
+- `editor/AGENTS.md`: updated the shared operation list and clarified that `--source-context`,
+  `--production-position`, and `--locate-production` exit before `bootstrap.bb` (requiring no
+  `add-deps` or `$HOME` writes).
+
+Final verification across all projects:
+
+- **Explorer (JVM & babashka):**
+  - `make test`: **643 tests, 4 601 assertions, 0 failures, 0 errors**
+  - `make test-source-context-bb`: **20 tests, 477 assertions, 0 failures, 0 errors**
+  - `make bb-smoke-test`: **21/21 bb-loaded namespaces ok**
+  - `make lint`: **0 errors, 0 warnings**
+  - `make reflection-check`: **passed (no warnings in project code)**
+  - `make format-check`: **all source files formatted correctly**
+- **Large-buffer benchmarks (`make bench-source-context` & `make bench-source-context-bb`):**
+
+  | Fixture | Size (bytes) | JVM median (min–max) | bb median (min–max) | OK |
+  | --- | ---: | ---: | ---: | --- |
+  | `realistic-10k` | 534 184 | 23.44 ms (22.15–27.93) | 38.51 ms (26.49–58.43) | yes |
+  | `multibyte-10k` | 534 264 | 21.87 ms (21.17–28.31) | 33.47 ms (26.73–53.15) | yes |
+  | `argv-stress` | 2 000 598 | 19.28 ms (19.23–19.60) | 27.00 ms (26.52–42.26) | yes |
+
+- **Emacs (`editor/emacs/`):**
+  - `make test-tier1`: **101 tests, 91 passed, 0 unexpected, 10 Tier-2 skipped**
+  - `make test` (Tier 2 Eldev): **101 tests, 101 passed, 0 skipped, 0 unexpected**
+  - `make check-elisp`: **passed (0 byte-compile diagnostics)**
+- **Neovim (`editor/neovim/`):**
+  - `mise exec -- make check`: `stylua --check` passed, `selene` **0 errors / 0 warnings**, plenary
+    suite **221 tests passing** (21 `edn_spec`, 46 `transport_spec`, 35 `provenance_spec`, 81
+    `bb_transport_spec`, 38 `jump_spec`), 0 failed, 0 errors.
+
+All completion criteria in §13 are satisfied. The optional follow-up in §12 (sending raw tokens end
+to end and retiring `editor-resolve-form.clj`) remains a separate future slice.
+
 ### 14.13 Step 6 — shared source-root unification (done)
 
 Landed:
@@ -990,3 +1039,52 @@ Verification:
   221 tests across 5 spec files, 0 failures, 0 errors).
 
 Step 7 (documentation and full verification) is next.
+
+### 14.14 Step 7 — documentation and full verification (done)
+
+Documentation updated to reflect the unified rewrite-clj CST architecture and deleted editor-local
+parsers/searchers/walkers:
+
+- `docs/explorer-editor-navigation.md`: documented the shared `source-parse` / `source-context` /
+  `source-locate` operations on both JVM (`client/*`) and babashka (`--source-context`,
+  `--production-position`, `--locate-production` over stdin), stdin/chunked transport and redaction,
+  exact code-point positioning on both transports, and the thinned editor boundary.
+- `docs/explorer-editor-navigation-emacs.md`: updated `RET` locate/position steps (shared
+  `locate-production` + `production-position` against live buffer text) and `clara-explorer-production-macros`
+  (removed the deleted whole-symbol regex fallback).
+- `docs/explorer-editor-navigation-neovim.md`: removed `nvim-treesitter` / `clojure` parser from
+  requirements and install snippet, removed deleted `structural.lua`, `token.lua`,
+  `structural_spec.lua`, and `token_spec.lua` from the architecture/testing sections, and documented
+  the shared `production-position` / `locate-production` flow and current 5-spec suite.
+- `editor/AGENTS.md`: updated the shared operation list and clarified that `--source-context`,
+  `--production-position`, and `--locate-production` exit before `bootstrap.bb` (requiring no
+  `add-deps` or `$HOME` writes).
+
+Final verification across all projects:
+
+- **Explorer (JVM & babashka):**
+  - `make test`: **643 tests, 4 601 assertions, 0 failures, 0 errors**
+  - `make test-source-context-bb`: **20 tests, 477 assertions, 0 failures, 0 errors**
+  - `make bb-smoke-test`: **21/21 bb-loaded namespaces ok**
+  - `make lint`: **0 errors, 0 warnings**
+  - `make reflection-check`: **passed (no warnings in project code)**
+  - `make format-check`: **all source files formatted correctly**
+- **Large-buffer benchmarks (`make bench-source-context` & `make bench-source-context-bb`):**
+
+  | Fixture | Size (bytes) | JVM median (min–max) | bb median (min–max) | OK |
+  | --- | ---: | ---: | ---: | --- |
+  | `realistic-10k` | 534 184 | 23.44 ms (22.15–27.93) | 38.51 ms (26.49–58.43) | yes |
+  | `multibyte-10k` | 534 264 | 21.87 ms (21.17–28.31) | 33.47 ms (26.73–53.15) | yes |
+  | `argv-stress` | 2 000 598 | 19.28 ms (19.23–19.60) | 27.00 ms (26.52–42.26) | yes |
+
+- **Emacs (`editor/emacs/`):**
+  - `make test-tier1`: **101 tests, 91 passed, 0 unexpected, 10 Tier-2 skipped**
+  - `make test` (Tier 2 Eldev): **101 tests, 101 passed, 0 skipped, 0 unexpected**
+  - `make check-elisp`: **passed (0 byte-compile diagnostics)**
+- **Neovim (`editor/neovim/`):**
+  - `mise exec -- make check`: `stylua --check` passed, `selene` **0 errors / 0 warnings**, plenary
+    suite **221 tests passing** (21 `edn_spec`, 46 `transport_spec`, 35 `provenance_spec`, 81
+    `bb_transport_spec`, 38 `jump_spec`), 0 failed, 0 errors.
+
+All completion criteria in §13 are satisfied. The optional follow-up in §12 (sending raw tokens end
+to end and retiring `editor-resolve-form.clj`) remains a separate future slice.

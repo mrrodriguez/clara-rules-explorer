@@ -1,9 +1,12 @@
 # Editor integrations
 
 Two editor clients speak the same EDN contract to the explorer: `navigate`
-(jump to producer/consumer) and `fact-type-provenance` (an expandable
-upstream/downstream reference tree). Each has its own `Makefile`, which is the
-authoritative source for its quality commands.
+(jump to producer/consumer), `fact-type-provenance` (an expandable
+upstream/downstream reference tree), `navigation-context` (cursor/source
+structure), `production-position` (opening form positioning in live buffer
+text), and `locate-production` (source-root walking + `ns`-form validation +
+positioning). Each has its own `Makefile`, which is the authoritative source
+for its quality commands.
 
 | Directory | Editor         | Language   | Tests                                  |
 | --------- | -------------- | ---------- | -------------------------------------- |
@@ -11,11 +14,14 @@ authoritative source for its quality commands.
 | `neovim/` | Neovim+Conjure | Lua        | `make test`                            |
 
 The shared Clojure-side contract lives in
-`explorer/src/clara/explorer/server/navigate.clj` (the pure bodies) and
-`explorer/src/clara/explorer/server/schema.clj` (the shapes). Neither client
-needs a REPL when the transport is babashka: both shell out to
-`bin/editor-client.bb` over the persisted artifacts and send the buffer's `ns`
-form text as `:ns-form` for token resolution
+`explorer/src/clara/explorer/server/navigate.clj`, `source_parse.clj`,
+`source_context.clj`, `source_locate.clj`, and `schema.clj` (all bb-loaded and
+tested on both JVM and babashka via `make test` and
+`make test-source-context-bb`). Neither client needs a REPL when the transport
+is babashka: both shell out to `bin/editor-client.bb` (using stdin for
+`--source-context`, `--production-position`, and `--locate-production`, and
+arguments for artifact navigation / `--provenance` / `--list-units`) and send
+the `:ns-form` returned by `--source-context` for static token resolution
 (`clara.explorer.server.ns-form`). A connected REPL stays primary — the editor
 resolves the token first and the backend ignores `:ns-form` when it is already
 qualified — and a transport forced to `nrepl` refuses offline instead of
@@ -77,13 +83,17 @@ release.
 
 ## Babashka sandbox note
 
-Every bb entry point (`bin/editor-client.bb`, `bin/bb-shared-smoke-test.bb`) loads
-`bin/bootstrap.bb`, which calls `babashka.deps/add-deps` to put the
+The pure/filesystem source flags in `bin/editor-client.bb` (`--source-context`,
+`--production-position`, `--locate-production`) exit **before** loading
+`bin/bootstrap.bb`, so they need no `add-deps` and no writes under `$HOME`.
+The artifact-reading entry points (unflagged navigate, `--provenance`,
+`--list-units`), `bin/bb-shared-smoke-test.bb`, and `bin/source-context-test.bb`
+load `bin/bootstrap.bb`, which calls `babashka.deps/add-deps` to put the
 `prismatic/schema` version from `explorer/deps.edn` on the classpath and records
 the resolved basis under the tools.deps cache (`~/.clojure/.cpcache`). In a
-sandbox that denies writes there, `make bb-smoke-test` and the editor's `bb`
-transport fail with `java.io.IOException: Operation not permitted` from
-`add-deps`. That is an environment restriction, not a code defect.
+sandbox that denies writes there, those commands fail with
+`java.io.IOException: Operation not permitted` from `add-deps`. That is an
+environment restriction, not a code defect.
 
 A `BABASHKA_CLASSPATH` override does **not** help: `bootstrap.bb` calls
 `add-deps` unconditionally, so the classpath never gets a chance to matter.
