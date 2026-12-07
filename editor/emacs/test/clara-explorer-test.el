@@ -532,8 +532,6 @@ moves point, or pushes jump history."
                    (test--make-ctx-hash :caller-ns "test"
                                         :ns-form "(ns test)"
                                         :token "->LoanApplication")))
-                ((symbol-function 'clara-explorer--resolve-token)
-                 (lambda (_t _ns _c) nil))
                 ((symbol-function 'clara-explorer--eval-edn)
                  (lambda (code _conn &optional _redact)
                    (setq code-seen code)
@@ -604,97 +602,26 @@ moves point, or pushes jump history."
       (should (= (length (if (vectorp targets) (append targets nil) targets)) 2)))))
 
 ;; ---------------------------------------------------------------------------
-;; Editor-side token resolution (resolve-before-send)
+;; Raw token passthrough (backend resolves tokens directly)
 ;; ---------------------------------------------------------------------------
 
-(ert-deftest resolve-form-embeds-caller-ns-and-token ()
-  (let ((code (clara-explorer--resolve-form "my.ns" "Doc.")))
-    (should (string-match-p (regexp-quote "(symbol \"my.ns\")") code))
-    (should (string-match-p (regexp-quote "(read-string token-text)") code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-escapes-token-text ()
-  (let ((code (clara-explorer--resolve-form "ns" "a\"b\\c")))
-    ;; still one string literal at the read site: nothing leaks out of it
-    (should (string-match-p "read-string" code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-matches-canonical-template ()
-  "Guard against drift from `clara.explorer.server.editor.tokens/editor-token-resolve-form`: the
-   canonical template's shape markers must all be present."
-  (let ((code (clara-explorer--resolve-form "ns" "tok")))
-    (dolist (frag '("(find-ns ns-sym)"
-                    "(auto-keyword? token-text)"
-                    "(String/.endsWith n"
-                    "(Class/.getName v)"
-                    "(ns-resolve the-ns target)"
-                    "(keyword? form) (str form)"
-                    "(nil? form) nil"
-                    "(or (vector? form) (map? form)) (pr-str form)"))
-      (should (string-match-p (regexp-quote frag) code)))))
-
-;; `parseedn-read-str' is autoloaded (never stubbed by test-helper), so tests
-;; driving `--resolve-token' past the transport stub it with the same
-;; `read-from-string' semantics.  Values here are string/nil literals only.
-(defmacro test--with-stubbed-transport (eval-fn &rest body)
-  "Run BODY with the nREPL transport and scalar EDN parsing stubbed.
-EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
-  (declare (indent 1))
-  `(cl-letf (((symbol-function 'cider-nrepl-sync-request:eval) ,eval-fn)
-             ((symbol-function 'nrepl-dict-get)
-              (lambda (dict key) (cdr (assoc key dict))))
-             ((symbol-function 'parseedn-read-str)
-              (lambda (s) (car (read-from-string s)))))
-     ,@body))
-
-(ert-deftest resolve-token-returns-fq-on-value ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "\"fq.Name\"")))
-    (should (equal (clara-explorer--resolve-token "Doc" "my.ns" 'conn) "fq.Name"))))
-
-(ert-deftest resolve-token-nil-falls-back ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "nil")))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
-             (lambda (_code _conn) '(("ex" . "boom"))))
-            ((symbol-function 'nrepl-dict-get)
-             (lambda (dict key) (cdr (assoc key dict)))))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (should (null (clara-explorer--resolve-token nil "my.ns" 'conn))))
-
-(ert-deftest navigate-sends-resolved-token ()
+(ert-deftest navigate-sends-raw-token-with-caller-ns-and-ns-form ()
   (let (captured)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (&rest _) (error "must not pre-resolve token over nREPL")))
               ((symbol-function 'clara-explorer--context)
                (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
                                                :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
               ((symbol-function 'clara-explorer--eval-edn)
                (lambda (code _conn &optional _redact) (setq captured code) nil))
               ((symbol-function 'message) (lambda (&rest _) nil))
               (clara-explorer-transport 'nrepl))
       (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured))
-      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured)))))
-
-(ert-deftest navigate-falls-back-to-raw-token ()
-  (let (captured)
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-              ((symbol-function 'clara-explorer--context)
-               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
-                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) nil))
-              ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn &optional _redact) (setq captured code) nil))
-              ((symbol-function 'message) (lambda (&rest _) nil))
-              (clara-explorer-transport 'nrepl))
-      (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"Doc\"") captured)))))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured))
+      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured))
+      (should (string-match-p (regexp-quote ":ns-form \"(ns ns)\"") captured)))))
 
 ;; ---------------------------------------------------------------------------
 ;; babashka transport
@@ -844,8 +771,6 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
                  (setq ctx-transport transport)
                  (list :production "ns/rule" :kind :rule :side :lhs
                        :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
               ((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
               ((symbol-function 'clara-explorer--bb-eval)
                (lambda (_sel input)
@@ -856,7 +781,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               ((symbol-function 'message) (lambda (&rest _) nil)))
       (clara-explorer--navigate :lhs)
       (should (eq 'bb ctx-transport))
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-input)))))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-input)))))
 
 (ert-deftest navigate-auto-uses-nrepl-when-server ()
   "Auto transport with a running explorer server must use nREPL."
@@ -870,8 +795,6 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
                  (setq ctx-transport transport)
                  (list :production "ns/rule" :kind :rule :side :lhs
                        :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
               ((symbol-function 'clara-explorer--eval-edn)
                (lambda (code _conn &optional _redact) (setq captured-code code) nil))
               ((symbol-function 'clara-explorer--bb-eval)
@@ -879,7 +802,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               ((symbol-function 'message) (lambda (&rest _) nil)))
       (clara-explorer--navigate :lhs)
       (should (eq 'nrepl ctx-transport))
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-code)))))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-code)))))
 
 (ert-deftest navigate-dispatches-to-bb ()
   (let (captured-sel captured-input)
@@ -888,8 +811,6 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               ((symbol-function 'clara-explorer--context)
                (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
                                                :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
               ((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
               ((symbol-function 'clara-explorer--bb-eval)
                (lambda (sel input)
@@ -901,7 +822,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               (clara-explorer-transport 'bb))
       (clara-explorer--navigate :lhs)
       (should (equal captured-sel "{sel}"))
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-input))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-input))
       (should (string-match-p (regexp-quote ":production \"ns/rule\"") captured-input)))))
 
 (ert-deftest refresh-noop-in-bb-mode ()
@@ -956,7 +877,6 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               ((symbol-function 'clara-explorer--context)
                (lambda (&optional _t _c) (list :production "ns/q" :kind :query :side :lhs
                                                :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token) (lambda (_t _ns _c) "fq.Doc"))
               ((symbol-function 'clara-explorer--bb-eval) (lambda (&rest _) (setq sent 'bb-eval)))
               ((symbol-function 'clara-explorer--bb-run) (lambda (&rest _) (setq sent 'bb-run)))
               ((symbol-function 'clara-explorer--eval-edn) (lambda (&rest _) (setq sent 'nrepl))))
@@ -967,7 +887,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
         (should (equal (plist-get (plist-get query :input) :side) :lhs))
         (should (equal (plist-get (plist-get query :input) :caller-ns) "ns"))
         (should (equal (plist-get (plist-get query :input) :ns-form) "(ns ns)"))
-        (should (equal (plist-get (plist-get query :input) :token) "fq.Doc"))
+        (should (equal (plist-get (plist-get query :input) :token) "Doc"))
         (should (eq (plist-get (plist-get query :ctx) :kind) :query))
         (should (equal (plist-get query :conn) 'conn))))
     (should-not sent)))
@@ -985,8 +905,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
                                       :side :lhs
                                       :caller-ns "test"
                                       :ns-form "(ns test)"
-                                      :token "DocumentCheck")))
-              ((symbol-function 'clara-explorer--resolve-token) (lambda (_t _ns _c) nil)))
+                                      :token "DocumentCheck"))))
       (let ((query (clara-explorer--prepare-query)))
         (should query)
         (should (eq (plist-get (plist-get query :ctx) :kind) :query))
@@ -1953,9 +1872,7 @@ for the REPL fails loudly."
                                      :side :lhs
                                      :caller-ns "my.ns"
                                      :ns-form ,ns-form
-                                     :token "::thing")))
-             ((symbol-function 'clara-explorer--resolve-token)
-              (lambda (&rest _) (error "offline must not resolve over the REPL"))))
+                                     :token "::thing"))))
      ,@body))
 
 (ert-deftest prepare-query-offline-sends-the-raw-token-and-ns-form ()
@@ -2017,12 +1934,6 @@ for the REPL fails loudly."
                                         :caller-ns "my.ns"
                                         :ns-form "(ns my.ns)"
                                         :token "Doc")))
-                ((symbol-function 'clara-explorer--resolve-token)
-                 (lambda (tok ns conn)
-                   (should (equal "Doc" tok))
-                   (should (equal "my.ns" ns))
-                   (should (eq 'conn conn))
-                   "fq.Doc"))
                 ((symbol-function 'clara-explorer--eval-edn)
                  (lambda (code _conn &optional _redact)
                    (setq nav-code code)
@@ -2034,7 +1945,7 @@ for the REPL fails loudly."
         (clara-explorer-navigate-producer)
         (should nav-code)
         (should (string-match-p (regexp-quote ":production \"my.ns/r\"") nav-code))
-        (should (string-match-p (regexp-quote ":token \"fq.Doc\"") nav-code))
+        (should (string-match-p (regexp-quote ":token \"Doc\"") nav-code))
         (should (string-match-p (regexp-quote ":ns-form \"(ns my.ns)\"") nav-code))
         (clara-explorer-show-producer-provenance)
         (should (= 2 (length source-calls)))
@@ -2047,7 +1958,7 @@ for the REPL fails loudly."
           (should (eq :producer (cadr entry)))
           (should (equal "my.ns/r" (plist-get cursor-input :production)))
           (should (eq :lhs (plist-get cursor-input :side)))
-          (should (equal "fq.Doc" (plist-get cursor-input :token)))
+          (should (equal "Doc" (plist-get cursor-input :token)))
           (should (equal "(ns my.ns)" (plist-get cursor-input :ns-form))))))))
 
 (ert-deftest prepare-query-refuses-a-forced-nrepl-with-no-connection ()
@@ -2056,20 +1967,20 @@ for the REPL fails loudly."
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil)))
       (should-error (clara-explorer--prepare-query) :type 'user-error))))
 
-(ert-deftest prepare-query-connected-resolves-and-keeps-ns-form ()
-  "E4 — a connected REPL resolves the token and `:ns-form' rides along."
+(ert-deftest prepare-query-connected-sends-raw-token-and-ns-form ()
+  "E4 — a connected REPL sends the raw token and `:ns-form' without pre-resolution."
   (let ((clara-explorer-transport 'nrepl))
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (&rest _) (error "must not pre-resolve over nREPL")))
               ((symbol-function 'clara-explorer--context)
                (lambda (&optional _t _c) (list :production "my.ns/r" :kind :rule :side :lhs
-                                               :caller-ns "my.ns" :ns-form "(ns my.ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_token _ns _conn) "fq.Doc")))
+                                               :caller-ns "my.ns" :ns-form "(ns my.ns)" :token "Doc"))))
       (let ((query (clara-explorer--prepare-query)))
         (should (eq (plist-get query :transport) 'nrepl))
         (should (eq (plist-get query :conn) 'conn))
-        (should (equal (plist-get (plist-get query :input) :token) "fq.Doc"))
+        (should (equal (plist-get (plist-get query :input) :token) "Doc"))
         (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))))))
 
 (ert-deftest prepare-query-offline-real-bb-roundtrip-with-multibyte-and-local-keyword ()
@@ -2123,9 +2034,7 @@ for the REPL fails loudly."
                                         :side :lhs
                                         :caller-ns "my.ns"
                                         :ns-form "(ns my.ns)"
-                                        :token "::thing")))
-                ((symbol-function 'clara-explorer--resolve-token)
-                 (lambda (&rest _) (error "must not resolve over nil conn"))))
+                                        :token "::thing"))))
         (let ((query (clara-explorer--prepare-query)))
           (should query)
           (should (eq (plist-get query :transport) 'bb))

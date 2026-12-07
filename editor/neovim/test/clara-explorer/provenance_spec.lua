@@ -734,24 +734,22 @@ describe("provenance view", function()
     }
     with_restore(conjure, "connected", function() return true end, function()
       with_restore(conjure, "navigation_context", function(_buf, _line, _col, cb) cb(ctx, nil, "nrepl") end, function()
-        with_restore(conjure, "resolve_token", function(opts) opts.on_resolved("fq.Doc") end, function()
-          with_restore(provenance, "open_root", function(input, _origin, opts)
-            captured = input
-            captured_opts = opts
-          end, function()
-            with_restore(
-              vim.api,
-              "nvim_win_get_cursor",
-              function() return { 1, 0 } end,
-              function() provenance.open("consumer") end
-            )
-          end)
+        with_restore(provenance, "open_root", function(input, _origin, opts)
+          captured = input
+          captured_opts = opts
+        end, function()
+          with_restore(
+            vim.api,
+            "nvim_win_get_cursor",
+            function() return { 1, 0 } end,
+            function() provenance.open("consumer") end
+          )
         end)
       end)
     end)
     assert.are.same("consumer", captured.direction)
     assert.are.same("cursor", captured.node.kind)
-    assert.are.same("fq.Doc", captured.node.input.token)
+    assert.are.same("Doc", captured.node.input.token)
     assert.are.same("lhs", captured.node.input.side)
     assert.are.same("ns/my-q", captured.node.input.production)
     assert.are.same("(ns ns)", captured.node.input.ns_form)

@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **in progress — steps 0–7, 2b, and review cleanup done; step 8 (§12 raw tokens end to end) open prior to closing out**. This is a follow-up to
+Status: **complete — all steps (0–8, 2b, and 7b review cleanup) done**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -24,9 +24,9 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 6 — optional source-root unification | **done — `clara.explorer.server.source-locate` shared across JVM and bb (`--locate-production`), both editors' filesystem walkers deleted (§14.13)** |
 | 7 — documentation and full verification | **done — shared and editor docs updated, benchmarks and full JVM/bb/Emacs/Neovim gates green (§14.14)** |
 | 7b — review cleanup (`server.editor.*`, `test/bin/`, `--navigation-context`) | **done — editor-only namespaces grouped under `clara.explorer.server.editor.*`, test/bench bb scripts moved to `explorer/test/bin/`, CLI flag & error aligned on `--navigation-context` (§14.15)** |
-| 8 — send raw tokens end to end (§12) | **open — required prior to closing out; prove Z/S/N/B parity and evaluate retiring `resolve-form.clj`** |
+| 8 — send raw tokens end to end (§12) | **done — editors send raw tokens directly with `:ns-form`; `resolve-form.clj`, editor symlinks, duplicated scanner, and pre-resolution round trips retired (§14.16)** |
 
-Step 8 (§12, sending raw tokens end to end and retiring `explorer/resources/clara/explorer/server/editor/resolve-form.clj` if parity holds) is an open item that must be completed before closing out this plan.
+All planned steps (including Step 8 / §12) are complete.
 
 ## 1. Problem and goal
 
@@ -420,7 +420,7 @@ mise exec -- make check
 Add real-editor/nREPL large-buffer smoke coverage manually if Tier 3 remains deferred. Record the
 10K-line and 2 MB measurements and any platform-specific limits in this file.
 
-## 12. Step 8 (open) — send raw tokens end to end
+## 12. Step 8 (done — §14.16) — send raw tokens end to end
 
 Open item required before closing out this plan: investigate removing
 `explorer/resources/clara/explorer/server/editor/resolve-form.clj` (and its editor symlinks) from
@@ -1139,3 +1139,40 @@ Verification:
   (Tier 2 Eldev: 101/101 passed, 0 skipped), `make check-elisp` (0 diagnostics).
 - **Neovim:** `mise exec -- make check` (`stylua --check` passed, `selene` 0 errors / 0 warnings,
   plenary suite passed across all 6 spec files, 0 failed / 0 errors).
+
+### 14.16 Step 8 — raw tokens end to end & retiring `resolve-form.clj` (done)
+
+Removed editor-side pre-resolution and the symlinked `resolve-form.clj` template so both editors
+always send raw tokens with `:caller-ns` and `:ns-form` directly:
+
+- **Deleted:**
+  - `explorer/resources/clara/explorer/server/editor/resolve-form.clj`,
+    `editor/emacs/editor-resolve-form.clj`, and
+    `editor/neovim/lua/clara-explorer/editor-resolve-form.clj`.
+  - `clara.explorer.server.editor.tokens/editor-token-resolve-form` and the separate
+    `clara.explorer.server.editor.token-scan-fixtures` parity fixture (its corpus now lives directly
+    in `clara.explorer.server.editor.tokens-test`).
+  - `clara-explorer--resolve-template-file`, `--load-resolve-template`, `--resolve-form-template`,
+    `--resolve-form`, and `--resolve-token` in `editor/emacs/clara-explorer.el`.
+  - `resolve_template`, `conjure.resolve_code`, and `conjure.resolve_token` in
+    `editor/neovim/lua/clara-explorer/conjure.lua`, plus the pre-resolve calls in `init.lua` and
+    `provenance.lua`.
+- **Backend alignment & caching:**
+  - `clara.explorer.server.editor.client/resolve-token-type` now prints non-keyword/string/symbol
+    forms (tuples/maps) via `pr-str`, matching `ns-form` and `serialize/resolve-type`, and
+    `client-test` pins raw-token resolution + navigate parity directly without `resolve-form.clj`.
+  - `clara.explorer.server.editor.ns-form/->static-runtime` now holds the parsed `ns-form` in a
+    `delay` and memoizes per-token state on the runtime instance, so callers querying both
+    `:resolve-token` / `:resolve-token-candidates` and `:token->fq-sym` for the same token avoid
+    re-parsing `ns-form`, re-scanning callsites, and re-creating sentinel namespaces.
+- **Docs updated:** `AGENTS.md`, `editor/AGENTS.md`, `docs/explorer-editor-navigation.md`, and this
+  progress doc.
+- **Verification:**
+  - **Explorer:** `make test` (640 tests, 4 557 assertions, 0 failures), `make lint` (0 errors,
+    0 warnings), `make reflection-check` (passed, 156 namespaces), `make format-check` (passed),
+    `make test-editor-bb` (20 tests, 468 assertions, 0 failures), `make bb-smoke-test` (21/21
+    bb-loaded namespaces ok).
+  - **Emacs:** `make test-tier1` (95 tests, 85 passed, 10 Tier-2 skipped, 0 unexpected), `make test`
+    (Tier 2 Eldev: 95/95 passed, 0 skipped), `make check-elisp` (0 diagnostics).
+  - **Neovim:** `mise exec -- make check` (`stylua --check` passed, `selene` 0 errors / 0 warnings,
+    plenary suite passed across all 6 spec files, 0 failed / 0 errors).

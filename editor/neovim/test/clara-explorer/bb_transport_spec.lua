@@ -632,21 +632,19 @@ describe("init.navigate bb dispatch", function()
                 "navigation_context",
                 function(_buf, _line, _col, cb) cb(ctx, nil, "bb") end,
                 function()
-                  with_restore(conjure, "resolve_token", overrides.resolve_token, function()
-                    with_restore(
-                      conjure,
-                      "eval_edn",
-                      function() error("nREPL must not be used in bb mode") end,
-                      function()
-                        with_restore(
-                          conjure,
-                          "bb_selection",
-                          overrides.bb_selection,
-                          function() with_restore(conjure, "bb_eval", overrides.bb_eval, fn) end
-                        )
-                      end
-                    )
-                  end)
+                  with_restore(
+                    conjure,
+                    "eval_edn",
+                    function() error("nREPL must not be used in bb mode") end,
+                    function()
+                      with_restore(
+                        conjure,
+                        "bb_selection",
+                        overrides.bb_selection,
+                        function() with_restore(conjure, "bb_eval", overrides.bb_eval, fn) end
+                      )
+                    end
+                  )
                 end
               )
             end)
@@ -656,36 +654,24 @@ describe("init.navigate bb dispatch", function()
     )
   end
 
-  it("sends the resolved token over bb with the selection", function()
+  it("sends the raw token and :ns-form over bb with the selection", function()
     local seen_sel, seen_input
     with_bb_nav_env({
-      resolve_token = function(o) o.on_resolved("fq.Doc") end,
       bb_selection = function(cb) cb("{sel}") end,
       bb_eval = function(sel, input)
         seen_sel, seen_input = sel, input
       end,
     }, function() init.navigate("lhs") end)
     assert.are.same("{sel}", seen_sel)
-    assert.truthy(seen_input:find(':token "fq.Doc"', 1, true))
+    assert.truthy(seen_input:find(':token "Doc"', 1, true))
     assert.truthy(seen_input:find(':production "ns/rule"', 1, true))
     assert.truthy(seen_input:find(':caller-ns "ns"', 1, true))
     assert.truthy(seen_input:find(':ns-form "(ns ns)"', 1, true))
   end)
 
-  it("falls back to the raw token when resolution fails", function()
-    local seen_input
-    with_bb_nav_env({
-      resolve_token = function(o) o.on_resolved(nil) end,
-      bb_selection = function(cb) cb("{sel}") end,
-      bb_eval = function(_sel, input) seen_input = input end,
-    }, function() init.navigate("lhs") end)
-    assert.truthy(seen_input:find(':token "Doc"', 1, true))
-  end)
-
   it("passes the source buffer to the result handler so an offline jump can locate the file", function()
     local captured
     with_bb_nav_env({
-      resolve_token = function(o) o.on_resolved("fq.Doc") end,
       bb_selection = function(cb) cb("{sel}") end,
       bb_eval = function(_sel, _input, cb)
         cb({ direction = "producer", type = "T", targets = { { name = "a/b" } } }, nil)
@@ -705,7 +691,6 @@ describe("init.navigate bb dispatch", function()
   it("relays a decoded :error result", function()
     local notified
     with_bb_nav_env({
-      resolve_token = function(o) o.on_resolved("fq.Doc") end,
       bb_selection = function(cb) cb("{sel}") end,
       bb_eval = function(_sel, _input, cb) cb({ error = "no fact type found under cursor" }, nil) end,
     }, function()
@@ -735,21 +720,14 @@ describe("init.navigate offline (no Conjure session)", function()
               "navigation_context",
               function(_buf, _line, _col, cb) cb(ctx, nil, "bb") end,
               function()
-                with_restore(
-                  conjure,
-                  "resolve_token",
-                  function() error("offline must not resolve the token") end,
-                  function()
-                    with_restore(conjure, "eval_edn", function() error("offline must not use nREPL") end, function()
-                      with_restore(
-                        conjure,
-                        "bb_selection",
-                        function(cb) cb("{sel}") end,
-                        function() with_restore(conjure, "bb_eval", bb_eval, fn) end
-                      )
-                    end)
-                  end
-                )
+                with_restore(conjure, "eval_edn", function() error("offline must not use nREPL") end, function()
+                  with_restore(
+                    conjure,
+                    "bb_selection",
+                    function(cb) cb("{sel}") end,
+                    function() with_restore(conjure, "bb_eval", bb_eval, fn) end
+                  )
+                end)
               end
             )
           end)
@@ -800,17 +778,10 @@ describe("provenance.open offline (no Conjure session)", function()
               "navigation_context",
               function(_buf, _line, _col, cb) cb(ctx, nil, "bb") end,
               function()
-                with_restore(
-                  conjure,
-                  "resolve_token",
-                  function() error("offline must not resolve the token") end,
-                  function()
-                    with_restore(provenance, "open_root", function(input, _origin, opts)
-                      seen = input
-                      seen_opts = opts
-                    end, function() provenance.open("producer") end)
-                  end
-                )
+                with_restore(provenance, "open_root", function(input, _origin, opts)
+                  seen = input
+                  seen_opts = opts
+                end, function() provenance.open("producer") end)
               end
             )
           end)

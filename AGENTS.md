@@ -126,5 +126,4 @@ When making changes that span both projects:
 2. Then update the UI to match, verifying with `make format check lint`.
 3. If the API contract changes, update `docs/explorer-graph-api.md`.
 4. For editor transport changes, verify both editor suites (see
-   [`editor/AGENTS.md`](editor/AGENTS.md)) and keep the shared
-   `explorer/resources/clara/explorer/server/editor/resolve-form.clj` in sync.
+   [`editor/AGENTS.md`](editor/AGENTS.md)).

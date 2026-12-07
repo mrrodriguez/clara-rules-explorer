@@ -147,56 +147,8 @@ local PROVENANCE_FORM = [[(do (require 'clara.explorer.server.editor.client)
 --- Build the nREPL form for a provenance input payload.
 function M.provenance_code(payload) return PROVENANCE_FORM:format(M.provenance_input(payload)) end
 
---- Directory of this module file, for locating the resolve template.
+--- Directory of this module file, for locating the bundled bb script.
 local this_dir = (debug.getinfo(1, "S").source:sub(2):match("^(.*/)") or "./")
-
---- Canonical resolve-form template text.
--- Read once at load; a missing file fails fast.
-local resolve_template = (function()
-  local template_path = this_dir .. "editor-resolve-form.clj"
-  local fh = io.open(template_path, "r")
-  if not fh then error("clara-explorer: resolve template not found at " .. template_path) end
-  local text = fh:read("*a")
-  fh:close()
-  return text
-end)()
-
---- Build the self-contained resolve form for CALLER_NS and TOKEN.
-function M.resolve_code(caller_ns, token)
-  return resolve_template:format(M.edn_string(caller_ns or ""), M.edn_string(token))
-end
-
---- Resolve TOKEN via one eval; call `opts.on_resolved(fq_or_nil)`. Any
--- transport or decode failure resolves to nil so the caller falls back to
--- the raw token. `opts` carries `caller_ns`, `token`, `bufnr`, `win`.
-function M.resolve_token(opts)
-  if not opts or not opts.token then
-    if opts and opts.on_resolved then opts.on_resolved(nil) end
-    return
-  end
-  M.debug_log("resolve-token caller-ns=" .. tostring(opts.caller_ns) .. " token=" .. tostring(opts.token))
-  M.eval_edn({
-    code = M.resolve_code(opts.caller_ns, opts.token),
-    bufnr = opts.bufnr,
-    win = opts.win,
-    origin_bufnr = opts.bufnr,
-    passive = true,
-    on_value = function(value)
-      local ok, decoded = pcall(edn.decode, value)
-      if ok and type(decoded) == "string" then
-        M.debug_log("resolve-token -> fq " .. tostring(decoded))
-        opts.on_resolved(decoded)
-      else
-        M.debug_log("resolve-token -> nil (value=" .. tostring(value) .. " ok=" .. tostring(ok) .. ")")
-        opts.on_resolved(nil)
-      end
-    end,
-    on_error = function()
-      M.debug_log("resolve-token -> error")
-      opts.on_resolved(nil)
-    end,
-  })
-end
 
 --- Concise summary of an nREPL stack-trace string (head + `Caused by:` line).
 function M.err_summary(err)

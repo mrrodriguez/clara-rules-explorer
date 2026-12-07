@@ -204,7 +204,7 @@
       (keyword? form) (str form)
       (string? form) (pr-str form)
       (symbol? form) (resolve-symbol-type caller-ns-sym form)
-      :else (str form))))
+      :else (pr-str form))))
 
 (defn- resolve-token
   "Resolves the raw token text to a kind-explicit type name string."

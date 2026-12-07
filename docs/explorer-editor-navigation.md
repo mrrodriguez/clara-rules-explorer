@@ -102,22 +102,21 @@ does not. Neither editor carries a local `ns`-form scanner for navigation.
 
 | No connection, transport … | Behaviour |
 | --- | --- |
-| `auto` (default), or `bb` | the command runs over babashka; no token resolution and no transport probe is attempted |
+| `auto` (default), or `bb` | the command runs over babashka; no transport probe is attempted |
 | `nrepl` (forced) | refused with a clear message — silently switching transports would hide a misconfiguration |
 
-Resolution order, the same in both editors:
+Both editors always send the raw `:token` alongside `:caller-ns` and `:ns-form`
+(no separate pre-resolution REPL eval). Resolution order on the backend:
 
-1. **Connected REPL** — the editor resolves the token over the REPL
-   (`editor-resolve-form.clj`) and sends it already qualified. This stays
-   primary: static resolution only fills what it could not.
-2. **Live JVM runtime** (nREPL transport only) — `ns-resolve` over the loaded
-   namespaces.
-3. **Static** (either runtime) — the buffer's `ns` form, when the steps above
-   produced nothing qualified. This also covers a namespace from another repo
-   that the JVM never loaded: no `find-ns`, but the `ns` form is right there.
-   A base answer is trusted only when it resolved something: a token qualified
-   by an alias from the `ns` form, or an answer that merely echoes the token
-   (babashka does that for syntax it cannot place), is resolved statically.
+1. **Live JVM runtime** (nREPL transport only) — `ns-resolve` and
+   `ctor/resolve-record-type` over the loaded namespaces. This stays primary:
+   static resolution only fills what it could not.
+2. **Static** (either runtime) — the buffer's `:ns-form`, when the step above
+   produced nothing qualified (always the case on `bb`, and also on the JVM for
+   a namespace from another repo that was never loaded). A base answer is
+   trusted only when it resolved something: a token qualified by an alias from
+   the `ns` form, or an answer that merely echoes the token (babashka does that
+   for syntax it cannot place), is resolved statically.
 
 What static resolution supports:
 

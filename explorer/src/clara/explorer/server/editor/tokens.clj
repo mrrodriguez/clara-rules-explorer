@@ -1,12 +1,11 @@
 (ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.tokens
   "Pure token helpers shared by the JVM editor client and the babashka editor client: kind-explicit
-  name checks, constructor-syntax normalization, the editor resolve-form builder, and
-  authored-callsite string matching.
+  name checks, auto-keyword scanning, constructor-syntax normalization, and authored-callsite
+  string matching.
 
    Live resolution (`ns-resolve`, record-constructor class-loading) is NOT here: each runtime
   resolves aliased and bare symbols its own way and calls these helpers with the resolved strings."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]))
+  (:require [clojure.string :as str]))
 
 (defn real-type-name?
   "True when a resolved name is a genuine type name (not the unresolved-symbol sentinel, and not
@@ -16,15 +15,9 @@
        (not (str/starts-with? name "symbol["))))
 
 (defn contains-auto-keyword?
-  "True when S contains an auto-resolved keyword (`::name` / `::alias/name`) outside string and
+  "True when `s` contains an auto-resolved keyword (`::name` / `::alias/name`) outside string and
   character literals. The `::` must start a token, so a `::` embedded in a longer token is not
-  reported.
-
-  This body is intentionally kept line-for-line with the copy inlined in
-  `explorer/resources/clara/explorer/server/editor/resolve-form.clj`, the template
-  `editor-token-resolve-form` fills. That template cannot require this
-  namespace because it is evaled on a REPL with no explorer on the classpath. The two copies are
-  pinned by a shared parity corpus in the tests."
+  reported."
   [s]
   (let [^String s (str s)
         n (.length s)
@@ -97,14 +90,3 @@
                          (subs n 5)
                          (subs n 2))]
         (symbol (str (str/replace ns-part "-" "_") "." class-name))))))
-
-(defn editor-token-resolve-form
-  "Builds the editor resolve form (as a string) for CALLER-NS and TOKEN by filling the canonical
-  resource template's slots with string literals, so arbitrary token text cannot break out of the
-  form. Evaluating the result over a repl yields an fq class/var name for resolvable symbols, the
-  `str` of keywords, the raw token text for any other readable form (the client normalizes those),
-  and nil when the token is unreadable — the editor falls back to the raw token then."
-  [caller-ns token]
-  (format (slurp (io/resource "clara/explorer/server/editor/resolve-form.clj"))
-          (pr-str (str caller-ns))
-          (pr-str (str token))))

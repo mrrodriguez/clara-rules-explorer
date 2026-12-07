@@ -15,7 +15,6 @@
             [clara.explorer.test.rules.loan-doc-rules]
             [clara.explorer.test.rules.loan-hierarchy-rules :as lhr]
             [clara.explorer.server.editor.tokens :as tokens]
-            [clara.explorer.server.editor.token-scan-fixtures :as scan-fixtures]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -283,15 +282,6 @@
                 "clara.explorer.test.rules.loan-app-rules/find-app-outcome"]
                (mapv :name (:targets result))))))))
 
-(defn- eval-editor-resolve
-  "Evals the editor resolve form for CALLER-NS + TOKEN as the editors would.
-  Binds `*ns*` explicitly: the suite evals `(ns …)` forms elsewhere (synth
-  round-trip), which re-root `*ns*`, and the template's unqualified
-  `read-string` must compile against a full clojure.core refer."
-  [caller-ns token]
-  (binding [*ns* (the-ns 'clara.explorer.server.editor.client-test)]
-    (eval (read-string (tokens/editor-token-resolve-form caller-ns token)))))
-
 (deftest test-read-token-refuses-auto-keywords-without-the-caller-namespace
   (let [unreadable @#'client/unreadable]
     (testing "a token carrying `::` is unreadable when the caller namespace is missing"
@@ -302,18 +292,6 @@
     (testing "with the caller namespace loaded, the tuple reads and expands"
       (is (= [:previous :clara.explorer.test.rules.loan-app-rules/thing]
              (#'client/read-token (symbol loan-app) "[:previous ::thing]"))))))
-
-(deftest test-editor-resolve-form-agrees-with-the-token-scanner
-  (doseq [{:keys [token auto?]} scan-fixtures/cases]
-    (is (= auto? (tokens/contains-auto-keyword? token))
-        (str "tokens scanner: " (pr-str token)))
-    (is (= (not auto?) (some? (eval-editor-resolve nil token)))
-        (str "resolve form with no caller ns: " (pr-str token)))))
-
-(deftest test-editor-resolve-form-resolves-aliased-auto-keywords
-  (is (= ":clara.explorer.test.rules.loan-app-facts/document-check"
-         (eval-editor-resolve "clara.explorer.test.rules.loan-doc-rules"
-                              "::laf/document-check"))))
 
 (deftest test-record-ctor-class-symbol
   (let [ns-sym 'clara.explorer.test.rules.loan-app-rules]
@@ -327,16 +305,21 @@
          (tokens/record-ctor-class-symbol
           'clara.explorer.test.rules.helpers/->fact))))
 
-(deftest test-editor-resolve-form
-  (testing "exact values mirror the JVM client"
+(deftest test-raw-token-resolution-and-navigate-parity
+  (testing "raw tokens resolve directly in the JVM client across classes, ctors, keywords, tuples, and maps"
     (doseq [[caller-ns token expected]
             [[loan-app "DocumentCheck"
               "clara.explorer.test.rules.loan_app_facts.DocumentCheck"]
              [loan-app "DocumentCheck."
               "clara.explorer.test.rules.loan_app_facts.DocumentCheck"]
-             [loan-app "NoSuchThingXYZ" "NoSuchThingXYZ"]
+             [loan-app "DocumentCheck/new"
+              "clara.explorer.test.rules.loan_app_facts.DocumentCheck"]
+             [loan-app "NoSuchThingXYZ" "symbol[NoSuchThingXYZ]"]
              [loan-app "\"a string\"" "\"a string\""]
              [loan-app "(((" nil]
+             ["clara.explorer.test.rules.loan-doc-rules"
+              "::laf/document-check"
+              ":clara.explorer.test.rules.loan-app-facts/document-check"]
              ["clara.explorer.test.rules.loan-hierarchy-rules"
               "::supporting-document"
               ":clara.explorer.test.rules.loan-hierarchy-rules/supporting-document"]
@@ -349,56 +332,29 @@
               "{:k :clara.explorer.test.rules.loan-app-rules/v}"]
              [loan-app "[:loan/status \"verified\"]"
               "[:loan/status \"verified\"]"]]]
-      (is (= expected (eval-editor-resolve caller-ns token))
+      (is (= expected (#'client/resolve-token (some-> caller-ns symbol) token))
           (str "token " (pr-str token)))))
-  (testing "fq results are fixpoints"
-    (doseq [[caller-ns token]
-            [[loan-app "map->ApplicationOutcome"]
-             [atr "laf/map->DocumentCheck"]]]
-      (let [once (eval-editor-resolve caller-ns token)]
-        (is (string? once) (str "token " (pr-str token)))
-        (is (= once (eval-editor-resolve caller-ns once))
-            (str "token " (pr-str token))))))
-  (testing "pre-resolution preserves navigate answers"
+  (testing "raw tokens answer identically to pre-qualified tokens through `client/navigate`"
     (register! combined-session combined-annotations)
-    (let [raw "laf/map->DocumentCheck"
-          resolved (eval-editor-resolve atr raw)]
-      (is (string? resolved))
-      (is (= (client/navigate {:production nil :caller-ns atr :token raw})
-             (client/navigate {:production nil :caller-ns atr :token resolved}))))
+    (is (= (client/navigate {:production nil
+                             :caller-ns atr
+                             :token "laf/map->DocumentCheck"})
+           (client/navigate {:production nil
+                             :caller-ns atr
+                             :token "clara.explorer.test.rules.loan-app-facts/map->DocumentCheck"})))
     (register! loan-app-session loan-app-annotations)
-    (doseq [{:keys [production side token]}
+    (doseq [{:keys [production side raw qualified]}
             [{:production (str loan-app "/app-outcome-approved?")
               :side :lhs
-              :token "DocumentCheck"}
+              :raw "DocumentCheck"
+              :qualified "clara.explorer.test.rules.loan_app_facts.DocumentCheck"}
              {:production (str loan-app "/app-outcome-approved?")
               :side :rhs
-              :token "map->ApplicationOutcome"}]]
-      (let [resolved (eval-editor-resolve loan-app token)]
-        (is (= (client/navigate {:production production :side side :token token})
-               (client/navigate {:production production :side side :token resolved}))
-            (str "token " (pr-str token)))))))
-
-(defn- repo-root
-  "Repo root, found by walking up from the JVM cwd while `explorer/` + `editor/`
-   are both absent. `make test` runs with cwd=explorer/."
-  []
-  (loop [dir (io/file (System/getProperty "user.dir"))]
-    (if (and (.exists (io/file dir "explorer")) (.exists (io/file dir "editor")))
-      dir
-      (if-let [parent (.getParentFile dir)]
-        (recur parent)
-        (throw (ex-info "repo root (explorer/+editor/) not found above user.dir" {}))))))
-
-(deftest test-editor-resolve-form-stays-in-sync
-  (let [root (repo-root)
-        canonical (slurp (io/file root "explorer/resources/clara/explorer/server/editor/resolve-form.clj"))
-        el (slurp (io/file root "editor/emacs/editor-resolve-form.clj"))
-        lua (slurp (io/file root "editor/neovim/lua/clara-explorer/editor-resolve-form.clj"))]
-    (is (= canonical el)
-        "emacs resolve template differs from the canonical resource")
-    (is (= canonical lua)
-        "neovim resolve template differs from the canonical resource")))
+              :raw "map->ApplicationOutcome"
+              :qualified "clara.explorer.test.rules.loan-app-rules/map->ApplicationOutcome"}]]
+      (is (= (client/navigate {:production production :side side :token raw})
+             (client/navigate {:production production :side side :token qualified}))
+          (str "token " (pr-str raw))))))
 
 (deftest test-get-production-source-var-metadata
   (is (true? (:var? (client/get-production-source

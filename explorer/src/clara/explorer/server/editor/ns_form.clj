@@ -125,6 +125,22 @@
 ;; Projecting the shared ns-form model
 ;; ---------------------------------------------------------------------------
 
+(defn- ->resolution-model*
+  "Projects a parsed `ns-form-reader/->ns-form-model` map onto the token-resolution model, falling
+  back to `caller-ns` when the form names none."
+  [model caller-ns]
+  (when model
+    {:ns-name (or (:ns-name model)
+                  (some-> caller-ns symbol))
+     :aliases (merge (:as-aliases model) (:aliases model))
+     :refers (:refers model)
+     :refer-all (:refer-all model)
+     :imports (into {}
+                    (map (fn [fq-class-sym]
+                           [(ns-form-reader/class-sym->simple-name fq-class-sym)
+                            fq-class-sym]))
+                    (:imports model))}))
+
 (defn- ->resolution-model
   "The `ns` form model projected onto token resolution, or nil when the text is missing,
   unreadable, or not an `ns` form.
@@ -137,17 +153,7 @@
   `:refer-all` entries keep their own `:exclude` and `:rename`: both apply per clause, and only
   that clause can say whether a local name reaches it."
   [ns-form-text caller-ns]
-  (when-let [model (ns-form-reader/->ns-form-model ns-form-text)]
-    {:ns-name (or (:ns-name model)
-                  (some-> caller-ns symbol))
-     :aliases (merge (:as-aliases model) (:aliases model))
-     :refers (:refers model)
-     :refer-all (:refer-all model)
-     :imports (into {}
-                    (map (fn [fq-class-sym]
-                           [(ns-form-reader/class-sym->simple-name fq-class-sym)
-                            fq-class-sym]))
-                    (:imports model))}))
+  (->resolution-model* (ns-form-reader/->ns-form-model ns-form-text) caller-ns))
 
 ;; ---------------------------------------------------------------------------
 ;; Resolution
@@ -406,12 +412,12 @@
   class that cannot exist), or `base` is the symbol's own text (no runtime resolves a symbol to its
   unqualified text, so the base did nothing — which is how a REPL-less transport echoes Java
   constructor syntax such as `Foo.`)."
-  [model token base]
+  [get-model token base]
   (let [form (when-not (tokens/contains-auto-keyword? token)
                (read-form token))]
     (and (symbol? form)
-         (or (alias-qualified-form? model form)
-             (= base token)))))
+         (or (= base token)
+             (alias-qualified-form? (get-model) form)))))
 
 (defn- ->token-state
   "The base runtime's answers for `token`, plus the static candidates that may replace or fill them.
@@ -419,17 +425,17 @@
   `:base-wins?` is true when the base answer already names a fact type (`resolved-answer?`) and is
   not untrusted (`untrusted-base-answer?`) — then no static work is done and the base answer
   stands. Otherwise `:candidates` holds the static candidates, possibly empty."
-  [base-runtime analysis ns-form-text caller-ns-sym token]
+  [base-runtime analysis parsed-ns-form-delay caller-ns-sym token]
   (let [base ((:resolve-token base-runtime) caller-ns-sym token)
-        model (->resolution-model ns-form-text caller-ns-sym)
+        model-delay (delay (->resolution-model* @parsed-ns-form-delay caller-ns-sym))
         base-wins? (and (resolved-answer? base)
-                        (not (untrusted-base-answer? model token base)))]
+                        (not (untrusted-base-answer? #(deref model-delay) token base)))]
     {:base base
      :base-fq-sym ((:token->fq-sym base-runtime) caller-ns-sym token)
      :base-wins? base-wins?
      :candidates (if base-wins?
                    []
-                   (->model-candidates analysis model token))}))
+                   (->model-candidates analysis @model-delay token))}))
 
 (defn ->static-runtime
   "Decorates `base-runtime` (a `clara.explorer.server.editor.schema/NavigateRuntime`) with static
@@ -442,10 +448,20 @@
   table) and one echoed unchanged by the base. Otherwise `:resolve-token` returns the first static
   candidate token and `:token->fq-sym` the first static fully-qualified symbol, falling back to the
   base answer when there is no candidate. `:resolve-token-candidates` exposes the whole static
-  set, which RHS resolution unions over an ambiguous `:refer :all` constructor."
+  set, which RHS resolution unions over an ambiguous `:refer :all` constructor.
+
+  The parsed `ns` form is held in a `delay` and per-token state is memoized on this runtime
+  instance, so callers that ask both `:resolve-token` / `:resolve-token-candidates` and
+  `:token->fq-sym` for the same token pay parsing and candidate lookup once."
   [base-runtime analysis ns-form]
-  (let [token-state (fn [caller-ns-sym token]
-                      (->token-state base-runtime analysis ns-form caller-ns-sym token))]
+  (let [parsed-ns-form-delay (delay (ns-form-reader/->ns-form-model ns-form))
+        token-state (memoize
+                     (fn [caller-ns-sym token]
+                       (->token-state base-runtime
+                                      analysis
+                                      parsed-ns-form-delay
+                                      caller-ns-sym
+                                      token)))]
     {:resolve-token
      (fn [caller-ns-sym token]
        (let [{:keys [base base-wins? candidates]} (token-state caller-ns-sym token)]

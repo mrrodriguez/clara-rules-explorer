@@ -364,72 +364,8 @@ describe("init.swap_session", function()
   end)
 end)
 
-describe("conjure.resolve_code", function()
-  it("embeds caller-ns and token as string literals", function()
-    local code = conjure.resolve_code("my.ns", "Doc.")
-    assert.truthy(code:find('(symbol "my.ns")', 1, true))
-    assert.truthy(code:find("(read-string token-text)", 1, true))
-  end)
-
-  it("escapes quotes in tokens", function()
-    local code = conjure.resolve_code("ns", 'a"b')
-    assert.truthy(code:find('\\"', 1, true))
-  end)
-
-  it("matches the canonical template shape", function()
-    local code = conjure.resolve_code("ns", "tok")
-    for _, frag in ipairs({
-      "(find-ns ns-sym)",
-      "(auto-keyword? token-text)",
-      "(String/.endsWith n",
-      "(Class/.getName v)",
-      "(ns-resolve the-ns target)",
-      "(keyword? form) (str form)",
-      "(nil? form) nil",
-      "(or (vector? form) (map? form)) (pr-str form)",
-    }) do
-      assert.truthy(code:find(frag, 1, true), "missing: " .. frag)
-    end
-  end)
-end)
-
-describe("conjure.resolve_token", function()
-  it("delivers the fq string on a value", function()
-    stub_eval(function(opts) opts["on-result"]('"fq.Doc"') end)
-    local got
-    conjure.resolve_token({
-      caller_ns = "ns",
-      token = "Doc",
-      on_resolved = function(fq) got = fq end,
-    })
-    assert.are.same("fq.Doc", got)
-  end)
-
-  it("falls back to nil on nil value", function()
-    stub_eval(function(opts) opts["on-result"]("nil") end)
-    local got = "sentinel"
-    conjure.resolve_token({
-      caller_ns = "ns",
-      token = "Doc",
-      on_resolved = function(fq) got = fq end,
-    })
-    assert.is_nil(got)
-  end)
-
-  it("falls back to nil on transport error", function()
-    stub_eval(function(opts) opts.cb({ err = "boom", ex = "ex" }) end)
-    local got = "sentinel"
-    conjure.resolve_token({
-      caller_ns = "ns",
-      token = "Doc",
-      on_resolved = function(fq) got = fq end,
-    })
-    assert.is_nil(got)
-  end)
-end)
-
-describe("init.navigate resolves before sending", function()
-  local function with_resolve_env(ctx, resolve_fn, eval_fn)
+describe("init.navigate sends raw tokens directly", function()
+  local function with_nav_env(ctx, eval_fn)
     with_restore(conjure, "connected", function() return true end, function()
       with_restore(vim.g, "clara_explorer_transport", "nrepl", function()
         with_restore(vim.api, "nvim_get_current_buf", function() return 1 end, function()
@@ -440,9 +376,7 @@ describe("init.navigate resolves before sending", function()
                 "navigation_context",
                 function(_buf, _line, _col, cb) cb(ctx, nil, "nrepl") end,
                 function()
-                  with_restore(conjure, "resolve_token", resolve_fn, function()
-                    with_restore(conjure, "eval_edn", eval_fn, function() init.navigate("lhs") end)
-                  end)
+                  with_restore(conjure, "eval_edn", eval_fn, function() init.navigate("lhs") end)
                 end
               )
             end)
@@ -461,23 +395,17 @@ describe("init.navigate resolves before sending", function()
     token = "Doc",
   }
 
-  it("sends the resolved token and keeps caller-ns and ns-form", function()
+  it("sends the raw token and keeps caller-ns and ns-form", function()
     local seen
-    with_resolve_env(ctx, function(o) o.on_resolved("fq.Doc") end, function(o) seen = o.code end)
-    assert.truthy(seen:find(':token "fq.Doc"', 1, true))
+    with_nav_env(ctx, function(o) seen = o.code end)
+    assert.truthy(seen:find(':token "Doc"', 1, true))
     assert.truthy(seen:find(':caller-ns "ns"', 1, true))
     assert.truthy(seen:find(':ns-form "(ns ns)"', 1, true))
   end)
 
-  it("falls back to the raw token when resolution fails", function()
-    local seen
-    with_resolve_env(ctx, function(o) o.on_resolved(nil) end, function(o) seen = o.code end)
-    assert.truthy(seen:find(':token "Doc"', 1, true))
-  end)
-
   it("marks the navigate eval passive (no Conjure log HUD)", function()
     local passive
-    with_resolve_env(ctx, function(o) o.on_resolved("fq.Doc") end, function(o) passive = o.passive end)
+    with_nav_env(ctx, function(o) passive = o.passive end)
     assert.is_true(passive)
   end)
 
@@ -511,8 +439,6 @@ describe("init.navigate resolves before sending", function()
                   opts["on-result"](
                     '{:production "my.ns/r" :kind :rule :side :lhs :caller-ns "my.ns" :ns-form "(ns my.ns)" :token "Doc"}'
                   )
-                elseif opts.code:find("ns-resolve", 1, true) then
-                  opts["on-result"]('"fq.Doc"')
                 elseif opts.code:find("client/navigate", 1, true) then
                   opts["on-result"]('{:direction :producer :type "fq.Doc" :targets []}')
                 end
@@ -525,15 +451,16 @@ describe("init.navigate resolves before sending", function()
       end)
     end)
 
-    assert.are.same(5, #eval_codes)
+    -- 3 evals total: navigation-context + navigate, then navigation-context (no pre-resolve round trip).
+    assert.are.same(3, #eval_codes)
     assert.truthy(eval_codes[1]:find(":cursor {:line 3 :column 21}", 1, true))
-    assert.truthy(eval_codes[3]:find(':token "fq.Doc"', 1, true))
-    assert.truthy(eval_codes[3]:find(':ns-form "(ns my.ns)"', 1, true))
+    assert.truthy(eval_codes[2]:find(':token "Doc"', 1, true))
+    assert.truthy(eval_codes[2]:find(':ns-form "(ns my.ns)"', 1, true))
     assert.are.same("my.ns", handled.caller_ns)
     assert.are.same("fq.Doc", handled.result.type)
     assert.are.same("my.ns/r", prov_input.node.input.production)
     assert.are.same("lhs", prov_input.node.input.side)
-    assert.are.same("fq.Doc", prov_input.node.input.token)
+    assert.are.same("Doc", prov_input.node.input.token)
     assert.are.same("(ns my.ns)", prov_input.node.input.ns_form)
     assert.are.same({ transport = "nrepl" }, prov_opts)
     vim.api.nvim_buf_delete(buf, { force = true })

@@ -34,12 +34,12 @@
 ;; `clara.explorer.server.editor.navigate/navigate` (or `.../fact-type-provenance`). This mirrors the
 ;; server's `:registry` mode, so the bb answer and the nREPL answer over the same selection agree.
 ;;
-;; Tokens need not arrive fully qualified: `clara.explorer.server.editor.navigate` decorates the bb
-;; runtime with static resolution when the input carries `:ns-form` (the buffer's `ns` form
-;; text), so `::kw`, `::alias/kw`, class, and record-constructor tokens resolve from that form
-;; here exactly as they do in the JVM client. A token the form cannot place still passes through
-;; as pure normalization + callsite string matching. Source locations are always `:var? false` —
-;; bb loads no rule namespaces.
+;; Tokens arrive raw from the editors alongside `:ns-form` (the buffer's `ns` form text):
+;; `clara.explorer.server.editor.navigate` decorates the bb runtime with static resolution when the
+;; input carries `:ns-form`, so `::kw`, `::alias/kw`, class, and record-constructor tokens resolve
+;; from that form here just as they do in the JVM client. Already-qualified tokens (and tokens the
+;; form cannot place) pass through via pure normalization + callsite string matching. Source
+;; locations are always `:var? false` — bb loads no rule namespaces.
 ;;
 ;; `--navigation-context`, `--production-position`, and `--locate-production` answer the shared
 ;; editor operations in `clara.explorer.server.editor.inspect` and
@@ -222,11 +222,10 @@
                                               selection dropped))})))))
 
 (defn- read-token
-  "The raw token text as one Clojure form, or nil when unreadable. Tokens arrive
-  already fq-resolved from the editor, so no caller-ns binding is needed. A token
-  that still contains an auto-resolved keyword (`::…`) is unresolvable here: bb
-  has no caller namespace to read it in, and reading it in bb's own namespace
-  would silently produce the wrong keyword."
+  "The raw token text as one Clojure form, or nil when unreadable. A token that still contains an
+  auto-resolved keyword (`::…`) is unresolvable in this base runtime: bb has no caller namespace to
+  read it in, and reading it in bb's own namespace would silently produce the wrong keyword. The
+  `:ns-form` static decorator fills those in."
   [token]
   (when-not (tokens/contains-auto-keyword? token)
     (binding [*read-eval* false]

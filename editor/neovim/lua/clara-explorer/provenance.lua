@@ -549,7 +549,6 @@ end
 function M.open(direction)
   if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()
-  local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
   conjure.navigation_context(bufnr, crow, ccol, function(ctx, err, transport)
     if err then
@@ -560,36 +559,23 @@ function M.open(direction)
       vim.notify("not on a fact type", vim.log.levels.INFO)
       return
     end
-    local function open_with(token)
-      local input = {
-        node = {
-          kind = "cursor",
-          input = {
-            production = ctx.production,
-            -- Structural side only: the traversal direction is `direction`.
-            side = ctx.side,
-            caller_ns = ctx.caller_ns,
-            token = token,
-            ns_form = ctx.ns_form,
-          },
+    local input = {
+      node = {
+        kind = "cursor",
+        input = {
+          production = ctx.production,
+          -- Structural side only: the traversal direction is `direction`.
+          side = ctx.side,
+          caller_ns = ctx.caller_ns,
+          token = ctx.token,
+          ns_form = ctx.ns_form,
         },
-        direction = direction,
-        depth = M.depth(),
-        ancestors = {},
-      }
-      M.open_root(input, bufnr, { transport = transport })
-    end
-    if not conjure.connected() then
-      open_with(ctx.token)
-      return
-    end
-    conjure.resolve_token({
-      caller_ns = ctx.caller_ns,
-      token = ctx.token,
-      bufnr = bufnr,
-      win = win,
-      on_resolved = function(fq) open_with(fq or ctx.token) end,
-    })
+      },
+      direction = direction,
+      depth = M.depth(),
+      ancestors = {},
+    }
+    M.open_root(input, bufnr, { transport = transport })
   end)
 end
 

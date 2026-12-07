@@ -8,8 +8,8 @@
   stays free of namespace resolution, class-loading, and var metadata.
   `clara.explorer.server.editor.client/navigate` and `clara.explorer.server.editor.client/fact-type-provenance`
   supply the JVM implementations (live `ns-resolve` over the editor's namespaces, source locations
-  from var metadata); the babashka client supplies fully-qualified-assuming ones with an
-  always-absent source."
+  from var metadata); the babashka client supplies a pure base runtime with an always-absent source,
+  and `->effective-runtime` decorates either one with static `:ns-form` resolution."
   (:require [clara.explorer.server.editor.ns-form :as ns-form]
             [clara.explorer.server.editor.schema :as schema]
             [clara.explorer.server.editor.tokens :as tokens]

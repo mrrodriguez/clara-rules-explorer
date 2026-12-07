@@ -338,3 +338,15 @@
   (let [runtime (ns-form/->static-runtime raw-runtime analysis ns-text)]
     (is (= "->Unknown" ((:resolve-token runtime) 'my-ns "->Unknown")))
     (is (= [] ((:resolve-token-candidates runtime) 'my-ns "->Unknown")))))
+
+(deftest static-runtime-caches-token-state-across-capabilities-test
+  (let [calls (atom 0)
+        counting-runtime (assoc raw-runtime
+                                :resolve-token (fn [_caller-ns token]
+                                                 (swap! calls inc)
+                                                 token))
+        runtime (ns-form/->static-runtime counting-runtime analysis ns-text)]
+    (is (= ["a.b.Document"] ((:resolve-token-candidates runtime) 'my-ns "->Document")))
+    (is (= 'a.b/->Document ((:token->fq-sym runtime) 'my-ns "->Document")))
+    (is (= "a.b.Document" ((:resolve-token runtime) 'my-ns "->Document")))
+    (is (= 1 @calls) "same [caller-ns token] computes token state only once")))

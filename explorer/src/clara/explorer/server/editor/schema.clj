@@ -48,11 +48,11 @@
 (s/defschema NavigateRuntime
   "Runtime-provided capabilities for `clara.explorer.server.editor.navigate`: resolution and source location, which differ
    per runtime. The JVM resolves aliased and bare symbols over the editor's live namespaces and
-   reads var metadata; the babashka client assumes editor-resolved fully-qualified tokens and
+   reads var metadata; the babashka base runtime handles already-qualified tokens directly and
    reports every source as absent.
 
    `clara.explorer.server.editor.ns-form/->static-runtime` decorates either one when the input carries
-   `:ns-form`, filling the tokens the base could not resolve from the buffer's `ns` form text.
+   `:ns-form`, resolving raw tokens from the buffer's `ns` form text whenever the base could not.
    `:resolve-token-candidates` is optional: a runtime that can answer with several candidates
    (an ambiguous `:refer :all` constructor) provides it, and RHS resolution then shows every
    match instead of the first."

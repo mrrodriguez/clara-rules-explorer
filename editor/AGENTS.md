@@ -22,17 +22,13 @@ client needs a REPL when the transport is babashka: both shell out to
 `--production-position`, and `--locate-production`, and arguments for artifact
 navigation / `--provenance` / `--list-units`) and send the `:ns-form` returned
 by `--navigation-context` for static token resolution
-(`clara.explorer.server.editor.ns-form`). A connected REPL stays primary — the editor
-resolves the token first and the backend ignores `:ns-form` when it is already
-qualified — and a transport forced to `nrepl` refuses offline instead of
-silently switching. See
+(`clara.explorer.server.editor.ns-form`). Editors always send the raw token and
+`:ns-form` directly (no editor-side pre-resolution eval): on `nrepl`, the JVM
+client's live `ns-resolve` stays primary and static resolution only fills in
+unloaded namespaces; on `bb`, static resolution handles raw tokens directly. A
+transport forced to `nrepl` refuses offline instead of silently switching. See
 [`docs/explorer-editor-navigation.md`](../docs/explorer-editor-navigation.md#offline-navigation-no-repl)
 for the resolution order and its support levels.
-
-The editor resolve-form template is a single source of truth at
-`explorer/resources/clara/explorer/server/editor/resolve-form.clj`, symlinked beside
-each editor transport. Never hand-edit a symlinked copy; edit the resource and
-keep every copy byte-identical (a JVM sync test enforces this).
 
 ## Emacs (`emacs/`)
 
@@ -71,15 +67,6 @@ make check         # format-check + lint + test
 
 `stylua`/`selene` are required for `format-check`/`lint`; if they are not
 installed, say so rather than skipping silently.
-
-## Working on the shared resolve form
-
-The editor resolve form is generated as a string by
-`clara.explorer.server.editor.tokens/editor-token-resolve-form`, which slurps the
-resource `clara/explorer/server/editor/resolve-form.clj`. The Emacs/Neovim copies
-are repo-relative symlinks into `explorer/resources/...`. A package/plugin build
-must materialize the symlinked file into the package-local directory before
-release.
 
 ## Babashka sandbox note
 

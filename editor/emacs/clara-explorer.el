@@ -682,46 +682,6 @@ effective transport).  `:caller-ns' and `:ns-form' come from the buffer's own
             (_ (error "clara-explorer: unknown operation %S" op)))
           input-edn))
 
-(defun clara-explorer--resolve-template-file ()
-  "Absolute path of the canonical resolve-form template shipped beside this
-file (a symlink to the `clara.explorer.server.editor.tokens` canonical text)."
-  (unless clara-explorer--directory
-    (error "clara-explorer: cannot locate resolve template (eval'd from a non-file buffer?)"))
-  (expand-file-name "editor-resolve-form.clj" clara-explorer--directory))
-
-(defun clara-explorer--load-resolve-template ()
-  "Read the canonical resolve-form template text."
-  (let ((file (clara-explorer--resolve-template-file)))
-    (unless (file-readable-p file)
-      (error "clara-explorer: resolve template not found at %s" file))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (buffer-string))))
-
-(defconst clara-explorer--resolve-form-template
-  (clara-explorer--load-resolve-template)
-  "Canonical resolve-form template. Same two `%s` slots: caller-ns, token.")
-
-(defun clara-explorer--resolve-form (caller-ns token)
-  "Build the self-contained resolve form for CALLER-NS and TOKEN."
-  (format clara-explorer--resolve-form-template
-          (clara-explorer--edn-value (or caller-ns ""))
-          (clara-explorer--edn-value token)))
-
-(defun clara-explorer--resolve-token (token caller-ns conn)
-  "Resolve TOKEN to fully-qualified form via a sync eval over CONN.
-   Returns the fq string, or nil when unresolvable/unreadable — the caller
-   falls back to the raw token."
-  (when token
-    (let* ((code (clara-explorer--resolve-form caller-ns token))
-           (resp (cider-nrepl-sync-request:eval code conn))
-           (val (and resp (nrepl-dict-get resp "value"))))
-      (when (stringp val)
-        (condition-case nil
-            (let ((parsed (parseedn-read-str val)))
-              (when (stringp parsed) parsed))
-          (error nil))))))
-
 (defun clara-explorer--direction-word (direction)
   "Human word for a NavigateResult direction keyword."
   (pcase direction
@@ -1056,18 +1016,19 @@ pushed once its source is found, so a failed jump leaves no jump entry."
        (clara-explorer--edn-get :targets result)))))
 
 (defun clara-explorer--prepare-query ()
-  "Gather the navigation context at point and resolve the token, without
-sending an operation.  Returns a plist (:input :ctx :transport :conn :origin),
-or nil after messaging why not.  `:input' carries the *structural* side at
-point; an operation that needs a traversal direction sets its own (see
+  "Gather the navigation context at point without sending a graph operation.
+Returns a plist (:input :ctx :transport :conn :origin), or nil after messaging
+why not.  `:input' carries the raw `:token', `:caller-ns', `:ns-form', and the
+*structural* `:side' at point; the backend resolves the token directly (live
+`ns-resolve` on nREPL, `:ns-form` static resolution on bb and unloaded
+namespaces).  An operation that needs a traversal direction sets its own (see
 `clara-explorer--navigate-input').  The transport is resolved at call time:
 `auto' picks nREPL when the connected CIDER session has a running explorer
 system, otherwise bb.
 
-With no connection, `auto' resolves to bb without probing, the command runs
-over the persisted artifacts, and the raw token is sent with `:ns-form' for the
-backend to resolve.  A transport forced to `nrepl' has nothing to talk to, so
-the command refuses instead of silently switching."
+With no connection, `auto' resolves to bb without probing and the command runs
+over the persisted artifacts.  A transport forced to `nrepl' has nothing to
+talk to, so the command refuses instead of silently switching."
   (let* ((connected (cider-connected-p))
          (conn (and connected (ignore-errors (cider-current-repl 'infer 'ensure))))
          (transport (clara-explorer--effective-transport conn)))
@@ -1085,12 +1046,11 @@ the command refuses instead of silently switching."
         (message "not on a fact type")
         nil)
        (t
-        (let* ((resolved (when conn (clara-explorer--resolve-token token caller-ns conn)))
-               (input (list :production (plist-get ctx :production)
-                            :side (plist-get ctx :side)
-                            :caller-ns caller-ns
-                            :ns-form (plist-get ctx :ns-form)
-                            :token (or resolved token))))
+        (let ((input (list :production (plist-get ctx :production)
+                           :side (plist-get ctx :side)
+                           :caller-ns caller-ns
+                           :ns-form (plist-get ctx :ns-form)
+                           :token token)))
           (list :input input :ctx ctx :transport transport :conn conn
                 :origin (current-buffer))))))))
 
