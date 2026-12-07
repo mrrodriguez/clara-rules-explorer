@@ -1,12 +1,14 @@
-(ns clara.explorer.server.editor-client-source-context-test
-  "`bin/editor-client.bb --source-context` over a real babashka process.
+(ns clara.explorer.server.editor-client-source-ops-test
+  "`bin/editor-client.bb` stdin source operations (`--source-context`, `--production-position`,
+   and `--locate-production`) over a real babashka process.
 
-  The shared operation is covered in-process on both runtimes; this namespace pins the transport
-  shell the editors actually spawn: one EDN request on stdin (never argv), a small EDN answer on
-  stdout, and a large payload reaching the same context. A source in argv is refused outright.
+   The shared operations are covered in-process on both runtimes; this namespace pins the transport
+   shell the editors actually spawn: one EDN request on stdin (never argv), a small EDN answer on
+   stdout, redacted failures, and large payloads reaching the same answer. A positional argument is
+   refused outright.
 
-  Skipped, loudly, when `bb` is not installed or the script moved: this is editor transport
-  tooling, and its absence should not fail a build."
+   Skipped, loudly, when `bb` is not installed or the script moved: this is editor transport
+   tooling, and its absence should not fail a build."
   (:require [clara.explorer.source-context.corpus :as corpus]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -24,13 +26,13 @@
                          (try (zero? (:exit (shell/sh "bb" "--version")))
                               (catch java.io.IOException _ false)))]
       (when-not available
-        (println "Skipping editor-client.bb --source-context tests: bb or script unavailable"))
+        (println "Skipping editor-client.bb source-op tests: bb or script unavailable"))
       available)))
 
-(defn- run-source-context
-  "Spawn `bb editor-client.bb --source-context`, feeding `request` on stdin."
-  [request]
-  (shell/sh "bb" (str editor-client-script) "--source-context" :in (pr-str request)))
+(defn- run-stdin-op
+  "Spawn `bb editor-client.bb <flag>`, feeding `request` on stdin."
+  [flag request]
+  (shell/sh "bb" (str editor-client-script) flag :in (pr-str request)))
 
 (defn- ->request [corpus-case]
   {:source (:source corpus-case)
@@ -46,7 +48,8 @@
                     :ns-form "(ns my.ns)"
                     :token "Application"}
           {:keys [exit out err]}
-          (run-source-context
+          (run-stdin-op
+           "--source-context"
            {:source (str "(ns my.ns)\n"
                          "(r/defrule foo\n"
                          "  [?x <- Application]\n"
@@ -59,7 +62,7 @@
 (deftest source-context-answers-a-10k-line-source-through-stdin
   (when (force runnable?)
     (let [fixture (get (corpus/->large-fixtures) :realistic-10k)
-          {:keys [exit out err]} (run-source-context (->request fixture))]
+          {:keys [exit out err]} (run-stdin-op "--source-context" (->request fixture))]
       (is (zero? exit) err)
       (is (= (:expected fixture) (edn/read-string out))))))
 
@@ -79,7 +82,7 @@
                                    :caller-ns "my.ns"
                                    :ns-form "(ns my.ns)"
                                    :token "Application"}})
-          {:keys [exit out err]} (run-source-context (->request corpus-case))]
+          {:keys [exit out err]} (run-stdin-op "--source-context" (->request corpus-case))]
       (is (zero? exit) err)
       (is (= (:expected corpus-case) (edn/read-string out))))))
 
@@ -87,29 +90,29 @@
   ;; ~2 MB would fail in a shell as an argument; on stdin it is a normal request.
   (when (force runnable?)
     (let [fixture (get (corpus/->large-fixtures) :argv-stress)
-          {:keys [exit out err]} (run-source-context (->request fixture))]
+          {:keys [exit out err]} (run-stdin-op "--source-context" (->request fixture))]
       (is (zero? exit) err)
       (is (= (:expected fixture) (edn/read-string out))))))
-
-(deftest source-context-refuses-source-in-argv
-  (when (force runnable?)
-    (let [{:keys [exit err]}
-          (shell/sh "bb" (str editor-client-script) "--source-context"
-                    "(r/defrule foo [Application] => 1)")]
-      (is (not (zero? exit)))
-      (is (re-find #"--source-context < request.edn" err)))))
 
 (deftest source-context-reports-an-invalid-cursor
   (when (force runnable?)
     (let [{:keys [exit out err]}
-          (run-source-context {:source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
-                               :cursor {:line 99 :column 1}
-                               :production-macros corpus/default-production-macros})]
+          (run-stdin-op "--source-context"
+                        {:source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
+                         :cursor {:line 99 :column 1}
+                         :production-macros corpus/default-production-macros})]
       (is (zero? exit) err)
       (is (= {:error :invalid-cursor} (edn/read-string out))))))
 
-(deftest source-context-rejects-malformed-or-non-map-stdin-without-leaking-it
+(deftest stdin-source-ops-refuse-positional-argv-and-malformed-stdin
   (when (force runnable?)
+    (testing "each stdin flag refuses positional arguments in argv"
+      (doseq [[flag arg] [["--source-context" "(r/defrule foo [Application] => 1)"]
+                          ["--production-position" "(r/defrule foo [A] => 1)"]
+                          ["--locate-production" "{:roots []}"]]]
+        (let [{:keys [exit err]} (shell/sh "bb" (str editor-client-script) flag arg)]
+          (is (not (zero? exit)) flag)
+          (is (re-find (re-pattern (format "%s < request\\.edn" flag)) err) flag))))
     (testing "malformed EDN fails non-zero and quotes neither input nor parser message"
       (let [marker "TOP-SECRET-SOURCE"
             {:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--source-context"
@@ -124,16 +127,12 @@
           (is (empty? out))
           (is (re-find #"one EDN map" err)))))))
 
-(defn- run-production-position
-  "Spawn `bb editor-client.bb --production-position`, feeding `request` on stdin."
-  [request]
-  (shell/sh "bb" (str editor-client-script) "--production-position" :in (pr-str request)))
-
 (deftest production-position-answers-through-stdin
   (when (force runnable?)
     (testing "finds a nested rule after multibyte text"
       (let [{:keys [exit out err]}
-            (run-production-position
+            (run-stdin-op
+             "--production-position"
              {:source "(ns my.ns)\n(let [s \"😀\"] (r/defrule foo [A] => 1))\n"
               :production "my.ns/foo"
               :production-macros corpus/default-production-macros})]
@@ -142,7 +141,8 @@
     (testing "finds a target in the 10K-line fixture"
       (let [fixture (get (corpus/->large-fixtures) :realistic-10k)
             {:keys [exit out err]}
-            (run-production-position
+            (run-stdin-op
+             "--production-position"
              {:source (:source fixture)
               :production "big.ns/rule-999"
               :production-macros corpus/default-production-macros})]
@@ -150,23 +150,13 @@
         (is (= {:line 9993 :column 1} (edn/read-string out)))))
     (testing "returns :not-found when absent"
       (let [{:keys [exit out err]}
-            (run-production-position
+            (run-stdin-op
+             "--production-position"
              {:source "(ns my.ns)\n(r/defrule other [A] => 1)"
               :production "my.ns/missing"
               :production-macros corpus/default-production-macros})]
         (is (zero? exit) err)
-        (is (= {:error :not-found} (edn/read-string out)))))
-    (testing "refuses positional arguments in argv"
-      (let [{:keys [exit err]}
-            (shell/sh "bb" (str editor-client-script) "--production-position"
-                      "(r/defrule foo [A] => 1)")]
-        (is (not (zero? exit)))
-        (is (re-find #"--production-position < request.edn" err))))))
-
-(defn- run-locate-production
-  "Spawn `bb editor-client.bb --locate-production`, feeding `request` on stdin."
-  [request]
-  (shell/sh "bb" (str editor-client-script) "--locate-production" :in (pr-str request)))
+        (is (= {:error :not-found} (edn/read-string out)))))))
 
 (deftest locate-production-answers-through-stdin
   (when (force runnable?)
@@ -177,7 +167,8 @@
         (spit file "(ns demo-ns.core)\n(let [x \"😀\"] (r/defrule foo [A] => 1))\n")
         (testing "locates the file and returns opening line and code-point column"
           (let [{:keys [exit out err]}
-                (run-locate-production
+                (run-stdin-op
+                 "--locate-production"
                  {:roots [(.getPath root)]
                   :production "demo-ns.core/foo"
                   :production-macros corpus/default-production-macros})]
@@ -186,7 +177,8 @@
                    (edn/read-string out)))))
         (testing "returns :file with :position-error when production is absent"
           (let [{:keys [exit out err]}
-                (run-locate-production
+                (run-stdin-op
+                 "--locate-production"
                  {:roots [(.getPath root)]
                   :production "demo-ns.core/missing"
                   :production-macros corpus/default-production-macros})]
@@ -195,16 +187,12 @@
                    (edn/read-string out)))))
         (testing "returns :not-found when no file declares the namespace"
           (let [{:keys [exit out err]}
-                (run-locate-production
+                (run-stdin-op
+                 "--locate-production"
                  {:roots [(.getPath root)]
                   :production "missing.ns/foo"})]
             (is (zero? exit) err)
             (is (= {:error :not-found} (edn/read-string out)))))
-        (testing "refuses positional arguments in argv"
-          (let [{:keys [exit err]}
-                (shell/sh "bb" (str editor-client-script) "--locate-production" "{:roots []}")]
-            (is (not (zero? exit)))
-            (is (re-find #"--locate-production < request.edn" err))))
         (finally
           (when (.exists root)
             (doseq [^java.io.File f (reverse (file-seq root))]

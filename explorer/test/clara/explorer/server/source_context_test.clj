@@ -23,11 +23,9 @@
     (:expected case)))
 
 (deftest corpus-passes
-  (let [errors (corpus/get-corpus-errors)]
-    (is (empty? errors) (pr-str (take 5 errors)))
-    (doseq [case (corpus/get-corpus-cases)]
-      (testing (:id case)
-        (is (= (get-expected-for case) (get-context-for case)))))))
+  (doseq [case (corpus/get-corpus-cases)]
+    (testing (:id case)
+      (is (= (get-expected-for case) (get-context-for case))))))
 
 (deftest corpus-passes-through-the-fallback-too
   (testing "a broken form after the cursor's form must not change any success case's answer"

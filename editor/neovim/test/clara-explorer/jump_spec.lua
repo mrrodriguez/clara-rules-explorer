@@ -103,7 +103,7 @@ describe("jump.ns_name_from_text", function()
 end)
 
 describe("jump.locate", function()
-  it("J1 trusts the loaded var's file and line off the classpath", function()
+  it("trusts the loaded var's file and line off the classpath", function()
     local dir = scratch("j1")
     local file = write_file(dir .. "/src/my/ns.clj", { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
     local location = locate(
@@ -113,7 +113,7 @@ describe("jump.locate", function()
     assert.are.same({ path = "file:" .. file, line = 2 }, location)
   end)
 
-  it("J2 passes the reported line through; show decides whether to trust it", function()
+  it("passes the reported line through; show decides whether to trust it", function()
     local dir = scratch("j2")
     local file = write_file(dir .. "/src/my/ns.clj", { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
     local location = locate(
@@ -193,7 +193,7 @@ describe("jump.locate", function()
     vim.api.nvim_buf_delete(origin, { force = true })
   end)
 
-  it("J3 uses an open buffer whose ns form names the namespace when the REPL fails", function()
+  it("uses an open buffer whose ns form names the namespace when the REPL fails", function()
     local dir = scratch("j3")
     local path = write_file(dir .. "/src/my/ns.clj", { "(ns my.ns)" })
     local buf = buffer_visiting(path, { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
@@ -212,7 +212,7 @@ describe("jump.locate", function()
     assert.are.same({ path = scratch("j3b") .. "/other.ns.clj" }, location)
   end)
 
-  it("J4 locates through real bb --locate-production, skipping build dirs and wrong ns", function()
+  it("locates through real bb --locate-production, skipping build dirs and wrong ns", function()
     if vim.fn.executable("bb") ~= 1 then
       pending("bb not on PATH")
       return
@@ -236,7 +236,7 @@ describe("jump.locate", function()
     end)
   end)
 
-  it("J4 forwards configured skip_directories (including empty {}) to locate_production", function()
+  it("forwards configured skip_directories (including empty {}) to locate_production", function()
     local root = scratch("j4-skip")
     local built = write_file(root .. "/repo/target/my/ns.clj", { "(ns my.ns)", "(r/defrule my-rule [A] => 1)" })
     local seen_skips = {}
@@ -257,7 +257,7 @@ describe("jump.locate", function()
     assert.are.same({}, seen_skips[2])
   end)
 
-  it("J6 reports the remedy and finds nothing", function()
+  it("reports the remedy and finds nothing", function()
     with_restore(vim.g, "clara_explorer_source_roots", { scratch("j6/empty") }, function()
       with_restore(
         conjure,
@@ -343,14 +343,14 @@ describe("jump.project_dir", function()
 end)
 
 describe("jump.source_roots", function()
-  it("J5 defaults to the parent of the REPL's project directory", function()
+  it("defaults to the parent of the REPL's project directory", function()
     with_restore(vim.g, "clara_explorer_source_roots", nil, function()
       assert.are.same({ "/a/b" }, jump.source_roots("/a/b/project"))
       assert.are.same({}, jump.source_roots(nil))
     end)
   end)
 
-  it("J5 a configured list replaces the default", function()
+  it("a configured list replaces the default", function()
     with_restore(
       vim.g,
       "clara_explorer_source_roots",
@@ -394,7 +394,7 @@ describe("jump.jump", function()
     assert.are.same("/repo/src/my/ns.clj", shown.path)
   end)
 
-  it("J6 notifies and shows nothing when the target cannot be located", function()
+  it("notifies and shows nothing when the target cannot be located", function()
     local notified, shown = nil, false
     with_restore(jump, "locate", function(_, _, cb) cb(nil, "cannot locate my.ns") end, function()
       with_restore(jump, "show", function() shown = true end, function()
@@ -428,7 +428,7 @@ describe("jump.show", function()
     with_restore(conjure, "production_position", function(_source, _production, cb) cb(pos, err, err_code) end, fn)
   end
 
-  it("J7 prefers the window already showing the file", function()
+  it("prefers the window already showing the file", function()
     local a, win_a = two_windows("j7")
     with_position({ line = 2, column = 1 }, nil, nil, function()
       with_restore(
@@ -514,7 +514,7 @@ describe("jump.show", function()
     vim.cmd("only")
   end)
 
-  it("J8 pushes the jump before changing windows", function()
+  it("pushes the jump before changing windows", function()
     local a, win_a = two_windows("j8")
     local origin = vim.api.nvim_get_current_win()
     local pushed_win
@@ -533,7 +533,7 @@ describe("jump.show", function()
     vim.cmd("only")
   end)
 
-  it("J9 refuses an unopenable located path before any side effect", function()
+  it("refuses an unopenable located path before any side effect", function()
     local dir = scratch("j9")
     local b = write_file(dir .. "/b.clj", { "(ns b)" })
     vim.cmd("only")

@@ -145,7 +145,7 @@ end)
 describe("provenance.request", function()
   local input = { node = { kind = "production", name = "x/alpha" }, direction = "producer", depth = 0, ancestors = {} }
 
-  it("P5 turns an {:error …} answer into a message node (nREPL)", function()
+  it("turns an {:error …} answer into a message node (nREPL)", function()
     with_restore(conjure, "with_transport", function(cb) cb("nrepl") end, function()
       with_restore(conjure, "eval_edn", function(opts) opts.on_value('{:error "no fact type found"}') end, function()
         local node
@@ -158,7 +158,7 @@ describe("provenance.request", function()
     end)
   end)
 
-  it("P5 renders a message row instead of hanging when a pinned REPL is gone", function()
+  it("renders a message row instead of hanging when a pinned REPL is gone", function()
     -- A view pins the transport it opened with; `auto` would fall back to bb.
     with_restore(conjure, "connected", function() return false end, function()
       local node
@@ -168,7 +168,7 @@ describe("provenance.request", function()
     end)
   end)
 
-  it("P5 turns a transport failure into a message node (bb exit)", function()
+  it("turns a transport failure into a message node (bb exit)", function()
     with_restore(conjure, "with_transport", function(cb) cb("bb") end, function()
       with_restore(conjure, "bb_selection", function(cb) cb('{:root "/r" :units []}') end, function()
         with_restore(
@@ -259,7 +259,7 @@ end)
 describe("provenance view", function()
   after_each(function() vim.cmd("silent! only") end)
 
-  it("P1 matches the shared cross-editor label fixture", function()
+  it("matches the shared cross-editor label fixture", function()
     local fixture = read_shared_label_fixture()
     open_with(fixture.response.node, {
       node = { kind = "cursor", input = { token = "ignored" } },
@@ -270,7 +270,7 @@ describe("provenance view", function()
     assert.are.same(fixture.rows, lines())
   end)
 
-  it("P1 renders the contract's labels without deriving short names", function()
+  it("renders the contract's labels without deriving short names", function()
     open_with(fact_type("java.lang.Object", "Object", {
       production("la/approved?", {}, {
         via = "insert",
@@ -298,14 +298,14 @@ describe("provenance view", function()
     assert.are.same(1, keyword_rows)
   end)
 
-  it("P1 prints no via suffix for a direct edge", function()
+  it("prints no via suffix for a direct edge", function()
     open_with(fact_type("T", "T", {
       production("x/direct", {}, { via = "insert", ["bridge?"] = false, matches = { { name = "T", short = "T" } } }),
     }))
     assert.is_false(any_row_contains("via T"))
   end)
 
-  it("P1 labels consumer leaves, retract edges, and seen rows", function()
+  it("labels consumer leaves, retract edges, and seen rows", function()
     open_with(
       fact_type("T", "T", {
         production("x/no-outputs", {}, { via = "consume" }),
@@ -329,7 +329,7 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("↑ shown above"))
   end)
 
-  it("P2 the same production under two sibling fact types toggles independently", function()
+  it("the same production under two sibling fact types toggles independently", function()
     open_with(fact_type("Root", "Root", {
       production("x/mid", {
         fact_type("T1", "T1", { production("x/shared", { fact_type("U1", "U1", {}) }) }),
@@ -354,7 +354,7 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("U2"))
   end)
 
-  it("P3 a deeper response renders expanded with no extra request", function()
+  it("a deeper response renders expanded with no extra request", function()
     local calls = 0
     local node = fact_type("Ta", "Ta", {
       production("x/alpha", { fact_type("Tb", "Tb", { production("x/deep", { fact_type("Tc", "Tc", {}) }) }) }),
@@ -380,7 +380,7 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("Tc"))
   end)
 
-  it("P4 sends the path's productions (minus the row) as :ancestors", function()
+  it("sends the path's productions (minus the row) as :ancestors", function()
     open_with(fact_type("Ta", "Ta", { production("x/alpha") }))
     local captured
     with_restore(provenance, "request", function(input, _, cb)
@@ -408,7 +408,7 @@ describe("provenance view", function()
     assert.are.same({ "x/alpha" }, captured.ancestors)
   end)
 
-  it("P4 sends nothing for cycle, leaf, and outputs-unknown rows", function()
+  it("sends nothing for cycle, leaf, and outputs-unknown rows", function()
     open_with(fact_type("T", "T", {
       production("x/cycle", {}, { ["cycle?"] = true }),
       production("x/leaf", {}),
@@ -431,7 +431,7 @@ describe("provenance view", function()
     assert.are.same(3, #notified)
   end)
 
-  it("R1 a <Tab> request from the view reaches the client through the origin buffer", function()
+  it("a <Tab> request from the view reaches the client through the origin buffer", function()
     -- The regression: `toggle` runs in the provenance buffer, whose file type has
     -- no Conjure client.  Conjure's `eval-str` throws synchronously in that case,
     -- and the "auto" transport probe evals before it can pick a transport, so
@@ -471,7 +471,7 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("U"))
   end)
 
-  it("P4 a :seen? row expands on demand", function()
+  it("a :seen? row expands on demand", function()
     open_with(fact_type("T", "T", { production("x/seen", nil, { ["seen?"] = true }) }))
     local calls = 0
     with_restore(provenance, "request", function(_, _, cb)
@@ -485,12 +485,12 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("Ua"))
   end)
 
-  it("P5 a root error renders as a message row", function()
+  it("a root error renders as a message row", function()
     open_with(message("no fact type found"))
     assert.are.same({ "no fact type found" }, lines())
   end)
 
-  it("P5 an expansion error renders as a message row and retries later", function()
+  it("an expansion error renders as a message row and retries later", function()
     open_with(fact_type("T", "T", { production("x/alpha") }))
     local calls = 0
     with_restore(provenance, "request", function(_, _, cb)
@@ -517,7 +517,7 @@ describe("provenance view", function()
     assert.truthy(any_row_contains("Ub"))
   end)
 
-  it("P6 collapse then expand reads the cache", function()
+  it("collapse then expand reads the cache", function()
     open_with(fact_type("T", "T", { production("x/alpha") }))
     local calls = 0
     with_restore(provenance, "request", function(_, _, cb)
@@ -680,7 +680,7 @@ describe("provenance view", function()
     assert.are.same(-1, buffer())
   end)
 
-  it("P7 visit locates through the origin buffer and shows with keep_window", function()
+  it("visit locates through the origin buffer and shows with keep_window", function()
     local origin = vim.api.nvim_create_buf(false, true)
     open_with(fact_type("T", "T", { production("x/alpha") }), nil, origin)
     provenance.view_state(buffer()).transport = "bb"
@@ -698,7 +698,7 @@ describe("provenance view", function()
     vim.api.nvim_buf_delete(origin, { force = true })
   end)
 
-  it("P7 a stale row asks for a refresh, and a fact-type row is not a jump target", function()
+  it("a stale row asks for a refresh, and a fact-type row is not a jump target", function()
     open_with(fact_type("T", "T", {}))
     local notified = {}
     with_restore(vim, "notify", function(msg) notified[#notified + 1] = msg end, function()
@@ -722,7 +722,7 @@ describe("provenance view", function()
     assert.truthy(notified[1]:find("not a production row", 1, true))
   end)
 
-  it("P8 accepts a cursor inside a defquery", function()
+  it("accepts a cursor inside a defquery", function()
     local captured, captured_opts
     local ctx = {
       production = "ns/my-q",

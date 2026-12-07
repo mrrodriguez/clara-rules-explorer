@@ -550,7 +550,7 @@ local function decoded_input(input)
 end
 
 describe("conjure.provenance_input", function()
-  it("T1 encodes a cursor root as nested EDN maps", function()
+  it("encodes a cursor root as nested EDN maps", function()
     local input = conjure.provenance_input({
       node = {
         kind = "cursor",
@@ -572,7 +572,7 @@ describe("conjure.provenance_input", function()
     }, decoded_input(input))
   end)
 
-  it("T1 encodes a production root with ancestors and :full depth", function()
+  it("encodes a production root with ancestors and :full depth", function()
     local input = conjure.provenance_input({
       node = { kind = "production", name = "ns/rule" },
       direction = "consumer",
@@ -586,7 +586,7 @@ describe("conjure.provenance_input", function()
     assert.are.same({ "ns/a", "ns/b" }, value.ancestors)
   end)
 
-  it("T4 keeps the structural side separate from the direction", function()
+  it("keeps the structural side separate from the direction", function()
     local input = conjure.provenance_input({
       node = { kind = "cursor", input = { side = "lhs", caller_ns = "ns", token = "Doc" } },
       direction = "consumer",
@@ -624,7 +624,7 @@ describe("conjure.provenance_input", function()
 end)
 
 describe("conjure.provenance_code", function()
-  it("T3 calls client/fact-type-provenance with the encoded input", function()
+  it("calls client/fact-type-provenance with the encoded input", function()
     local payload = {
       node = { kind = "production", name = "ns/rule" },
       direction = "producer",
@@ -638,7 +638,7 @@ describe("conjure.provenance_code", function()
 end)
 
 describe("conjure.eval_edn origin routing", function()
-  it("R1 runs the eval with the origin buffer current", function()
+  it("runs the eval with the origin buffer current", function()
     local origin = vim.api.nvim_create_buf(false, true)
     local view = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_set_current_buf(view)

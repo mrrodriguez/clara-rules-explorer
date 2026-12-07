@@ -267,16 +267,19 @@ the Lua adapter, transport, and UX layer:
 | Tier | Scope                          | Files              | Deps                                        |
 | ---- | ------------------------------ | ------------------ | ------------------------------------------- |
 | 1    | pure-Lua unit                  | `edn_spec.lua`     | none                                        |
-| 2    | real modules, mocked transport + real bb smoke | `transport_spec.lua`, `bb_transport_spec.lua`, `jump_spec.lua`, `provenance_spec.lua` | stubbed `conjure.eval`/`vim.system`/`vim.ui.select`/`provenance.request`/`vim.cmd.edit` plus real `bb` integration tests; scratch fixtures under `target/` |
+| 2    | real modules, mocked transport + real bb smoke | `transport_spec.lua`, `bb_transport_spec.lua`, `source_ops_spec.lua`, `jump_spec.lua`, `provenance_spec.lua` | stubbed `conjure.eval`/`vim.system`/`vim.ui.select`/`provenance.request`/`vim.cmd.edit` plus real `bb` integration tests; scratch fixtures under `target/` |
 | 3    | live nREPL integration         | (future)           | headless `server` + a live Conjure nREPL    |
 
 - `transport_spec.lua` asserts nREPL payload encoding, EDN decoding, 0/1/N
   dispatch, command guards, token resolution, error surfacing, and a smoke flow
   through shared `navigation-context`.
-- `bb_transport_spec.lua` asserts Unicode code-point ↔ byte cursor conversion
+- `bb_transport_spec.lua` asserts transport selection (`auto`/`bb`/`nrepl`),
+  registry-root and unit selection, `bb_eval` error handling, and offline
+  navigate/provenance dispatch.
+- `source_ops_spec.lua` asserts Unicode code-point ↔ byte cursor conversion
   (ASCII, tabs, CJK, astral, combining, ZWJ), whole-buffer unsaved snapshots,
-  source chunking and redaction, stdin-only bb transport, and real `bb`
-  integration tests (including 10K-line `--source-context` and
+  configured production macros, source chunking and redaction, stdin-only bb
+  transport, and real `bb` integration tests (10K-line `--source-context` and
   `--production-position`, offline navigate/provenance smoke, and
   `--locate-production`).
 - `jump_spec.lua` asserts locate order (REPL var metadata → open buffer →
@@ -284,13 +287,12 @@ the Lua adapter, transport, and UX layer:
   code-point cursor placement after multibyte text, unsaved-buffer precedence,
   pre-resolved position fast paths, `jar:` / `file:` URL handling, and zero UI
   side effects on miss (including real `bb` end-to-end tests).
-- `provenance_spec.lua` mirrors the plan's P matrix: contract labels and markers
-  (`via …` only when `:bridge?`, no Lua shortening), path-keyed sibling
-  toggling, a pre-expanded `:depth 1` response needing no fetch, the `<Tab>`
-  request shape (`:ancestors` minus self, nothing for cycle/leaf/outputs-unknown
-  rows, `:seen?` fetching on demand), error rows at the root and on expansion
-  (with a cached error retrying), the collapse/re-expand cache, stale rows, and
-  a `defquery` cursor.
+- `provenance_spec.lua` asserts contract labels and markers (`via …` only when
+  `:bridge?`, no Lua shortening), path-keyed sibling toggling, pre-expanded
+  `:depth 1` responses, `<Tab>` request shapes (`:ancestors` minus self, no-ops
+  for cycle/leaf/outputs-unknown rows, `:seen?` on-demand expansion), error rows
+  at the root and on expansion (with retry), collapse/re-expand caching, stale
+  rows, and `defquery` cursors.
 - Tier 3 is reserved for a future `make test-integration`; not required for CI.
 
 On an nREPL error the full stack trace is appended to the Conjure log buffer

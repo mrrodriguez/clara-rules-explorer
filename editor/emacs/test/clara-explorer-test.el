@@ -220,384 +220,8 @@
       (should-not dispatched))))
 
 ;; ---------------------------------------------------------------------------
-;; navigate dispatch — producer outside a rule/query uses the global path
+;; Source-context transport (stdin pipe, chunking, redaction)
 ;; ---------------------------------------------------------------------------
-
-(ert-deftest navigate-producer-outside-production-uses-global-path ()
-  "Producer navigation outside a defrule/defquery must still reach the server
-   (global path) instead of bailing with \"not inside a rule/query\"."
-  (with-temp-buffer
-    (insert "(ns test) (defn build [] (r/insert! (->LoanApplication {:a 1})))")
-    (let (code-seen)
-      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-                ((symbol-function 'cider-current-repl) (lambda (&rest _) 'dummy-conn))
-                ((symbol-function 'clara-explorer--source-context)
-                 (lambda (_src _line _col _transport _conn)
-                   (test--make-ctx-hash :caller-ns "test"
-                                        :ns-form "(ns test)"
-                                        :token "->LoanApplication")))
-                ((symbol-function 'clara-explorer--resolve-token)
-                 (lambda (_t _ns _c) nil))
-                ((symbol-function 'clara-explorer--eval-edn)
-                 (lambda (code _conn &optional _redact)
-                   (setq code-seen code)
-                   (test--make-ctx-hash :error "test-complete")))
-                ((symbol-function 'message) (lambda (&rest _) nil))
-                (clara-explorer-transport 'nrepl))
-        (clara-explorer--navigate :lhs))
-      (should code-seen)
-      (should (string-match-p ":side :lhs" code-seen))
-      (should-not (string-match-p ":production" code-seen))
-      (should (string-match-p ":token \"->LoanApplication\"" code-seen)))))
-
-;; ---------------------------------------------------------------------------
-;; Tier-2: real-deps coverage (Eldev with cider/parseedn/clojure-mode).
-;; These tests are `skip-unless' on bare `emacs -Q --batch' (Tier-1) and
-;; exercise the integration surface that the stubbed tier hides:
-;;   - parseedn hash-table contract (vectors -> vector, maps -> hash-table)
-;;   - clara-explorer--eval-edn + nrepl-dict wiring against real parseedn
-;; Tier-3 (live nREPL server) remains deferred to the integration suite.
-;; ---------------------------------------------------------------------------
-
-(ert-deftest edn-map-roundtrips-through-real-parseedn ()
-  "`clara-explorer--edn-map' output must be valid EDN for `parseedn-read-str'."
-  (skip-unless (test-helper--parseedn-real-p))
-  (let* ((edn (clara-explorer--edn-map
-               (list :production "my.ns/rule" :side :lhs :token "Application")))
-         (parsed (parseedn-read-str edn)))
-    (should (hash-table-p parsed))
-    (should (equal (gethash :production parsed) "my.ns/rule"))
-    (should (eq (gethash :side parsed) :lhs))
-    (should (equal (gethash :token parsed) "Application"))
-    ;; nil values are omitted so :caller-ns absent
-    (should-not (gethash :caller-ns parsed)))
-  ;; vector/tuple tokens preserve their EDN shape
-  (let* ((edn (clara-explorer--edn-map
-               (list :production "my.ns/rule" :side :rhs :token "[:loan/status \"verified\"]")))
-         (parsed (parseedn-read-str edn)))
-    (should (equal (gethash :token parsed) "[:loan/status \"verified\"]"))))
-
-(ert-deftest eval-edn-parses-nrepl-value-with-real-parseedn ()
-  "`clara-explorer--eval-edn' must `parseedn-read-str' the nREPL \"value\"."
-  (skip-unless (test-helper--parseedn-real-p))
-  ;; Mock only the transport; parsing is real.
-  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
-             (lambda (_code _conn)
-               ;; cider's nrepl-dict is a plist with leading `dict'; real
-               ;; `nrepl-dict-get' understands this shape.
-               (list 'dict "value" "{:direction :consumer :type \"Application\" :targets [{:name \"a/b\"}]}"))))
-    (let ((result (clara-explorer--eval-edn "(+ 1 2)" 'dummy-conn)))
-      (should (hash-table-p result))
-      (should (eq (gethash :direction result) :consumer))
-      (should (equal (gethash :type result) "Application"))
-      (should (vectorp (gethash :targets result)))
-      (let ((t0 (aref (gethash :targets result) 0)))
-        (should (equal (gethash :name t0) "a/b"))))))
-
-(ert-deftest eval-edn-handles-vector-targets-real-parseedn ()
-  "Real parseedn returns EDN vectors as elisp vectors; our `choose-or-jump' must coerce."
-  (skip-unless (test-helper--parseedn-real-p))
-  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
-             (lambda (_code _conn)
-               (list 'dict "value" "{:targets [{:name \"a/b\"} {:name \"c/d\"}]}"))))
-    (let* ((result (clara-explorer--eval-edn "code" 'dummy-conn))
-           (targets (gethash :targets result)))
-      (should (vectorp targets))
-      (should (= (length targets) 2))
-      ;; coerce as `clara-explorer--choose-or-jump' does
-      (should (= (length (if (vectorp targets) (append targets nil) targets)) 2)))))
-
-;; ---------------------------------------------------------------------------
-;; Production position transport & cursor placement
-;; ---------------------------------------------------------------------------
-
-(ert-deftest goto-position-lands-on-exact-code-point-column-and-widens ()
-  (with-temp-buffer
-    (insert "(ns my.ns)\n(let [s \"😀 e\u0301\"] (r/defrule my-rule [A] => 1))\n")
-    ;; Narrow to line 1 only; jumping to line 2 must widen and land on `(`
-    (goto-char (point-min))
-    (narrow-to-region (point) (line-end-position))
-    ;; "(let [s \"😀 e\u0301\"] " has 16 code points -> `(` is column 17
-    (clara-explorer--goto-position 2 17)
-    (should (= 2 (line-number-at-pos)))
-    (should (looking-at-p "(r/defrule my-rule"))))
-
-(ert-deftest production-position-request-and-code-wire-contract ()
-  (let ((req (clara-explorer--production-position-request "(defrule a [] => 1)" "my.ns/a"))
-        (code (clara-explorer--production-position-code "a\"b" "my.ns/a")))
-    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") req))
-    (should (string-match-p (regexp-quote ":source \"(defrule a [] => 1)\"") req))
-    (should (string-match-p (regexp-quote "clara.explorer.server.client/production-position") code))
-    (should (string-match-p (regexp-quote ":source (str \"a\\\"b\")") code))
-    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") code))))
-
-(ert-deftest production-position-dispatches-by-transport-and-redacts ()
-  (let (bb-args bb-req nrepl-code nrepl-redact)
-    (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
-               (lambda (args req)
-                 (setq bb-args args bb-req req)
-                 (test--make-ctx-hash :line 2 :column 3)))
-              ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn &optional redact)
-                 (setq nrepl-code code nrepl-redact redact)
-                 (test--make-ctx-hash :line 4 :column 5))))
-      (let ((bb-res (clara-explorer--production-position "src" "ns/r" 'bb)))
-        (should (equal '("--production-position") bb-args))
-        (should (string-match-p (regexp-quote ":production \"ns/r\"") bb-req))
-        (should (= 2 (gethash :line bb-res))))
-      (let ((nrepl-res (clara-explorer--production-position "src" "ns/r" 'nrepl 'conn)))
-        (should (string-match-p (regexp-quote "client/production-position") nrepl-code))
-        (should (eq t nrepl-redact))
-        (should (= 4 (gethash :line nrepl-res)))))))
-
-(ert-deftest production-position-bb-answers-modified-buffer-with-multibyte ()
-  "Real `bb --production-position' finds a nested rule in an unsaved modified buffer."
-  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
-  (let* ((file (expand-file-name "pos-unsaved.clj" test--scratch-dir))
-         (messages '())
-         (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
-                           :type "rule" :source (test--prov :var? nil)))
-         (buf nil))
-    (make-directory test--scratch-dir t)
-    (with-temp-file file
-      (insert "(ns demo.ns)\n(r/defrule rule-a [] => 1)\n"))
-    (unwind-protect
-        (progn
-          (setq buf (find-file-noselect file))
-          (with-current-buffer buf
-            ;; Unsaved edit: shift rule-a down and place multibyte text before it on its line
-            (erase-buffer)
-            (insert "(ns demo.ns)\n\n;; shifted\n(let [s \"😀 e\u0301\"] (r/defrule rule-a [] => 1))\n"))
-          (with-temp-buffer
-            (let ((clara-explorer-transport 'bb))
-              (cl-letf (((symbol-function 'cider-var-info) (lambda (&rest _) nil))
-                        ((symbol-function 'cider-sync-request:ns-path) (lambda (&rest _) ""))
-                        ((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file))
-                        ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
-                        ((symbol-function 'message)
-                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
-                (should (clara-explorer--goto node))
-                (should (eq (current-buffer) buf))
-                (should (= 4 (line-number-at-pos)))
-                (should (looking-at-p "(r/defrule rule-a"))))))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf (set-buffer-modified-p nil))
-        (kill-buffer buf))
-      (when (file-exists-p file) (delete-file file)))))
-
-(ert-deftest jump-to-production-not-found-has-no-ui-side-effects ()
-  "When `find-production-position' answers `:not-found', nothing switches windows,
-moves point, or pushes jump history."
-  (let* ((file (expand-file-name "pos-not-found.clj" test--scratch-dir))
-         (events '())
-         (messages '())
-         (node (test--prov :kind :production :name "demo.ns/missing" :ns "demo.ns"
-                           :type "rule" :source (test--prov :var? nil)))
-         (buf nil))
-    (test--write-demo-ns file)
-    (unwind-protect
-        (progn
-          (setq buf (find-file-noselect file))
-          (with-temp-buffer
-            (insert "origin text")
-            (goto-char 5)
-            (let ((origin-buf (current-buffer)))
-              (cl-letf (((symbol-function 'clara-explorer--locate-production)
-                         (lambda (&rest _) (list :buffer buf)))
-                        ((symbol-function 'clara-explorer--production-position)
-                         (lambda (&rest _) (test--make-ctx-hash :error :not-found)))
-                        ((symbol-function 'pop-to-buffer)
-                         (lambda (&rest _) (push 'pop-to-buffer events)))
-                        ((symbol-function 'message)
-                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
-                (should-not
-                 (clara-explorer--jump-to-production
-                  node nil (lambda (_b) (push 'before-show events)))))
-              (should (eq origin-buf (current-buffer)))
-              (should (= 5 (point)))
-              (should-not events)
-              (should (cl-find-if (lambda (m) (string-match-p "missing not found in demo\\.ns" m))
-                                  messages)))))
-      (when (buffer-live-p buf) (kill-buffer buf))
-      (when (file-exists-p file) (delete-file file)))))
-
-;; ---------------------------------------------------------------------------
-;; Editor-side token resolution (resolve-before-send)
-;; ---------------------------------------------------------------------------
-
-(ert-deftest resolve-form-embeds-caller-ns-and-token ()
-  (let ((code (clara-explorer--resolve-form "my.ns" "Doc.")))
-    (should (string-match-p (regexp-quote "(symbol \"my.ns\")") code))
-    (should (string-match-p (regexp-quote "(read-string token-text)") code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-escapes-token-text ()
-  (let ((code (clara-explorer--resolve-form "ns" "a\"b\\c")))
-    ;; still one string literal at the read site: nothing leaks out of it
-    (should (string-match-p "read-string" code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-matches-canonical-template ()
-  "Guard against drift from `clara.explorer.server.tokens/editor-token-resolve-form`: the
-   canonical template's shape markers must all be present."
-  (let ((code (clara-explorer--resolve-form "ns" "tok")))
-    (dolist (frag '("(find-ns ns-sym)"
-                    "(auto-keyword? token-text)"
-                    "(String/.endsWith n"
-                    "(Class/.getName v)"
-                    "(ns-resolve the-ns target)"
-                    "(keyword? form) (str form)"
-                    "(nil? form) nil"
-                    "(or (vector? form) (map? form)) (pr-str form)"))
-      (should (string-match-p (regexp-quote frag) code)))))
-
-;; `parseedn-read-str' is autoloaded (never stubbed by test-helper), so tests
-;; driving `--resolve-token' past the transport stub it with the same
-;; `read-from-string' semantics.  Values here are string/nil literals only.
-(defmacro test--with-stubbed-transport (eval-fn &rest body)
-  "Run BODY with the nREPL transport and scalar EDN parsing stubbed.
-EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
-  (declare (indent 1))
-  `(cl-letf (((symbol-function 'cider-nrepl-sync-request:eval) ,eval-fn)
-             ((symbol-function 'nrepl-dict-get)
-              (lambda (dict key) (cdr (assoc key dict))))
-             ((symbol-function 'parseedn-read-str)
-              (lambda (s) (car (read-from-string s)))))
-     ,@body))
-
-(ert-deftest resolve-token-returns-fq-on-value ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "\"fq.Name\"")))
-    (should (equal (clara-explorer--resolve-token "Doc" "my.ns" 'conn) "fq.Name"))))
-
-(ert-deftest resolve-token-nil-falls-back ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "nil")))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
-             (lambda (_code _conn) '(("ex" . "boom"))))
-            ((symbol-function 'nrepl-dict-get)
-             (lambda (dict key) (cdr (assoc key dict)))))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (should (null (clara-explorer--resolve-token nil "my.ns" 'conn))))
-
-(ert-deftest navigate-sends-resolved-token ()
-  (let (captured)
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-              ((symbol-function 'clara-explorer--context)
-               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
-                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
-              ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn &optional _redact) (setq captured code) nil))
-              ((symbol-function 'message) (lambda (&rest _) nil))
-              (clara-explorer-transport 'nrepl))
-      (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured))
-      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured)))))
-
-(ert-deftest navigate-falls-back-to-raw-token ()
-  (let (captured)
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-              ((symbol-function 'clara-explorer--context)
-               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
-                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) nil))
-              ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn &optional _redact) (setq captured code) nil))
-              ((symbol-function 'message) (lambda (&rest _) nil))
-              (clara-explorer-transport 'nrepl))
-      (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"Doc\"") captured)))))
-
-;; ---------------------------------------------------------------------------
-;; babashka transport
-;; ---------------------------------------------------------------------------
-
-(ert-deftest registry-root-reads-env-var ()
-  (let ((clara-explorer-registry-root nil))
-    (cl-letf (((symbol-function 'getenv)
-               (lambda (k) (when (equal k "CLARA_RULES_EXPLORER_REGISTRY") "/reg"))))
-      (should (equal (clara-explorer--registry-root) "/reg")))))
-
-(ert-deftest registry-root-defcustom-wins ()
-  (let ((clara-explorer-registry-root "/custom"))
-    (should (equal (clara-explorer--registry-root) "/custom"))))
-
-(ert-deftest bb-prompt-selection-builds-edn ()
-  (cl-letf (((symbol-function 'clara-explorer--registry-root) (lambda () "/reg"))
-            ((symbol-function 'file-directory-p) (lambda (_d) t))
-            ((symbol-function 'clara-explorer--bb-list-unit-repos)
-             (lambda (_root)
-               (list (let ((ht (make-hash-table :test 'equal)))
-                       (puthash :key "loan-app-ruleset" ht)
-                       (puthash :entry "{:repo \"loan-app-ruleset\"}" ht)
-                       ht))))
-            ((symbol-function 'completing-read)
-             (lambda (_prompt coll _req _match) (car coll))))
-    (should (equal (clara-explorer--bb-prompt-selection)
-                   "{:root \"/reg\" :units [{:repo \"loan-app-ruleset\"}]}"))))
-
-(ert-deftest bb-prompt-selection-splices-variant-entry ()
-  (cl-letf (((symbol-function 'clara-explorer--registry-root) (lambda () "/reg"))
-            ((symbol-function 'file-directory-p) (lambda (_d) t))
-            ((symbol-function 'clara-explorer--bb-list-unit-repos)
-             (lambda (_root)
-               (list (let ((ht (make-hash-table :test 'equal)))
-                       (puthash :key "loan-disposition-ruleset@ref=feature%2Fnew-tax" ht)
-                       (puthash :entry "{:repo \"loan-disposition-ruleset\", :variant [[:ref \"feature/new-tax\"]]}" ht)
-                       ht))))
-            ((symbol-function 'completing-read)
-             (lambda (_prompt coll _req _match) (car coll))))
-    (should (equal (clara-explorer--bb-prompt-selection)
-                   "{:root \"/reg\" :units [{:repo \"loan-disposition-ruleset\", :variant [[:ref \"feature/new-tax\"]]}]}"))))
-
-(ert-deftest bb-list-unit-repos-shells-out ()
-  (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
-            ((symbol-function 'file-readable-p) (lambda (_f) t))
-            ((symbol-function 'call-process)
-             (lambda (_prog _in _dest _disp script &rest args)
-               (should (equal script "/p/editor-client.bb"))
-               (should (equal args '("--list-units" "/reg")))
-               (insert "ignored")
-               0))
-            ((symbol-function 'parseedn-read-str)
-             (lambda (_s)
-               (let ((ht (make-hash-table :test 'equal)))
-                 (puthash :key "loan-app-ruleset" ht)
-                 (puthash :entry "{:repo \"loan-app-ruleset\"}" ht)
-                 (vector ht)))))
-    (let ((repos (clara-explorer--bb-list-unit-repos "/reg")))
-      (should (= 1 (length repos)))
-      (should (equal (clara-explorer--edn-get :key (car repos)) "loan-app-ruleset"))
-      (should (equal (clara-explorer--edn-get :entry (car repos)) "{:repo \"loan-app-ruleset\"}")))))
-
-(ert-deftest bb-selection-caches ()
-  (let ((clara-explorer--bb-selection-cache nil))
-    (cl-letf (((symbol-function 'clara-explorer--bb-prompt-selection)
-               (lambda () "{cached}")))
-      (should (equal (clara-explorer--bb-selection) "{cached}"))
-      (cl-letf (((symbol-function 'clara-explorer--bb-prompt-selection)
-                 (lambda () (error "should not re-prompt"))))
-        (should (equal (clara-explorer--bb-selection) "{cached}"))))))
-
-(ert-deftest bb-eval-runs-and-parses ()
-  (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
-            ((symbol-function 'file-readable-p) (lambda (_f) t))
-            ((symbol-function 'call-process)
-             (lambda (_prog _in _dest _disp script sel input)
-               (should (equal script "/p/editor-client.bb"))
-               (should (equal sel "{sel}"))
-               (should (equal input "{input}"))
-               (insert "{:direction :consumer}")
-               0))
-            ((symbol-function 'parseedn-read-str)
-             (lambda (s) (if (equal s "{:direction :consumer}") 'parsed 'bad))))
-    (should (eq (clara-explorer--bb-eval "{sel}" "{input}") 'parsed))))
 
 (ert-deftest bb-source-context-uses-stdin-not-argv ()
   "The whole-buffer request must arrive on a stdin pipe; argv carries only the op flag."
@@ -776,6 +400,386 @@ the whole source survives encoding, not just the prefix the reader reaches."
                (lambda (_process) (setq deleted t))))
       (should-error (clara-explorer--bb-run-stdin '() "request"))
       (should deleted))))
+
+;; ---------------------------------------------------------------------------
+;; Production position transport & cursor placement
+;; ---------------------------------------------------------------------------
+
+(ert-deftest goto-position-lands-on-exact-code-point-column-and-widens ()
+  (with-temp-buffer
+    (insert "(ns my.ns)\n(let [s \"😀 e\u0301\"] (r/defrule my-rule [A] => 1))\n")
+    ;; Narrow to line 1 only; jumping to line 2 must widen and land on `(`
+    (goto-char (point-min))
+    (narrow-to-region (point) (line-end-position))
+    ;; "(let [s \"😀 e\u0301\"] " has 16 code points -> `(` is column 17
+    (clara-explorer--goto-position 2 17)
+    (should (= 2 (line-number-at-pos)))
+    (should (looking-at-p "(r/defrule my-rule"))))
+
+(ert-deftest production-position-request-and-code-wire-contract ()
+  (let ((req (clara-explorer--production-position-request "(defrule a [] => 1)" "my.ns/a"))
+        (code (clara-explorer--production-position-code "a\"b" "my.ns/a")))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") req))
+    (should (string-match-p (regexp-quote ":source \"(defrule a [] => 1)\"") req))
+    (should (string-match-p (regexp-quote "clara.explorer.server.client/production-position") code))
+    (should (string-match-p (regexp-quote ":source (str \"a\\\"b\")") code))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") code))))
+
+(ert-deftest production-position-dispatches-by-transport-and-redacts ()
+  (let (bb-args bb-req nrepl-code nrepl-redact)
+    (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
+               (lambda (args req)
+                 (setq bb-args args bb-req req)
+                 (test--make-ctx-hash :line 2 :column 3)))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional redact)
+                 (setq nrepl-code code nrepl-redact redact)
+                 (test--make-ctx-hash :line 4 :column 5))))
+      (let ((bb-res (clara-explorer--production-position "src" "ns/r" 'bb)))
+        (should (equal '("--production-position") bb-args))
+        (should (string-match-p (regexp-quote ":production \"ns/r\"") bb-req))
+        (should (= 2 (gethash :line bb-res))))
+      (let ((nrepl-res (clara-explorer--production-position "src" "ns/r" 'nrepl 'conn)))
+        (should (string-match-p (regexp-quote "client/production-position") nrepl-code))
+        (should (eq t nrepl-redact))
+        (should (= 4 (gethash :line nrepl-res)))))))
+
+(ert-deftest production-position-bb-answers-modified-buffer-with-multibyte ()
+  "Real `bb --production-position' finds a nested rule in an unsaved modified buffer."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let* ((file (expand-file-name "pos-unsaved.clj" test--scratch-dir))
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (make-directory test--scratch-dir t)
+    (with-temp-file file
+      (insert "(ns demo.ns)\n(r/defrule rule-a [] => 1)\n"))
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-current-buffer buf
+            ;; Unsaved edit: shift rule-a down and place multibyte text before it on its line
+            (erase-buffer)
+            (insert "(ns demo.ns)\n\n;; shifted\n(let [s \"😀 e\u0301\"] (r/defrule rule-a [] => 1))\n"))
+          (with-temp-buffer
+            (let ((clara-explorer-transport 'bb))
+              (cl-letf (((symbol-function 'cider-var-info) (lambda (&rest _) nil))
+                        ((symbol-function 'cider-sync-request:ns-path) (lambda (&rest _) ""))
+                        ((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file))
+                        ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should (clara-explorer--goto node))
+                (should (eq (current-buffer) buf))
+                (should (= 4 (line-number-at-pos)))
+                (should (looking-at-p "(r/defrule rule-a"))))))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
+
+(ert-deftest jump-to-production-not-found-has-no-ui-side-effects ()
+  "When `find-production-position' answers `:not-found', nothing switches windows,
+moves point, or pushes jump history."
+  (let* ((file (expand-file-name "pos-not-found.clj" test--scratch-dir))
+         (events '())
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/missing" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (test--write-demo-ns file)
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-temp-buffer
+            (insert "origin text")
+            (goto-char 5)
+            (let ((origin-buf (current-buffer)))
+              (cl-letf (((symbol-function 'clara-explorer--locate-production)
+                         (lambda (&rest _) (list :buffer buf)))
+                        ((symbol-function 'clara-explorer--production-position)
+                         (lambda (&rest _) (test--make-ctx-hash :error :not-found)))
+                        ((symbol-function 'pop-to-buffer)
+                         (lambda (&rest _) (push 'pop-to-buffer events)))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should-not
+                 (clara-explorer--jump-to-production
+                  node nil (lambda (_b) (push 'before-show events)))))
+              (should (eq origin-buf (current-buffer)))
+              (should (= 5 (point)))
+              (should-not events)
+              (should (cl-find-if (lambda (m) (string-match-p "missing not found in demo\\.ns" m))
+                                  messages)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
+
+;; ---------------------------------------------------------------------------
+;; navigate dispatch — producer outside a rule/query uses the global path
+;; ---------------------------------------------------------------------------
+
+(ert-deftest navigate-producer-outside-production-uses-global-path ()
+  "Producer navigation outside a defrule/defquery must still reach the server
+   (global path) instead of bailing with \"not inside a rule/query\"."
+  (with-temp-buffer
+    (insert "(ns test) (defn build [] (r/insert! (->LoanApplication {:a 1})))")
+    (let (code-seen)
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+                ((symbol-function 'cider-current-repl) (lambda (&rest _) 'dummy-conn))
+                ((symbol-function 'clara-explorer--source-context)
+                 (lambda (_src _line _col _transport _conn)
+                   (test--make-ctx-hash :caller-ns "test"
+                                        :ns-form "(ns test)"
+                                        :token "->LoanApplication")))
+                ((symbol-function 'clara-explorer--resolve-token)
+                 (lambda (_t _ns _c) nil))
+                ((symbol-function 'clara-explorer--eval-edn)
+                 (lambda (code _conn &optional _redact)
+                   (setq code-seen code)
+                   (test--make-ctx-hash :error "test-complete")))
+                ((symbol-function 'message) (lambda (&rest _) nil))
+                (clara-explorer-transport 'nrepl))
+        (clara-explorer--navigate :lhs))
+      (should code-seen)
+      (should (string-match-p ":side :lhs" code-seen))
+      (should-not (string-match-p ":production" code-seen))
+      (should (string-match-p ":token \"->LoanApplication\"" code-seen)))))
+
+;; ---------------------------------------------------------------------------
+;; Tier-2: real-deps coverage (Eldev with cider/parseedn/clojure-mode).
+;; These tests are `skip-unless' on bare `emacs -Q --batch' (Tier-1) and
+;; exercise the integration surface that the stubbed tier hides:
+;;   - parseedn hash-table contract (vectors -> vector, maps -> hash-table)
+;;   - clara-explorer--eval-edn + nrepl-dict wiring against real parseedn
+;; Tier-3 (live nREPL server) remains deferred to the integration suite.
+;; ---------------------------------------------------------------------------
+
+(ert-deftest edn-map-roundtrips-through-real-parseedn ()
+  "`clara-explorer--edn-map' output must be valid EDN for `parseedn-read-str'."
+  (skip-unless (test-helper--parseedn-real-p))
+  (let* ((edn (clara-explorer--edn-map
+               (list :production "my.ns/rule" :side :lhs :token "Application")))
+         (parsed (parseedn-read-str edn)))
+    (should (hash-table-p parsed))
+    (should (equal (gethash :production parsed) "my.ns/rule"))
+    (should (eq (gethash :side parsed) :lhs))
+    (should (equal (gethash :token parsed) "Application"))
+    ;; nil values are omitted so :caller-ns absent
+    (should-not (gethash :caller-ns parsed)))
+  ;; vector/tuple tokens preserve their EDN shape
+  (let* ((edn (clara-explorer--edn-map
+               (list :production "my.ns/rule" :side :rhs :token "[:loan/status \"verified\"]")))
+         (parsed (parseedn-read-str edn)))
+    (should (equal (gethash :token parsed) "[:loan/status \"verified\"]"))))
+
+(ert-deftest eval-edn-parses-nrepl-value-with-real-parseedn ()
+  "`clara-explorer--eval-edn' must `parseedn-read-str' the nREPL \"value\"."
+  (skip-unless (test-helper--parseedn-real-p))
+  ;; Mock only the transport; parsing is real.
+  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
+             (lambda (_code _conn)
+               ;; cider's nrepl-dict is a plist with leading `dict'; real
+               ;; `nrepl-dict-get' understands this shape.
+               (list 'dict "value" "{:direction :consumer :type \"Application\" :targets [{:name \"a/b\"}]}"))))
+    (let ((result (clara-explorer--eval-edn "(+ 1 2)" 'dummy-conn)))
+      (should (hash-table-p result))
+      (should (eq (gethash :direction result) :consumer))
+      (should (equal (gethash :type result) "Application"))
+      (should (vectorp (gethash :targets result)))
+      (let ((t0 (aref (gethash :targets result) 0)))
+        (should (equal (gethash :name t0) "a/b"))))))
+
+(ert-deftest eval-edn-handles-vector-targets-real-parseedn ()
+  "Real parseedn returns EDN vectors as elisp vectors; our `choose-or-jump' must coerce."
+  (skip-unless (test-helper--parseedn-real-p))
+  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
+             (lambda (_code _conn)
+               (list 'dict "value" "{:targets [{:name \"a/b\"} {:name \"c/d\"}]}"))))
+    (let* ((result (clara-explorer--eval-edn "code" 'dummy-conn))
+           (targets (gethash :targets result)))
+      (should (vectorp targets))
+      (should (= (length targets) 2))
+      ;; coerce as `clara-explorer--choose-or-jump' does
+      (should (= (length (if (vectorp targets) (append targets nil) targets)) 2)))))
+
+;; ---------------------------------------------------------------------------
+;; Editor-side token resolution (resolve-before-send)
+;; ---------------------------------------------------------------------------
+
+(ert-deftest resolve-form-embeds-caller-ns-and-token ()
+  (let ((code (clara-explorer--resolve-form "my.ns" "Doc.")))
+    (should (string-match-p (regexp-quote "(symbol \"my.ns\")") code))
+    (should (string-match-p (regexp-quote "(read-string token-text)") code))
+    (should-not (string-match-p "%s" code))))
+
+(ert-deftest resolve-form-escapes-token-text ()
+  (let ((code (clara-explorer--resolve-form "ns" "a\"b\\c")))
+    ;; still one string literal at the read site: nothing leaks out of it
+    (should (string-match-p "read-string" code))
+    (should-not (string-match-p "%s" code))))
+
+(ert-deftest resolve-form-matches-canonical-template ()
+  "Guard against drift from `clara.explorer.server.tokens/editor-token-resolve-form`: the
+   canonical template's shape markers must all be present."
+  (let ((code (clara-explorer--resolve-form "ns" "tok")))
+    (dolist (frag '("(find-ns ns-sym)"
+                    "(auto-keyword? token-text)"
+                    "(String/.endsWith n"
+                    "(Class/.getName v)"
+                    "(ns-resolve the-ns target)"
+                    "(keyword? form) (str form)"
+                    "(nil? form) nil"
+                    "(or (vector? form) (map? form)) (pr-str form)"))
+      (should (string-match-p (regexp-quote frag) code)))))
+
+;; `parseedn-read-str' is autoloaded (never stubbed by test-helper), so tests
+;; driving `--resolve-token' past the transport stub it with the same
+;; `read-from-string' semantics.  Values here are string/nil literals only.
+(defmacro test--with-stubbed-transport (eval-fn &rest body)
+  "Run BODY with the nREPL transport and scalar EDN parsing stubbed.
+EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'cider-nrepl-sync-request:eval) ,eval-fn)
+             ((symbol-function 'nrepl-dict-get)
+              (lambda (dict key) (cdr (assoc key dict))))
+             ((symbol-function 'parseedn-read-str)
+              (lambda (s) (car (read-from-string s)))))
+     ,@body))
+
+(ert-deftest resolve-token-returns-fq-on-value ()
+  (test--with-stubbed-transport
+      (lambda (_code _conn) '(("value" . "\"fq.Name\"")))
+    (should (equal (clara-explorer--resolve-token "Doc" "my.ns" 'conn) "fq.Name"))))
+
+(ert-deftest resolve-token-nil-falls-back ()
+  (test--with-stubbed-transport
+      (lambda (_code _conn) '(("value" . "nil")))
+    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
+  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
+             (lambda (_code _conn) '(("ex" . "boom"))))
+            ((symbol-function 'nrepl-dict-get)
+             (lambda (dict key) (cdr (assoc key dict)))))
+    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
+  (should (null (clara-explorer--resolve-token nil "my.ns" 'conn))))
+
+(ert-deftest navigate-sends-resolved-token ()
+  (let (captured)
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'clara-explorer--context)
+               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
+                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
+              ((symbol-function 'clara-explorer--resolve-token)
+               (lambda (_t _ns _c) "fq.Doc"))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional _redact) (setq captured code) nil))
+              ((symbol-function 'message) (lambda (&rest _) nil))
+              (clara-explorer-transport 'nrepl))
+      (clara-explorer--navigate :lhs)
+      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured))
+      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured)))))
+
+(ert-deftest navigate-falls-back-to-raw-token ()
+  (let (captured)
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'clara-explorer--context)
+               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
+                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
+              ((symbol-function 'clara-explorer--resolve-token)
+               (lambda (_t _ns _c) nil))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional _redact) (setq captured code) nil))
+              ((symbol-function 'message) (lambda (&rest _) nil))
+              (clara-explorer-transport 'nrepl))
+      (clara-explorer--navigate :lhs)
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured)))))
+
+;; ---------------------------------------------------------------------------
+;; babashka transport
+;; ---------------------------------------------------------------------------
+
+(ert-deftest registry-root-reads-env-var ()
+  (let ((clara-explorer-registry-root nil))
+    (cl-letf (((symbol-function 'getenv)
+               (lambda (k) (when (equal k "CLARA_RULES_EXPLORER_REGISTRY") "/reg"))))
+      (should (equal (clara-explorer--registry-root) "/reg")))))
+
+(ert-deftest registry-root-defcustom-wins ()
+  (let ((clara-explorer-registry-root "/custom"))
+    (should (equal (clara-explorer--registry-root) "/custom"))))
+
+(ert-deftest bb-prompt-selection-builds-edn ()
+  (cl-letf (((symbol-function 'clara-explorer--registry-root) (lambda () "/reg"))
+            ((symbol-function 'file-directory-p) (lambda (_d) t))
+            ((symbol-function 'clara-explorer--bb-list-unit-repos)
+             (lambda (_root)
+               (list (let ((ht (make-hash-table :test 'equal)))
+                       (puthash :key "loan-app-ruleset" ht)
+                       (puthash :entry "{:repo \"loan-app-ruleset\"}" ht)
+                       ht))))
+            ((symbol-function 'completing-read)
+             (lambda (_prompt coll _req _match) (car coll))))
+    (should (equal (clara-explorer--bb-prompt-selection)
+                   "{:root \"/reg\" :units [{:repo \"loan-app-ruleset\"}]}"))))
+
+(ert-deftest bb-prompt-selection-splices-variant-entry ()
+  (cl-letf (((symbol-function 'clara-explorer--registry-root) (lambda () "/reg"))
+            ((symbol-function 'file-directory-p) (lambda (_d) t))
+            ((symbol-function 'clara-explorer--bb-list-unit-repos)
+             (lambda (_root)
+               (list (let ((ht (make-hash-table :test 'equal)))
+                       (puthash :key "loan-disposition-ruleset@ref=feature%2Fnew-tax" ht)
+                       (puthash :entry "{:repo \"loan-disposition-ruleset\", :variant [[:ref \"feature/new-tax\"]]}" ht)
+                       ht))))
+            ((symbol-function 'completing-read)
+             (lambda (_prompt coll _req _match) (car coll))))
+    (should (equal (clara-explorer--bb-prompt-selection)
+                   "{:root \"/reg\" :units [{:repo \"loan-disposition-ruleset\", :variant [[:ref \"feature/new-tax\"]]}]}"))))
+
+(ert-deftest bb-list-unit-repos-shells-out ()
+  (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+            ((symbol-function 'file-readable-p) (lambda (_f) t))
+            ((symbol-function 'call-process)
+             (lambda (_prog _in _dest _disp script &rest args)
+               (should (equal script "/p/editor-client.bb"))
+               (should (equal args '("--list-units" "/reg")))
+               (insert "ignored")
+               0))
+            ((symbol-function 'parseedn-read-str)
+             (lambda (_s)
+               (let ((ht (make-hash-table :test 'equal)))
+                 (puthash :key "loan-app-ruleset" ht)
+                 (puthash :entry "{:repo \"loan-app-ruleset\"}" ht)
+                 (vector ht)))))
+    (let ((repos (clara-explorer--bb-list-unit-repos "/reg")))
+      (should (= 1 (length repos)))
+      (should (equal (clara-explorer--edn-get :key (car repos)) "loan-app-ruleset"))
+      (should (equal (clara-explorer--edn-get :entry (car repos)) "{:repo \"loan-app-ruleset\"}")))))
+
+(ert-deftest bb-selection-caches ()
+  (let ((clara-explorer--bb-selection-cache nil))
+    (cl-letf (((symbol-function 'clara-explorer--bb-prompt-selection)
+               (lambda () "{cached}")))
+      (should (equal (clara-explorer--bb-selection) "{cached}"))
+      (cl-letf (((symbol-function 'clara-explorer--bb-prompt-selection)
+                 (lambda () (error "should not re-prompt"))))
+        (should (equal (clara-explorer--bb-selection) "{cached}"))))))
+
+(ert-deftest bb-eval-runs-and-parses ()
+  (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+            ((symbol-function 'file-readable-p) (lambda (_f) t))
+            ((symbol-function 'call-process)
+             (lambda (_prog _in _dest _disp script sel input)
+               (should (equal script "/p/editor-client.bb"))
+               (should (equal sel "{sel}"))
+               (should (equal input "{input}"))
+               (insert "{:direction :consumer}")
+               0))
+            ((symbol-function 'parseedn-read-str)
+             (lambda (s) (if (equal s "{:direction :consumer}") 'parsed 'bad))))
+    (should (eq (clara-explorer--bb-eval "{sel}" "{input}") 'parsed))))
 
 (ert-deftest bb-script-uses-captured-directory ()
   "`clara-explorer--bb-script' must not depend on the navigation-time buffer."

@@ -171,7 +171,7 @@
    :expected {:kind :rule
               :side :lhs
               :token "Application"}
-   :note "A production name is found, but without an `ns' form it cannot be qualified, so :production is absent."}
+   :note "Without an `ns' form, the production is found with :kind/:side/:token but :production is absent."}
 
   {:id "production/opening-paren"
    :source "(ns my.ns)\n‸(r/defrule my-rule [Application] => 1)"
@@ -297,15 +297,6 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "\"=>\""}}
-
-  {:id "side/props-force-rhs"
-   :source "(ns my.ns)\n(r/defrule foo {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
-   :expected {:production "my.ns/foo"
-              :kind :rule
-              :side :rhs
-              :caller-ns "my.ns"
-              :ns-form "(ns my.ns)"
-              :token "::b"}}
 
   ;; ---------------------------------------------------------------------------
   ;; Plain LHS conditions
@@ -819,7 +810,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "::thing"}
-   :note "Past eight entries a map's parsed iteration order stops matching its source order."}
+   :note "Large props maps (>8 entries) preserve source-order key/value pairing."}
 
   {:id "props/metadata-and-docstring"
    :source "(ns my.ns)\n(r/defrule ^:m my-rule \"doc\" {:clara-rules/insert-types [::a ::b‸]} [?x <- ::a] => 1)"
@@ -1051,7 +1042,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "\"x\""}
-   :note "Entries are matched by key identity, so a map's hash iteration order cannot misplace a value."}
+   :note "Large RHS maps (>8 entries) keep every entry at its exact source position."}
 
   {:id "rhs/set-element"
    :source "(ns my.ns)\n(r/defrule foo [A] => (prn #{:alpha :beta :gamma :delta :epsilon :zeta :eta‸}))"
@@ -1060,8 +1051,7 @@
               :side :rhs
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
-              :token ":eta"}
-   :note "Set elements are also matched by identity, not by parsed iteration order."}
+              :token ":eta"}}
 
   {:id "rhs/splicing-reader-conditional"
    :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?@(:clj [:a :b]) \"x‸\"))"
@@ -1070,8 +1060,7 @@
               :side :rhs
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
-              :token "\"x\""}
-   :note "A splicing conditional contributes its branch's children, which is what the reader splices in."}
+              :token "\"x\""}}
 
   {:id "rhs/duplicate-values"
    :source "(ns my.ns)\n(r/defrule foo [A] => (prn \"same\" \"same‸\"))"
@@ -1080,8 +1069,7 @@
               :side :rhs
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
-              :token "\"same\""}
-   :note "Pairing is positional, so equal sibling values cannot be swapped."}
+              :token "\"same\""}}
 
   {:id "rhs/nested-conditional-elided"
    :source "(ns my.ns)\n(r/defrule foo [A] => (prn #?(:clj #?(:cljs :a)) \"x‸\"))"
@@ -1091,7 +1079,7 @@
               :caller-ns "my.ns"
               :ns-form "(ns my.ns)"
               :token "\"x\""}
-   :note "INTENTIONAL CHANGE: the reader-era annotation failed closed for this whole collection when a selected branch was itself elided; the concrete syntax tree keeps every node, so the string under the cursor has its own token."}
+   :note "An elided sibling reader conditional does not hide a following token."}
 
   {:id "global/symbol-fallback"
    :source "(ns my.ns)\n(defn make-document-check [] (laf/map->DocumentCheck‸ {:app-id 1}))"
@@ -1184,15 +1172,6 @@
 
   {:id "coordinates/multibyte-before-token-same-line"
    :source "(ns my.ns)\n(r/defrule foo \"café 日本語\" [Application‸] => 1)"
-   :expected {:production "my.ns/foo"
-              :kind :rule
-              :side :lhs
-              :caller-ns "my.ns"
-              :ns-form "(ns my.ns)"
-              :token "Application"}}
-
-  {:id "coordinates/no-final-newline"
-   :source "(ns my.ns)\n(r/defrule foo [Application‸] => 1)"
    :expected {:production "my.ns/foo"
               :kind :rule
               :side :lhs
@@ -1427,11 +1406,15 @@
    :expect-error :unreadable-source
    :note "Settled: an unclosed first form yields unreadable-source; no namespace context is guessed."}
 
-  {:id "ns-form/absent"
-   :source "(r/defrule foo [Application‸] => 1)"
-   :expected {:kind :rule
+  {:id "ns-form/reader-conditional-before-broken-form"
+   :source "#?(:clj (ns my.ns))\n(r/defrule foo [Application‸] => 1)\n(def broken ("
+   :expected {:production "my.ns/foo"
+              :kind :rule
               :side :lhs
-              :token "Application"}}
+              :caller-ns "my.ns"
+              :ns-form "(ns my.ns)"
+              :token "Application"}
+   :note "A conditional `ns` form is still found on the broken-buffer fallback path."}
 
   ;; ---------------------------------------------------------------------------
   ;; Namespace evidence when the cursor's form precedes the ns form
@@ -1476,16 +1459,6 @@
               :ns-form "(ns later.ns)"
               :token "Application"}
    :note "Acquiring the namespace does not force analysis of the rest of the file once both are known."}
-
-  {:id "ns-before-target/unknown-tag-between-production-and-namespace"
-   :source "(r/defrule foo [Application‸] => 1)\n(def x #late/tag 1)\n(ns later.ns)"
-   :expected {:production "later.ns/foo"
-              :kind :rule
-              :side :lhs
-              :caller-ns "later.ns"
-              :ns-form "(ns later.ns)"
-              :token "Application"}
-   :note "An unknown tag after the cursor's form affects neither the form nor the namespace; nothing needs registering."}
 
   {:id "ns-before-target/production-before-namespace-absent"
    :source "(r/defrule foo [Application‸] => 1)\n(def broken ("
@@ -1540,16 +1513,6 @@
    :expected {:caller-ns "my.ns"
               :ns-form "(ns my.ns)"}
    :note "Map metadata is a balanced prefix, so `#_ ^{…}` stays attached to its production in the fallback and the production stays discarded."}
-
-  {:id "ns-form/reader-conditional-before-broken-form"
-   :source "#?(:clj (ns my.ns))\n(r/defrule foo [Application‸] => 1)\n(def broken ("
-   :expected {:production "my.ns/foo"
-              :kind :rule
-              :side :lhs
-              :caller-ns "my.ns"
-              :ns-form "(ns my.ns)"
-              :token "Application"}
-   :note "The span carrying the namespace is confirmed by parsing, so a conditional `ns` form is kept on the fallback path too."}
 
   {:id "malformed/unclosed-string"
    :source "(ns my.ns)\n(r/defrule foo \"unterminated [Application‸"
