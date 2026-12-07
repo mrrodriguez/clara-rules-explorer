@@ -96,7 +96,7 @@ describe("conjure.navigation_context", function()
     local seen, got_ctx, got_err, got_transport
     with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
       with_restore(conjure, "with_transport", function(cb) cb("bb") end, function()
-        with_restore(conjure, "source_context", function(source, line, col, macros, cb, opts)
+        with_restore(conjure, "navigation_context_for_source", function(source, line, col, macros, cb, opts)
           seen = { source = source, line = line, col = col, macros = macros, opts = opts }
           cb({
             production = "TOP-SECRET-NS/r",
@@ -134,14 +134,19 @@ describe("conjure.navigation_context", function()
     for code, expected in pairs({
       ["invalid-cursor"] = "outside the buffer",
       ["unreadable-source"] = "could not be read",
-      ["source-context-failed"] = "source-context failed",
+      ["navigation-context-failed"] = "navigation-context failed",
     }) do
       local got_ctx, got_err
-      with_restore(conjure, "source_context", function(_, _, _, _, cb) cb({ error = code }, nil) end, function()
-        conjure.navigation_context(buf, 1, 0, function(ctx, err)
-          got_ctx, got_err = ctx, err
-        end, { transport = "bb" })
-      end)
+      with_restore(
+        conjure,
+        "navigation_context_for_source",
+        function(_, _, _, _, cb) cb({ error = code }, nil) end,
+        function()
+          conjure.navigation_context(buf, 1, 0, function(ctx, err)
+            got_ctx, got_err = ctx, err
+          end, { transport = "bb" })
+        end
+      )
       assert.is_nil(got_ctx)
       assert.truthy(got_err:find(expected, 1, true), code)
     end
@@ -149,12 +154,12 @@ describe("conjure.navigation_context", function()
   end)
 end)
 
-describe("conjure.source_context_request", function()
+describe("conjure.navigation_context_request", function()
   it("round-trips a hostile source, cursor, and macro table", function()
     local source = 'quote" backslash\\ newline\ntab\tcontrol\1 cr\r\nmultibyte 日本語 😀 combining e'
       .. string.char(0xCC, 0x81)
       .. string.char(0, 8, 12)
-    local request = conjure.source_context_request(source, 12, 34, { defrule = "rule", defquery = "query" })
+    local request = conjure.navigation_context_request(source, 12, 34, { defrule = "rule", defquery = "query" })
     local decoded, err = edn.decode(request)
     assert.is_nil(err)
     assert.are.same(source, decoded.source)
@@ -164,15 +169,15 @@ describe("conjure.source_context_request", function()
   end)
 
   it("sorts macro names so the request is deterministic", function()
-    local request = conjure.source_context_request("", 1, 1, { zeta = "rule", alpha = "query" })
+    local request = conjure.navigation_context_request("", 1, 1, { zeta = "rule", alpha = "query" })
     assert.truthy(request:find('{"alpha" :query "zeta" :rule}', 1, true))
   end)
 end)
 
-describe("conjure.source_context_code", function()
+describe("conjure.navigation_context_code", function()
   it("calls the client navigation-context fn with the request", function()
-    local code = conjure.source_context_code('a"b', 3, 4, { defrule = "rule" })
-    assert.truthy(code:find("clara.explorer.server.client/navigation-context", 1, true))
+    local code = conjure.navigation_context_code('a"b', 3, 4, { defrule = "rule" })
+    assert.truthy(code:find("clara.explorer.server.editor.client/navigation-context", 1, true))
     assert.truthy(code:find(':source (str "a\\"b") :cursor {:line 3 :column 4}', 1, true))
   end)
 
@@ -206,15 +211,15 @@ describe("conjure.source_context_code", function()
       assert.is_true(#chunk <= 30000)
     end
     assert.are.same({}, conjure.source_chunks(""))
-    assert.truthy(conjure.source_context_code("", 1, 1, {}):find(":source (str )", 1, true))
+    assert.truthy(conjure.navigation_context_code("", 1, 1, {}):find(":source (str )", 1, true))
   end)
 end)
 
-describe("conjure.source_context", function()
+describe("conjure.navigation_context_for_source", function()
   it("sends the source on stdin over bb", function()
     local request
-    with_restore(conjure, "bb_source_context", function(edn_request, _cb) request = edn_request end, function()
-      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "bb" })
+    with_restore(conjure, "bb_navigation_context", function(edn_request, _cb) request = edn_request end, function()
+      conjure.navigation_context_for_source("x", 1, 2, { defrule = "rule" }, function() end, { transport = "bb" })
     end)
     assert.truthy(request:find(':source "x"', 1, true))
     assert.is_nil(request:find(":source (str", 1, true))
@@ -223,7 +228,7 @@ describe("conjure.source_context", function()
   it("sends bounded literals over nrepl", function()
     local code
     with_restore(conjure, "eval_edn", function(opts) code = opts.code end, function()
-      conjure.source_context("x", 1, 2, { defrule = "rule" }, function() end, { transport = "nrepl" })
+      conjure.navigation_context_for_source("x", 1, 2, { defrule = "rule" }, function() end, { transport = "nrepl" })
     end)
     assert.truthy(code:find("navigation-context", 1, true))
     assert.truthy(code:find(':source (str "x")', 1, true))
@@ -234,7 +239,7 @@ describe("conjure.source_context", function()
     local got
     with_restore(conjure, "last_error", nil, function()
       stub_eval(function(opts) opts.cb({ err = "boom " .. source, ex = "clojure.lang.ExceptionInfo" }) end)
-      conjure.source_context(
+      conjure.navigation_context_for_source(
         source,
         1,
         1,
@@ -258,7 +263,7 @@ describe("conjure.source_context", function()
     with_restore(conjure, "debug_log", function(msg) logs[#logs + 1] = msg end, function()
       with_restore(conjure, "last_error", nil, function()
         stub_eval(function() error(source) end)
-        conjure.source_context(
+        conjure.navigation_context_for_source(
           source,
           1,
           1,
@@ -280,9 +285,9 @@ describe("conjure.source_context", function()
   end)
 end)
 
-describe("conjure.bb_source_context", function()
+describe("conjure.bb_navigation_context", function()
   it("passes the request on stdin and keeps it out of argv and debug output", function()
-    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 2, 3, { defrule = "rule" })
+    local request = conjure.navigation_context_request("TOP-SECRET-SOURCE", 2, 3, { defrule = "rule" })
     local captured = {}
     local logs = {}
     with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
@@ -294,12 +299,12 @@ describe("conjure.bb_source_context", function()
             captured.on_exit = on_exit
             return {}
           end, function()
-            conjure.bb_source_context(request, function() end)
+            conjure.bb_navigation_context(request, function() end)
           end)
         end)
       end)
     end)
-    assert.are.same({ "bb", "/p/editor-client.bb", "--source-context" }, captured.cmd)
+    assert.are.same({ "bb", "/p/editor-client.bb", "--navigation-context" }, captured.cmd)
     assert.are.same(true, captured.opts.text)
     assert.are.same(request, captured.opts.stdin)
     for _, line in ipairs(logs) do
@@ -319,7 +324,7 @@ describe("conjure.bb_source_context", function()
           })
           return {}
         end, function()
-          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+          conjure.bb_navigation_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
         end)
       end)
     end)
@@ -337,7 +342,7 @@ describe("conjure.bb_source_context", function()
           on_exit({ code = 0, stdout = "{:broken", stderr = "" })
           return {}
         end, function()
-          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+          conjure.bb_navigation_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
         end)
       end)
     end)
@@ -351,7 +356,7 @@ describe("conjure.bb_source_context", function()
     with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
       with_restore(vim.fn, "filereadable", function() return 1 end, function()
         with_restore(vim, "system", function() error("spawn failed") end, function()
-          conjure.bb_source_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
+          conjure.bb_navigation_context('{:source ""}', function(result, err) got = { result = result, err = err } end)
         end)
       end)
     end)
@@ -361,14 +366,14 @@ describe("conjure.bb_source_context", function()
 
   it("reports a non-zero exit without the request", function()
     local got
-    local request = conjure.source_context_request("TOP-SECRET-SOURCE", 1, 1, {})
+    local request = conjure.navigation_context_request("TOP-SECRET-SOURCE", 1, 1, {})
     with_restore(conjure, "bb_script", function() return "/p/editor-client.bb" end, function()
       with_restore(vim.fn, "filereadable", function() return 1 end, function()
         with_restore(vim, "system", function(_cmd, _opts, on_exit)
           on_exit({ code = 3, stdout = "", stderr = "boom" })
           return {}
         end, function()
-          conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+          conjure.bb_navigation_context(request, function(result, err) got = { result = result, err = err } end)
         end)
       end)
     end)
@@ -379,7 +384,7 @@ describe("conjure.bb_source_context", function()
   end)
 end)
 
-describe("conjure.bb_source_context integration", function()
+describe("conjure.bb_navigation_context integration", function()
   it("answers a real 10K-line request through bb", function()
     if vim.fn.executable("bb") ~= 1 then
       pending("bb not on PATH")
@@ -399,18 +404,18 @@ describe("conjure.bb_source_context integration", function()
       ';; hostile "quote" \\ backslash tab\t ctrl\1 日本語 😀',
       "",
     }, "\n")
-    local request = conjure.source_context_request(source, filler_lines + 3, 10, { defrule = "rule" })
+    local request = conjure.navigation_context_request(source, filler_lines + 3, 10, { defrule = "rule" })
     local got
-    conjure.bb_source_context(request, function(result, err) got = { result = result, err = err } end)
+    conjure.bb_navigation_context(request, function(result, err) got = { result = result, err = err } end)
     vim.wait(30000, function() return got ~= nil end, 50)
-    assert.is_not_nil(got, "bb source-context timed out")
+    assert.is_not_nil(got, "bb navigation-context timed out")
     assert.is_nil(got.err)
     assert.are.same("big.ns/target-rule", got.result.production)
     assert.are.same("Application", got.result.token)
     assert.are.same("lhs", got.result.side)
   end)
 
-  it("smoke: offline navigate and cursor-provenance run end-to-end through real bb --source-context", function()
+  it("smoke: offline navigate and cursor-provenance run end-to-end through real bb --navigation-context", function()
     if vim.fn.executable("bb") ~= 1 then
       pending("bb not on PATH")
       return
@@ -480,7 +485,7 @@ describe("conjure.production_position", function()
     assert.truthy(req:find('{"alpha" :query "zeta" :rule}', 1, true))
 
     local code = conjure.production_position_code('a"b', "my.ns/my-rule", { defrule = "rule" })
-    assert.truthy(code:find("clara.explorer.server.client/production-position", 1, true))
+    assert.truthy(code:find("clara.explorer.server.editor.client/production-position", 1, true))
     assert.truthy(code:find(':source (str "a\\"b") :production "my.ns/my-rule"', 1, true))
   end)
 
@@ -607,7 +612,7 @@ describe("conjure.locate_production", function()
     assert.truthy(req_empty_skip:find(":skip-directories []", 1, true))
 
     local code = conjure.locate_production_code({ "/a" }, "my.ns", "my.ns/r", { defrule = "rule" }, { "target" })
-    assert.truthy(code:find("clara.explorer.server.client/locate-production", 1, true))
+    assert.truthy(code:find("clara.explorer.server.editor.client/locate-production", 1, true))
     assert.truthy(code:find(':skip-directories ["target"]', 1, true))
   end)
 

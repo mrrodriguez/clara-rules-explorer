@@ -1,6 +1,6 @@
 (ns clara.explorer.ns-form-reader-test
   "The shared `(ns …)` grammar. Both projections — `clara.explorer.ns-deps/parse-ns-source` and
-  `clara.explorer.server.ns-form` — are tested through this reader, so the cases here are the
+  `clara.explorer.server.editor.ns-form` — are tested through this reader, so the cases here are the
   grammar itself: libspec shapes, options, imports, `:refer-clojure`, and the text-level edge
   cases."
   (:require

@@ -1,6 +1,6 @@
-(ns clara.explorer.server.token-scan-fixtures
+(ns clara.explorer.server.editor.token-scan-fixtures
   "Shared corpus for the two copies of the auto-keyword scanner: the one in
-  `clara.explorer.server.tokens` and the one inlined in the editor resolve-form template. The
+  `clara.explorer.server.editor.tokens` and the one inlined in the editor resolve-form template. The
   template cannot require `tokens` (it evals on a REPL with no explorer on the classpath), so the
   copies are pinned behaviourally by running both against this list.")
 

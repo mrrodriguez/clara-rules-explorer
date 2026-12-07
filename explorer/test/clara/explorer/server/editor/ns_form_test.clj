@@ -1,12 +1,12 @@
-(ns clara.explorer.server.ns-form-test
+(ns clara.explorer.server.editor.ns-form-test
   "Static resolution of a raw fact-type token against a buffer's `ns` form text.
 
   The analysis here is a hand-built map carrying just what the resolver reads — the
   `:fact-types` keys (the symbol table) and the `:rules` / `:queries` summaries whose callsites
   record a `:constructor-sym` — so each precedence rule is tested in isolation. The generated
-  path over a real analysis is covered by `clara.explorer.server.static-resolution-test`."
+  path over a real analysis is covered by `clara.explorer.server.editor.static-resolution-test`."
   (:require
-   [clara.explorer.server.ns-form :as ns-form]
+   [clara.explorer.server.editor.ns-form :as ns-form]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [schema.test :as st]))

@@ -1,8 +1,8 @@
-(ns clara.explorer.source-context.corpus
+(ns clara.explorer.server.editor.corpus
   "The shared source/cursor/expected-context corpus and its large-source fixtures.
 
-   The corpus is check-in data, not code: `test-resources/clara/explorer/source_context/corpus.edn`
-   is the single behavioral oracle for `clara.explorer.server.source-context` on the JVM and under
+   The corpus is check-in data, not code: `test-resources/clara/explorer/server/editor/corpus.edn`
+   is the single behavioral oracle for `clara.explorer.server.editor.inspect` on the JVM and under
    babashka. This namespace only loads it, turns the human-readable cursor marker into the contract's
    1-based line and character column, and generates the deterministic large sources the transport
    and reader benchmarks use. It must stay runtime-neutral so a bb script can require it too."
@@ -12,7 +12,7 @@
 
 (def corpus-resource
   "Classpath location of the shared corpus."
-  "clara/explorer/source_context/corpus.edn")
+  "clara/explorer/server/editor/corpus.edn")
 
 (def cursor-marker
   "The single character a corpus `:source` uses to say where the cursor is. It is removed before

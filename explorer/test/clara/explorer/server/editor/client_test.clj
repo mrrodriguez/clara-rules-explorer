@@ -1,11 +1,11 @@
-(ns clara.explorer.server.client-test
+(ns clara.explorer.server.editor.client-test
   (:require [clara.rules :as r]
             [clara.explorer.server.cache :as cache]
-            [clara.explorer.server.client :as client]
-            [clara.explorer.server.navigate :as navigate]
+            [clara.explorer.server.editor.client :as client]
+            [clara.explorer.server.editor.inspect :as inspect]
+            [clara.explorer.server.editor.locate :as locate]
+            [clara.explorer.server.editor.navigate :as navigate]
             [clara.explorer.server.serve :as server]
-            [clara.explorer.server.source-context :as source-context]
-            [clara.explorer.server.source-locate :as source-locate]
             [clara.explorer.analyze :as analyze]
             [clara.explorer.annotation-fixtures :as fixtures]
             [clara.explorer.annotations.merge :as ann.merge]
@@ -14,8 +14,8 @@
             [clara.explorer.test.rules.loan-app-rules]
             [clara.explorer.test.rules.loan-doc-rules]
             [clara.explorer.test.rules.loan-hierarchy-rules :as lhr]
-            [clara.explorer.server.tokens :as tokens]
-            [clara.explorer.server.token-scan-fixtures :as scan-fixtures]
+            [clara.explorer.server.editor.tokens :as tokens]
+            [clara.explorer.server.editor.token-scan-fixtures :as scan-fixtures]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -289,7 +289,7 @@
   round-trip), which re-root `*ns*`, and the template's unqualified
   `read-string` must compile against a full clojure.core refer."
   [caller-ns token]
-  (binding [*ns* (the-ns 'clara.explorer.server.client-test)]
+  (binding [*ns* (the-ns 'clara.explorer.server.editor.client-test)]
     (eval (read-string (tokens/editor-token-resolve-form caller-ns token)))))
 
 (deftest test-read-token-refuses-auto-keywords-without-the-caller-namespace
@@ -392,7 +392,7 @@
 
 (deftest test-editor-resolve-form-stays-in-sync
   (let [root (repo-root)
-        canonical (slurp (io/file root "explorer/resources/clara/explorer/server/editor-resolve-form.clj"))
+        canonical (slurp (io/file root "explorer/resources/clara/explorer/server/editor/resolve-form.clj"))
         el (slurp (io/file root "editor/emacs/editor-resolve-form.clj"))
         lua (slurp (io/file root "editor/neovim/lua/clara-explorer/editor-resolve-form.clj"))]
     (is (= canonical el)
@@ -540,7 +540,7 @@
 
 (defrecord ^:private CapturingLoggerFactory [events-atom]
   log-impl/LoggerFactory
-  (name [_this] "clara.explorer.server.client-test/capturing")
+  (name [_this] "clara.explorer.server.editor.client-test/capturing")
   (get-logger [this logger-ns]
     (get-capturing-logger this logger-ns)))
 
@@ -557,7 +557,7 @@
 ;; Source navigation context — no registered system required
 ;; ---------------------------------------------------------------------------
 
-(def ^:private source-context-macros
+(def ^:private production-macros
   {"defrule" :rule
    "defquery" :query})
 
@@ -578,7 +578,7 @@
              (client/navigation-context
               {:source source
                :cursor {:line 3 :column 10}
-               :production-macros source-context-macros}))))))
+               :production-macros production-macros}))))))
 
 (deftest navigation-context-reports-stable-errors
   (testing "an out-of-range cursor"
@@ -586,23 +586,23 @@
            (client/navigation-context
             {:source "(ns my.ns)"
              :cursor {:line 99 :column 1}
-             :production-macros source-context-macros}))))
+             :production-macros production-macros}))))
   (testing "a malformed source does not fail before the operation or allocate byte arrays"
     (is (= {:error :unreadable-source}
            (client/navigation-context
             {:source nil
              :cursor {:line 1 :column 1}
-             :production-macros source-context-macros}))))
+             :production-macros production-macros}))))
   (testing "an unexpected throw never surfaces a source-bearing message"
-    (with-redefs [source-context/->navigation-context
+    (with-redefs [inspect/->navigation-context
                   (fn [_] (throw (ex-info "source fragment: (r/defrule secret" {})))]
       (let [{:keys [result events]}
             (run-with-captured-logs
              #(client/navigation-context
                {:source "(ns my.ns)"
                 :cursor {:line 1 :column 1}
-                :production-macros source-context-macros}))]
-        (is (= {:error :source-context-failed} result))
+                :production-macros production-macros}))]
+        (is (= {:error :navigation-context-failed} result))
         (is (some #(= :error (:level %)) events))))))
 
 (deftest navigation-context-logs-never-carry-source-or-exception-text
@@ -613,22 +613,22 @@
              #(client/navigation-context
                {:source (format "(ns my.ns)\n;; %s\n(r/defrule foo [Application] => 1)" secret)
                 :cursor {:line 3 :column 18}
-                :production-macros source-context-macros}))]
+                :production-macros production-macros}))]
         (is (= "Application" (:token result)))
         (is (= [:info :info] (mapv :level events)))
         (is (every? #(not (str/includes? (:message %) secret)) events))
         (is (every? #(not (str/includes? (:message %) ":ns-form")) events))))
     (testing "error logs emit exception class without source or exception message"
-      (with-redefs [source-context/->navigation-context
+      (with-redefs [inspect/->navigation-context
                     (fn [_] (throw (ex-info secret {})))]
         (let [{:keys [result events]}
               (run-with-captured-logs
                #(client/navigation-context
                  {:source secret
                   :cursor {:line 1 :column 1}
-                  :production-macros source-context-macros}))
+                  :production-macros production-macros}))
               error-events (filterv #(= :error (:level %)) events)]
-          (is (= {:error :source-context-failed} result))
+          (is (= {:error :navigation-context-failed} result))
           (is (= 1 (count error-events)))
           (is (str/includes? (:message (first error-events)) "clojure.lang.ExceptionInfo"))
           (is (every? #(not (str/includes? (:message %) secret)) events))
@@ -646,28 +646,28 @@
            (client/production-position
             {:source "(ns my.ns)\n(let [x 1]\n  (r/defrule foo [A] => x))\n"
              :production "my.ns/foo"
-             :production-macros source-context-macros})))))
+             :production-macros production-macros})))))
 
 (deftest production-position-reports-stable-errors-and-redacts-logs
   (is (= {:error :not-found}
          (client/production-position
           {:source "(ns my.ns)\n(r/defrule other [A] => 1)"
            :production "my.ns/missing"
-           :production-macros source-context-macros})))
+           :production-macros production-macros})))
   (is (= {:error :unreadable-source}
          (client/production-position
           {:source nil
            :production "my.ns/foo"
-           :production-macros source-context-macros})))
+           :production-macros production-macros})))
   (let [secret "TOP-SECRET-POSITION-SOURCE"]
-    (with-redefs [source-context/find-production-position
+    (with-redefs [inspect/find-production-position
                   (fn [_] (throw (ex-info secret {})))]
       (let [{:keys [result events]}
             (run-with-captured-logs
              #(client/production-position
                {:source secret
                 :production "my.ns/foo"
-                :production-macros source-context-macros}))
+                :production-macros production-macros}))
             error-events (filterv #(= :error (:level %)) events)]
         (is (= {:error :production-position-failed} result))
         (is (= 1 (count error-events)))
@@ -693,12 +693,12 @@
                (client/locate-production
                 {:roots [(.getPath root)]
                  :production "demo-ns.core/foo"
-                 :production-macros source-context-macros})))
+                 :production-macros production-macros})))
         (is (= {:error :not-found}
                (client/locate-production
                 {:roots [(.getPath root)]
                  :production "no.such.ns/foo"}))))
-      (with-redefs [source-locate/locate-production
+      (with-redefs [locate/locate-production
                     (fn [_] (throw (ex-info "secret-boom" {})))]
         (let [{:keys [result events]}
               (run-with-captured-logs

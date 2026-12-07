@@ -65,7 +65,7 @@
       (should (progn (clara-explorer--choose-or-jump :consumer "X" (vector t1)) t)))))
 
 ;; ---------------------------------------------------------------------------
-;; Cursor conversion, buffer snapshot, and shared source-context adapter
+;; Cursor conversion, buffer snapshot, and shared navigation-context adapter
 ;; ---------------------------------------------------------------------------
 
 (ert-deftest cursor-position-counts-code-points-not-bytes-or-display-columns ()
@@ -128,14 +128,14 @@
         (kill-buffer buf))
       (when (file-exists-p file) (delete-file file)))))
 
-(ert-deftest context-calls-shared-source-context-and-unpacks-fields ()
+(ert-deftest context-calls-shared-navigation-context-and-unpacks-fields ()
   (with-temp-buffer
     (insert "(ns my.ns)\n(r/defrule my-rule [Application] => 1)\n")
     (goto-char (point-min))
     (search-forward "Application")
     (goto-char (match-beginning 0))
     (let (captured)
-      (cl-letf (((symbol-function 'clara-explorer--source-context)
+      (cl-letf (((symbol-function 'clara-explorer--navigation-context)
                  (lambda (source line column transport conn)
                    (setq captured (list source line column transport conn))
                    (test--make-ctx-hash :production "my.ns/my-rule"
@@ -155,7 +155,7 @@
           (should (equal "(ns my.ns)" (plist-get ctx :ns-form)))
           (should (equal "Application" (plist-get ctx :token))))))))
 
-(ert-deftest context-uses-caller-ns-from-source-context-even-when-connected ()
+(ert-deftest context-uses-caller-ns-from-navigation-context-even-when-connected ()
   "`:caller-ns' and `:ns-form' come from the shared operation, never CIDER ns helpers."
   (with-temp-buffer
     (insert "(ns buffer.ns)\n(r/defrule r [X] => 1)\n")
@@ -163,7 +163,7 @@
                (lambda (&rest _) (error "must not ask CIDER for caller-ns")))
               ((symbol-function 'cider-get-ns-name)
                (lambda (&rest _) (error "must not ask CIDER for ns name")))
-              ((symbol-function 'clara-explorer--source-context)
+              ((symbol-function 'clara-explorer--navigation-context)
                (lambda (&rest _)
                  (test--make-ctx-hash :production "buffer.ns/r"
                                       :kind :rule
@@ -175,13 +175,13 @@
         (should (equal "buffer.ns" (plist-get ctx :caller-ns)))
         (should (equal "(ns buffer.ns)" (plist-get ctx :ns-form)))))))
 
-(ert-deftest prepare-query-messages-source-context-errors ()
+(ert-deftest prepare-query-messages-navigation-context-errors ()
   (dolist (case '((:invalid-cursor . "outside the buffer")
                   (:unreadable-source . "could not be read")
-                  (:source-context-failed . "source-context failed")))
+                  (:navigation-context-failed . "navigation-context failed")))
     (let (msg)
       (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
-                ((symbol-function 'clara-explorer--source-context)
+                ((symbol-function 'clara-explorer--navigation-context)
                  (lambda (&rest _) (test--make-ctx-hash :error (car case))))
                 ((symbol-function 'message)
                  (lambda (fmt &rest args) (setq msg (apply #'format fmt args))))
@@ -191,7 +191,7 @@
   ;; Absent :token is not an error — reports "not on a fact type"
   (let (msg)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
-              ((symbol-function 'clara-explorer--source-context)
+              ((symbol-function 'clara-explorer--navigation-context)
                (lambda (&rest _) (test--make-ctx-hash :caller-ns "my.ns" :ns-form "(ns my.ns)")))
               ((symbol-function 'message)
                (lambda (fmt &rest args) (setq msg (apply #'format fmt args))))
@@ -202,7 +202,7 @@
 (ert-deftest navigate-consumer-rejects-query-from-shared-context ()
   (let (msg dispatched)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
-              ((symbol-function 'clara-explorer--source-context)
+              ((symbol-function 'clara-explorer--navigation-context)
                (lambda (&rest _)
                  (test--make-ctx-hash :production "ns/my-q"
                                       :kind :query
@@ -223,7 +223,7 @@
 ;; Source-context transport (stdin pipe, chunking, redaction)
 ;; ---------------------------------------------------------------------------
 
-(ert-deftest bb-source-context-uses-stdin-not-argv ()
+(ert-deftest bb-navigation-context-uses-stdin-not-argv ()
   "The whole-buffer request must arrive on a stdin pipe; argv carries only the op flag."
   (let (captured-command captured-connection captured-coding captured-request)
     (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
@@ -244,13 +244,13 @@
               ((symbol-function 'parseedn-read-str)
                (lambda (s) (list :decoded s))))
       (should (equal '(:decoded "{:kind :rule}")
-                     (clara-explorer--bb-source-context "{:source \"…\"}"))))
-    (should (equal '("bb" "/p/editor-client.bb" "--source-context") captured-command))
+                     (clara-explorer--bb-navigation-context "{:source \"…\"}"))))
+    (should (equal '("bb" "/p/editor-client.bb" "--navigation-context") captured-command))
     (should (eq 'pipe captured-connection))
     (should (eq 'utf-8-unix captured-coding))
     (should (equal "{:source \"…\"}" captured-request))))
 
-(ert-deftest source-context-request-round-trips-hostile-source ()
+(ert-deftest navigation-context-request-round-trips-hostile-source ()
   "Quotes, backslashes, control characters, CRLF, and multibyte text survive EDN."
   (skip-unless (test-helper--parseedn-real-p))
   (let* ((print-escape-control-characters t)
@@ -258,7 +258,7 @@
          (source (concat "quote\" backslash\\ newline\ntab\tcontrol\u0001 cr\r\n"
                          "nul\u0000 backspace\u0008 formfeed\u000c\n"
                          "multibyte 日本語 😀 combining e\u0301"))
-         (request (clara-explorer--source-context-request source 12 34))
+         (request (clara-explorer--navigation-context-request source 12 34))
          (parsed (parseedn-read-str request))
          (cursor (gethash :cursor parsed))
          (macros (gethash :production-macros parsed)))
@@ -268,10 +268,10 @@
     (should (eq :rule (gethash "defrule" macros)))
     (should (eq :query (gethash "defquery" macros)))))
 
-(ert-deftest source-context-request-accepts-empty-source ()
+(ert-deftest navigation-context-request-accepts-empty-source ()
   (skip-unless (test-helper--parseedn-real-p))
   (let ((parsed (parseedn-read-str
-                 (clara-explorer--source-context-request "" 1 1))))
+                 (clara-explorer--navigation-context-request "" 1 1))))
     (should (equal "" (gethash :source parsed)))))
 
 (defun clara-explorer-test--large-source (filler-lines)
@@ -286,22 +286,22 @@ the whole source survives encoding, not just the prefix the reader reaches."
           ";; hostile \"quote\" \\ backslash tab\t ctrl\u0001"
           " nul\u0000 backspace\u0008 formfeed\u000c 日本語 😀\n"))
 
-(ert-deftest source-context-bb-answers-a-10k-line-source ()
-  "A real 10K-line request through `bb editor-client.bb --source-context'."
+(ert-deftest navigation-context-bb-answers-a-10k-line-source ()
+  "A real 10K-line request through `bb editor-client.bb --navigation-context'."
   (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
   (let* ((filler-lines 10000)
          (source (clara-explorer-test--large-source filler-lines))
          ;; Line 1 is the ns form, filler occupies lines 2..10001, the rule opens
          ;; on line 10002, and Application starts at column 10 of line 10003.
-         (request (clara-explorer--source-context-request
+         (request (clara-explorer--navigation-context-request
                    source (+ filler-lines 3) 10))
-         (ctx (clara-explorer--bb-source-context request)))
+         (ctx (clara-explorer--bb-navigation-context request)))
     (should (hash-table-p ctx))
     (should (equal "big.ns/target-rule" (gethash :production ctx)))
     (should (eq :lhs (gethash :side ctx)))
     (should (equal "Application" (gethash :token ctx)))))
 
-(ert-deftest source-context-code-chunks-multibyte-source-in-linear-count ()
+(ert-deftest navigation-context-code-chunks-multibyte-source-in-linear-count ()
   "Multibyte input must not shrink every chunk to one character."
   (let* ((source (apply #'concat (make-list 15000 "日本語😀")))
          (chunks (clara-explorer--source-chunks source)))
@@ -311,15 +311,15 @@ the whole source survives encoding, not just the prefix the reader reaches."
       (should (<= (string-bytes chunk)
                   clara-explorer--nrepl-source-chunk-bytes)))))
 
-(ert-deftest source-context-code-calls-the-client-fn ()
-  (let ((code (clara-explorer--source-context-code "a\"b" 3 4)))
+(ert-deftest navigation-context-code-calls-the-client-fn ()
+  (let ((code (clara-explorer--navigation-context-code "a\"b" 3 4)))
     (should (string-match-p
-             (regexp-quote "clara.explorer.server.client/navigation-context")
+             (regexp-quote "clara.explorer.server.editor.client/navigation-context")
              code))
     (should (string-match-p (regexp-quote "a\\\"b") code))
     (should (string-match-p (regexp-quote ":cursor {:line 3 :column 4}") code))))
 
-(ert-deftest source-context-code-chunks-a-10k-line-source ()
+(ert-deftest navigation-context-code-chunks-a-10k-line-source ()
   "No single literal may exceed the JVM class-file string-constant limit."
   (let* ((source (clara-explorer-test--large-source 10000))
          (chunks (clara-explorer--source-chunks source)))
@@ -332,33 +332,33 @@ the whole source survives encoding, not just the prefix the reader reaches."
     ;; bound leaves room for that.
     (should (<= (* 1.5 (string-bytes (car chunks))) 65535))))
 
-(ert-deftest source-context-dispatches-by-transport ()
+(ert-deftest navigation-context-dispatches-by-transport ()
   (let (bb-request nrepl-code nrepl-redact)
-    (cl-letf (((symbol-function 'clara-explorer--bb-source-context)
+    (cl-letf (((symbol-function 'clara-explorer--bb-navigation-context)
                (lambda (request) (setq bb-request request) '(:bb t)))
               ((symbol-function 'clara-explorer--eval-edn)
                (lambda (code _conn &optional redact)
                  (setq nrepl-code code)
                  (setq nrepl-redact redact)
                  '(:nrepl t))))
-      (should (equal '(:bb t) (clara-explorer--source-context "x" 1 1 'bb)))
-      (should (equal '(:nrepl t) (clara-explorer--source-context "x" 1 1 'nrepl)))
+      (should (equal '(:bb t) (clara-explorer--navigation-context "x" 1 1 'bb)))
+      (should (equal '(:nrepl t) (clara-explorer--navigation-context "x" 1 1 'nrepl)))
       (should (string-match-p (regexp-quote ":source \"x\"") bb-request))
       (should (string-match-p (regexp-quote "navigation-context") nrepl-code))
       (should (string-match-p (regexp-quote ":source (str \"x\")") nrepl-code))
       (should (eq t nrepl-redact)))))
 
-(ert-deftest source-context-forwards-connection-to-effective-transport ()
+(ert-deftest navigation-context-forwards-connection-to-effective-transport ()
   (let (seen-conn)
     (cl-letf (((symbol-function 'clara-explorer--effective-transport)
                (lambda (conn) (setq seen-conn conn) 'bb))
-              ((symbol-function 'clara-explorer--bb-source-context)
+              ((symbol-function 'clara-explorer--bb-navigation-context)
                (lambda (_request) '(:bb t))))
       (should (equal '(:bb t)
-                     (clara-explorer--source-context "x" 1 1 nil 'conn)))
+                     (clara-explorer--navigation-context "x" 1 1 nil 'conn)))
       (should (eq 'conn seen-conn)))))
 
-(ert-deftest source-context-nrepl-failure-redacts-the-source ()
+(ert-deftest navigation-context-nrepl-failure-redacts-the-source ()
   (let (messages)
     (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
                (lambda (_code _conn)
@@ -368,7 +368,7 @@ the whole source survives encoding, not just the prefix the reader reaches."
               ((symbol-function 'message)
                (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
       (let ((failure (should-error
-                      (clara-explorer--source-context "TOP-SECRET-SOURCE" 1 1 'nrepl))))
+                      (clara-explorer--navigation-context "TOP-SECRET-SOURCE" 1 1 'nrepl))))
         (should-not (string-match-p "TOP-SECRET-SOURCE"
                                     (error-message-string failure))))
       (dolist (msg messages)
@@ -421,7 +421,7 @@ the whole source survives encoding, not just the prefix the reader reaches."
         (code (clara-explorer--production-position-code "a\"b" "my.ns/a")))
     (should (string-match-p (regexp-quote ":production \"my.ns/a\"") req))
     (should (string-match-p (regexp-quote ":source \"(defrule a [] => 1)\"") req))
-    (should (string-match-p (regexp-quote "clara.explorer.server.client/production-position") code))
+    (should (string-match-p (regexp-quote "clara.explorer.server.editor.client/production-position") code))
     (should (string-match-p (regexp-quote ":source (str \"a\\\"b\")") code))
     (should (string-match-p (regexp-quote ":production \"my.ns/a\"") code))))
 
@@ -527,7 +527,7 @@ moves point, or pushes jump history."
     (let (code-seen)
       (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
                 ((symbol-function 'cider-current-repl) (lambda (&rest _) 'dummy-conn))
-                ((symbol-function 'clara-explorer--source-context)
+                ((symbol-function 'clara-explorer--navigation-context)
                  (lambda (_src _line _col _transport _conn)
                    (test--make-ctx-hash :caller-ns "test"
                                         :ns-form "(ns test)"
@@ -620,7 +620,7 @@ moves point, or pushes jump history."
     (should-not (string-match-p "%s" code))))
 
 (ert-deftest resolve-form-matches-canonical-template ()
-  "Guard against drift from `clara.explorer.server.tokens/editor-token-resolve-form`: the
+  "Guard against drift from `clara.explorer.server.editor.tokens/editor-token-resolve-form`: the
    canonical template's shape markers must all be present."
   (let ((code (clara-explorer--resolve-form "ns" "tok")))
     (dolist (frag '("(find-ns ns-sym)"
@@ -978,7 +978,7 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
               ((symbol-function 'clara-explorer--effective-transport) (lambda (_c) 'nrepl))
-              ((symbol-function 'clara-explorer--source-context)
+              ((symbol-function 'clara-explorer--navigation-context)
                (lambda (&rest _)
                  (test--make-ctx-hash :production "test/find-x"
                                       :kind :query
@@ -1801,7 +1801,7 @@ and macros, and dispatch to bb stdin or nREPL."
                ":skip-directories \\[\\]"
                (clara-explorer--locate-production-request '("/a") "demo.ns" "demo.ns/r"))))
     (let ((code (clara-explorer--locate-production-code '("/a") "demo.ns" "demo.ns/r")))
-      (should (string-match-p "clara\\.explorer\\.server\\.client/locate-production" code)))
+      (should (string-match-p "clara\\.explorer\\.server\\.editor\\.client/locate-production" code)))
     (let (bb-args bb-req nrepl-code)
       (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
                  (lambda (args req)
@@ -1936,7 +1936,7 @@ without opening it as an Emacs buffer, and a missing production leaves no buffer
 
 (defmacro with-offline-repl (ns-form &rest body)
   "Run BODY as if no CIDER session were connected.
-The shared source-context operation supplies NS-FORM and a local auto-keyword
+The shared navigation-context operation supplies NS-FORM and a local auto-keyword
 token; every nREPL entry point is stubbed to an error, so a body that reaches
 for the REPL fails loudly."
   (declare (indent 1))
@@ -1944,10 +1944,10 @@ for the REPL fails loudly."
              ((symbol-function 'cider-current-repl) (lambda (&rest _) (error "no REPL offline")))
              ((symbol-function 'cider-nrepl-sync-request:eval)
               (lambda (&rest _) (error "no eval offline")))
-             ((symbol-function 'clara-explorer--source-context)
+             ((symbol-function 'clara-explorer--navigation-context)
               (lambda (_src _line _col transport _conn)
                 (unless (eq transport 'bb)
-                  (error "offline source-context must use bb, got %S" transport))
+                  (error "offline navigation-context must use bb, got %S" transport))
                 (test--make-ctx-hash :production "my.ns/r"
                                      :kind :rule
                                      :side :lhs
@@ -1998,8 +1998,8 @@ for the REPL fails loudly."
             (should (equal (plist-get cursor-input :token) "::thing"))
             (should (equal (plist-get cursor-input :ns-form) "(ns my.ns)"))))))))
 
-(ert-deftest nrepl-commands-wire-source-context-to-navigate-and-provenance ()
-  "nREPL smoke: navigate and cursor-provenance flow through shared source-context."
+(ert-deftest nrepl-commands-wire-navigation-context-to-navigate-and-provenance ()
+  "nREPL smoke: navigate and cursor-provenance flow through shared navigation-context."
   (let ((clara-explorer-transport 'nrepl) nav-code prov-inputs source-calls)
     (with-temp-buffer
       (insert "(ns my.ns)\n(r/defrule r [?x <- Doc] => 1)\n")
@@ -2008,7 +2008,7 @@ for the REPL fails loudly."
       (goto-char (match-beginning 0))
       (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
                 ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-                ((symbol-function 'clara-explorer--source-context)
+                ((symbol-function 'clara-explorer--navigation-context)
                  (lambda (src line col transport conn)
                    (push (list src line col transport conn) source-calls)
                    (test--make-ctx-hash :production "my.ns/r"
@@ -2073,7 +2073,7 @@ for the REPL fails loudly."
         (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))))))
 
 (ert-deftest prepare-query-offline-real-bb-roundtrip-with-multibyte-and-local-keyword ()
-  "End-to-end offline query preparation through real `bb --source-context' on LHS and RHS."
+  "End-to-end offline query preparation through real `bb --navigation-context' on LHS and RHS."
   (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
   (let ((clara-explorer-transport 'auto))
     (with-temp-buffer
@@ -2115,7 +2115,7 @@ for the REPL fails loudly."
       (insert "(ns my.ns)\n(r/defrule y [?t <- ::thing] => 1)\n")
       (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
                 ((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
-                ((symbol-function 'clara-explorer--source-context)
+                ((symbol-function 'clara-explorer--navigation-context)
                  (lambda (_src _line _col transport _conn)
                    (should (eq 'bb transport))
                    (test--make-ctx-hash :production "my.ns/y"

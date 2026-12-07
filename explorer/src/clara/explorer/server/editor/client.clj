@@ -1,12 +1,9 @@
-(ns clara.explorer.server.client
+(ns clara.explorer.server.editor.client
   "Editor-facing query surface. Pure EDN in, EDN out. No HTTP.
 
    Both the Emacs (CIDER) and neovim (Conjure) clients eval
-   `clara.explorer.server.client/navigate`,
-   `clara.explorer.server.client/fact-type-provenance`,
-   `clara.explorer.server.client/navigation-context`,
-   `clara.explorer.server.client/production-position`, or
-   `clara.explorer.server.client/locate-production` over nREPL and read the printed EDN
+   `navigate`, `fact-type-provenance`, `navigation-context`,
+   `production-position`, or `locate-production` over nREPL and read the printed EDN
    result.  This namespace is the JVM shell: system registration, schema
    validation, live-namespace token resolution, and var-metadata source
    locations. The navigation itself lives in `nav/navigate` and
@@ -14,7 +11,7 @@
 
    `navigation-context`, `production-position`, and `locate-production` need no
    registered system and read no artifacts — they are the JVM twins of
-   `bb bin/editor-client.bb --source-context`, `--production-position`, and
+   `bb bin/editor-client.bb --navigation-context`, `--production-position`, and
    `--locate-production`.
 
    Resolution reuses the analyzer's own logic (`ctor/resolve-record-type`
@@ -25,11 +22,11 @@
   (:require [clara.explorer.server.cache :as cache]
             [clara.explorer.server.serve :as server]
             [clara.explorer.analyze.ctor :as ctor]
-            [clara.explorer.server.navigate :as nav]
-            [clara.explorer.server.schema :as schema]
-            [clara.explorer.server.source-context :as source-context]
-            [clara.explorer.server.source-locate :as source-locate]
-            [clara.explorer.server.tokens :as tokens]
+            [clara.explorer.server.editor.inspect :as inspect]
+            [clara.explorer.server.editor.locate :as locate]
+            [clara.explorer.server.editor.navigate :as nav]
+            [clara.explorer.server.editor.schema :as schema]
+            [clara.explorer.server.editor.tokens :as tokens]
             [clojure.string :as str]
             [clojure.tools.logging :as log]
             [schema.core :as s]))
@@ -45,7 +42,7 @@
    `server/start-system!`) as the system `navigate` queries."
   [sys]
   (reset! registered-system sys)
-  (log/info "clara.explorer.server.client: system registered")
+  (log/info "clara.explorer.server.editor.client: system registered")
   ::ok)
 
 (defn get-current-system
@@ -252,21 +249,21 @@
     "n/a"))
 
 (s/defn navigation-context :- schema/NavigationContextResponse
-  "Answers a `schema/NavigationContextInput` from the shared source-context operation: the
+  "Answers a `schema/NavigationContextInput` from `inspect/->navigation-context`: the
    production enclosing the cursor, its structural side, and the fact-type token under it.
 
    No explorer system is needed — this is pure source analysis over the buffer text the editor
    sends — so it also works before a session exists. The whole buffer arrives in `:source`, which
    is why neither the success log nor the failure path prints it: diagnostics carry only the
    cursor, byte count, and production-macro count. An unexpected throw answers
-   `{:error :source-context-failed}` rather than an exception whose message might quote source."
+   `{:error :navigation-context-failed}` rather than an exception whose message might quote source."
   [input]
   (let [{:keys [source cursor production-macros]} (when (map? input) input)
         source-byte-length (get-source-byte-length source)]
     (log/infof "navigation-context: cursor=%s bytes=%s macros=%s"
                (pr-str cursor) (or source-byte-length "n/a") (safe-coll-count production-macros))
     (try
-      (let [result (source-context/->navigation-context input)]
+      (let [result (inspect/->navigation-context input)]
         (if (:error result)
           (log/warnf "navigation-context: %s" (:error result))
           (log/infof "navigation-context: production=%s kind=%s side=%s token?=%s"
@@ -276,10 +273,10 @@
       (catch Throwable e
         (log/errorf "navigation-context failed: cursor=%s bytes=%s class=%s"
                     (pr-str cursor) (or source-byte-length "n/a") (-> e class Class/.getName))
-        {:error :source-context-failed}))))
+        {:error :navigation-context-failed}))))
 
 (s/defn production-position :- schema/ProductionPositionResponse
-  "Answers a `schema/ProductionPositionInput` from the shared production-position operation: the
+  "Answers a `schema/ProductionPositionInput` from `inspect/find-production-position`: the
    opening 1-based `{:line :column}` of `:production` in `:source`.
 
    No explorer system is needed — this is pure source analysis over the displayed buffer text — and
@@ -290,7 +287,7 @@
     (log/infof "production-position: production=%s bytes=%s macros=%s"
                production (or source-byte-length "n/a") (safe-coll-count production-macros))
     (try
-      (let [result (source-context/find-production-position input)]
+      (let [result (inspect/find-production-position input)]
         (if (:error result)
           (log/warnf "production-position: production=%s error=%s" production (:error result))
           (log/infof "production-position: production=%s line=%d column=%d"
@@ -302,7 +299,7 @@
         {:error :production-position-failed}))))
 
 (s/defn locate-production :- schema/LocateProductionResponse
-  "Answers a `schema/LocateProductionInput` from the shared source-root locator: walks `:roots`
+  "Answers a `schema/LocateProductionInput` from `locate/locate-production`: walks `:roots`
    for namespace-munged `.clj`/`.cljc` files, validates the `ns` form, and returns
    `{:file … :line … :column …}` (or `{:file … :position-error …}` / `{:error :not-found}`).
 
@@ -313,7 +310,7 @@
     (log/infof "locate-production: ns=%s production=%s roots=%s"
                ns production (safe-coll-count roots))
     (try
-      (let [result (source-locate/locate-production input)]
+      (let [result (locate/locate-production input)]
         (if (:error result)
           (log/warnf "locate-production: ns=%s production=%s error=%s" ns production (:error result))
           (log/infof "locate-production: ns=%s production=%s file=%s line=%s column=%s"

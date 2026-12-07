@@ -1,4 +1,4 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.tokens
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.tokens
   "Pure token helpers shared by the JVM editor client and the babashka editor client: kind-explicit
   name checks, constructor-syntax normalization, the editor resolve-form builder, and
   authored-callsite string matching.
@@ -21,8 +21,8 @@
   reported.
 
   This body is intentionally kept line-for-line with the copy inlined in
-  `explorer/resources/clara/explorer/server/editor-resolve-form.clj`, the template
-  `clara.explorer.server.tokens/editor-token-resolve-form` fills. That template cannot require this
+  `explorer/resources/clara/explorer/server/editor/resolve-form.clj`, the template
+  `editor-token-resolve-form` fills. That template cannot require this
   namespace because it is evaled on a REPL with no explorer on the classpath. The two copies are
   pinned by a shared parity corpus in the tests."
   [s]
@@ -66,7 +66,7 @@
 (defn normalize-ctor-target
   "If symbol token form uses Java constructor syntax, the class symbol it denotes: `X.` → `X`,
   `X/new` → `X`. Otherwise nil — record constructors (`->X`, `map->X`) and plain symbols are for
-  `ns-resolve` to settle. The syntax half of `clara.explorer.server.client/resolve-ctor-token`, minus
+  `ns-resolve` to settle. The syntax half of `clara.explorer.server.editor.client/resolve-ctor-token`, minus
   the classpath half."
   [form]
   (let [n (name form)
@@ -105,6 +105,6 @@
   `str` of keywords, the raw token text for any other readable form (the client normalizes those),
   and nil when the token is unreadable — the editor falls back to the raw token then."
   [caller-ns token]
-  (format (slurp (io/resource "clara/explorer/server/editor-resolve-form.clj"))
+  (format (slurp (io/resource "clara/explorer/server/editor/resolve-form.clj"))
           (pr-str (str caller-ns))
           (pr-str (str token))))

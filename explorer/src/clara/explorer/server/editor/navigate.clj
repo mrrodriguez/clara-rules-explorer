@@ -1,4 +1,4 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.navigate
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.navigate
   "Pure editor navigation over a rehydrated rulebase-analysis map, answering two operations: given
   an analysis and a `schema/NavigateInput`, `navigate` says which productions produce or consume the
   type under the cursor; given a `schema/FactTypeProvenanceInput`, `fact-type-provenance` answers an
@@ -6,13 +6,13 @@
 
    Runtime-provided capabilities arrive as a `schema/NavigateRuntime`, so this namespace
   stays free of namespace resolution, class-loading, and var metadata.
-  `clara.explorer.server.client/navigate` and `clara.explorer.server.client/fact-type-provenance`
+  `clara.explorer.server.editor.client/navigate` and `clara.explorer.server.editor.client/fact-type-provenance`
   supply the JVM implementations (live `ns-resolve` over the editor's namespaces, source locations
   from var metadata); the babashka client supplies fully-qualified-assuming ones with an
   always-absent source."
-  (:require [clara.explorer.server.ns-form :as ns-form]
-            [clara.explorer.server.schema :as schema]
-            [clara.explorer.server.tokens :as tokens]
+  (:require [clara.explorer.server.editor.ns-form :as ns-form]
+            [clara.explorer.server.editor.schema :as schema]
+            [clara.explorer.server.editor.tokens :as tokens]
             [clojure.set :as set]
             [schema.core :as s]))
 
@@ -327,7 +327,7 @@
   "Resolves editor navigation for a fact-type token over `analysis`, answering a
    `schema/NavigateResponse`. `input` is a `schema/NavigateInput` (`:production` nil
    selects the global path). Performs no input validation and no logging —
-   `clara.explorer.server.client/navigate` is the validating, logging JVM entry point."
+   `clara.explorer.server.editor.client/navigate` is the validating, logging JVM entry point."
   [analysis :- s/Any runtime :- schema/NavigateRuntime input :- schema/NavigateInput]
   (let [{:keys [production side caller-ns token]} input
         caller-ns-sym (some-> caller-ns symbol)
@@ -637,7 +637,7 @@
    until a path cycle repeats, `:cycle?`, or a production was already expanded in this response,
    `:seen?`). A `:cursor` root resolves any token to its fact type; a `:production` root expands
    that production one layer. Performs no input validation beyond what the schema cannot express —
-   `clara.explorer.server.client/fact-type-provenance` is the validating, logging JVM entry point."
+   `clara.explorer.server.editor.client/fact-type-provenance` is the validating, logging JVM entry point."
   [analysis :- s/Any runtime :- schema/NavigateRuntime input :- schema/FactTypeProvenanceInput]
   (let [{:keys [node direction depth ancestors]} input
         {node-kind :kind node-name :name node-input :input} node

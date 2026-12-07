@@ -29,16 +29,16 @@ The same feature ships as two clients over one shared contract:
 All navigation and source-structure semantics live in shared Clojure — pure EDN
 in, EDN out, no HTTP, no transport-specific types:
 
-- **Graph queries:** `clara.explorer.server.navigate` (`navigate` and
-  `fact-type-provenance`), served by `clara.explorer.server.client` on the JVM
+- **Graph queries:** `clara.explorer.server.editor.navigate` (`navigate` and
+  `fact-type-provenance`), served by `clara.explorer.server.editor.client` on the JVM
   and `bb bin/editor-client.bb` over persisted artifacts offline.
 - **Source structure, positioning, and source-root lookup:**
-  `clara.explorer.server.source-parse` (rewrite-clj CST),
-  `clara.explorer.server.source-context` (`->navigation-context` and
-  `find-production-position`), and `clara.explorer.server.source-locate`
+  `clara.explorer.server.editor.parse` (rewrite-clj CST),
+  `clara.explorer.server.editor.inspect` (`->navigation-context` and
+  `find-production-position`), and `clara.explorer.server.editor.locate`
   (`locate-production`), served system-free by
-  `clara.explorer.server.client/{navigation-context,production-position,locate-production}`
-  on the JVM and `bb bin/editor-client.bb --source-context | --production-position | --locate-production`
+  `clara.explorer.server.editor.client/{navigation-context,production-position,locate-production}`
+  on the JVM and `bb bin/editor-client.bb --navigation-context | --production-position | --locate-production`
   (EDN map on stdin) under babashka.
 
 Each editor is a thin buffer/cursor adapter + transport + UX shell. No absolute
@@ -50,7 +50,7 @@ Start the server in your REPL and register it:
 
 ```clojure
 (require '[clara.explorer.server.serve :as server]
-         '[clara.explorer.server.client :as client])
+         '[clara.explorer.server.editor.client :as client])
 
 (def explorer-system
   (server/start! {:session my-session :port 9999}))
@@ -66,7 +66,7 @@ Start the server in your REPL and register it:
 (`conditions/extract-lhs-fact-types` contract) — class name, keyword,
 `pr-str`'d string/tuple/map. Both editors send the whole current buffer text
 (unsaved edits included) and a 1-based line + Unicode code-point column to
-shared `clara.explorer.server.source-context/->navigation-context`, which
+shared `clara.explorer.server.editor.inspect/->navigation-context`, which
 extracts `:production`, `:kind`, `:side`, `:caller-ns`, `:ns-form`, and
 `:token` from one rewrite-clj CST model:
 
@@ -91,11 +91,11 @@ declared types and the serialized dynamic-insert/retract callsite linkage.
 ## Offline navigation (no REPL)
 
 Both operations run with **no REPL at all** when the effective transport is
-babashka: the editor gathers context through `bb editor-client.bb --source-context`
+babashka: the editor gathers context through `bb editor-client.bb --navigation-context`
 (which returns the raw token, `:caller-ns`, and the buffer's top-level
 `(ns …)` form as `:ns-form`), then shells out to `bb editor-client.bb` over the
 persisted artifacts. The backend resolves the token from `:ns-form`
-(`clara.explorer.server.ns-form`). A `(clojure.core/ns …)` header, reader
+(`clara.explorer.server.editor.ns-form`). A `(clojure.core/ns …)` header, reader
 conditional (`#?(:clj (ns …))`), and an indented `ns` form all count; a
 `(ns …)` inside a string, comment, `(comment …)`, `#_` discard, or another form
 does not. Neither editor carries a local `ns`-form scanner for navigation.
@@ -161,7 +161,7 @@ Targets are productions. Jump to a target means opening the file at the
    1. Connected REPL var metadata (`:file`) / classpath resource.
    2. An already-open buffer whose `ns` form names the namespace.
    3. Explicit/default source roots via shared
-      `clara.explorer.server.source-locate/locate-production` (walks
+      `clara.explorer.server.editor.locate/locate-production` (walks
       namespace-munged `.clj`/`.cljc` candidates, validates each candidate's
       top-level `ns` form, and returns `{:file :line :column}` in one call).
 
@@ -170,7 +170,7 @@ Targets are productions. Jump to a target means opening the file at the
    not open yet, whether it lives in the current checkout or a sibling one.
    For any open/modified buffer, REPL-located buffer, or `jar:` source,
    positioning runs through shared
-   `clara.explorer.server.source-context/find-production-position` against the
+   `clara.explorer.server.editor.inspect/find-production-position` against the
    authoritative displayed buffer text (unsaved edits included), returning the
    opening `(`'s 1-based line and Unicode code-point column — never trusting a
    stale REPL line and without per-editor regex searchers. Only when both the
@@ -198,8 +198,8 @@ on annotation/unit origin, so the operation and the UI are always called
 **fact type provenance**.
 
 The contract is one pure operation,
-`clara.explorer.server.navigate/fact-type-provenance`, answered by
-`clara.explorer.server.client/fact-type-provenance` on the JVM and by
+`clara.explorer.server.editor.navigate/fact-type-provenance`, answered by
+`clara.explorer.server.editor.client/fact-type-provenance` on the JVM and by
 `bb bin/editor-client.bb --provenance '<selection>' '<input>'` offline. The
 editor asks for one node's expansion; the backend does all graph work.
 
@@ -286,8 +286,8 @@ labels from the contract's fields, and manages windows and jump history. It
 does **not** parse Clojure source structure, scan for production definitions,
 walk source-root directories, read analysis maps, compute closures, detect
 cycles, compute bridge types, or shorten fact-type names. Source semantics live
-in `source_parse.clj` / `source_context.clj` / `source_locate.clj`; graph
-semantics live in `navigate.clj`.
+in `editor/parse.clj` / `editor/inspect.clj` / `editor/locate.clj`; graph
+semantics live in `editor/navigate.clj`.
 
 ## Refresh workflow (shared)
 
@@ -295,10 +295,10 @@ semantics live in `navigate.clj`.
 | -------------------------------------------------------- | -------------------------------------- |
 | Rule source on disk / annotations                        | refresh                                 |
 | Rules re-evaluated in the REPL (session stale)           | rebuild the session, then swap session |
-| `clara.explorer.server.*` source changed (namespace stale)  | `(require 'clara.explorer.server.client :reload)` in the REPL, or restart it |
+| `clara.explorer.server.*` source changed (namespace stale)  | `(require 'clara.explorer.server.editor.client :reload)` in the REPL, or restart it |
 
 A plain `require` is a no-op for already-loaded namespaces, so after the
-`clara.explorer.server.client` / `server` sources change, a running REPL must
+`clara.explorer.server.editor.client` / `server` sources change, a running REPL must
 reload them (`:reload`) or be restarted — otherwise a freshly-evaluated form
 can fail to compile with a `CompilerException` ("No such var …") against the
 stale namespace.
@@ -307,7 +307,7 @@ stale namespace.
 
 The swap command hot-swaps a rebuilt session into the running server. It
 prompts for a single EDN **opts map** (the argument to
-`clara.explorer.server.client/swap-session!`), e.g. `{:session s2}`. The simplest
+`clara.explorer.server.editor.client/swap-session!`), e.g. `{:session s2}`. The simplest
 workflow: rebuild the session in the REPL and bind it to a var, then enter
 `{:session s2}` at the prompt.
 

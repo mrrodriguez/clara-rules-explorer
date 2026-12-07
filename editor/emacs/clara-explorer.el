@@ -20,12 +20,12 @@
 ;; uses the REPL when the connected session has an explorer system and the
 ;; persisted artifacts otherwise, and either can be forced.  Offline, the raw
 ;; token is sent with the buffer's own `ns' form, which the backend resolves
-;; against (`clara.explorer.server.ns-form').
+;; against (`clara.explorer.server.editor.ns-form').
 ;;
-;; All semantics live in `clara.explorer.server.source-context`,
-;; `clara.explorer.server.source-locate`,
-;; `clara.explorer.server.client/navigate`, and
-;; `clara.explorer.server.client/fact-type-provenance` (Clojure); this file is
+;; All semantics live in `clara.explorer.server.editor.inspect`,
+;; `clara.explorer.server.editor.locate`,
+;; `clara.explorer.server.editor.client/navigate`, and
+;; `clara.explorer.server.editor.client/fact-type-provenance` (Clojure); this file is
 ;; buffer/cursor adapter + transport + UX glue.  No machine-specific paths, home
 ;; directories, or ports are hard-coded anywhere.
 ;;
@@ -266,13 +266,13 @@ spell false as something else (e.g. the keyword `:false')."
 
 (defconst clara-explorer--server-probe-code
   (concat "(try (some? ((requiring-resolve"
-          " 'clara.explorer.server.client/get-current-system)))"
+          " 'clara.explorer.server.editor.client/get-current-system)))"
           " (catch Throwable _ false))")
   "Form evaluating to `true' when the connected repl has an explorer system.")
 
 (defun clara-explorer--server-available-p (&optional conn)
   "Non-nil when the connected CIDER session has a running explorer system.
-Probes `clara.explorer.server.client/get-current-system' via
+Probes `clara.explorer.server.editor.client/get-current-system' via
 `requiring-resolve'; a repl without the explorer on its classpath (or no
 registered system) resolves to nil."
   (let ((conn (or conn (and (cider-connected-p)
@@ -424,7 +424,7 @@ itself — only the subprocess's own stderr/stdout."
         (kill-buffer output)
         (kill-buffer errors)))))
 
-(defun clara-explorer--source-context-macros-edn ()
+(defun clara-explorer--production-macros-edn ()
   "The configured production-macro table as EDN `{\"name\" :kind …}'."
   (concat "{"
           (mapconcat (lambda (pair)
@@ -464,7 +464,7 @@ at most `clara-explorer--nrepl-source-chunk-bytes'."
         (setq start end)))
     (nreverse chunks)))
 
-(defun clara-explorer--source-context-request (source line column)
+(defun clara-explorer--navigation-context-request (source line column)
   "The EDN request for shared navigation-context over SOURCE at LINE/COLUMN.
 
 `source' is the whole current buffer text — unsaved edits included — and
@@ -472,42 +472,42 @@ LINE/COLUMN are the contract's 1-based line and Unicode code-point column.
 The production-macro table is request data, read from
 `clara-explorer-production-macros'.  This is the bb transport's form: a
 single EDN map on stdin, where no compiler limit applies.  The nREPL form
-lives in `clara-explorer--source-context-code'."
+lives in `clara-explorer--navigation-context-code'."
   (format "{:source %s :cursor {:line %d :column %d} :production-macros %s}"
           (clara-explorer--edn-value source)
           line column
-          (clara-explorer--source-context-macros-edn)))
+          (clara-explorer--production-macros-edn)))
 
-(defun clara-explorer--source-context-code (source line column)
+(defun clara-explorer--navigation-context-code (source line column)
   "The Clojure form answering navigation-context over SOURCE at LINE/COLUMN.
 
 SOURCE is sent as `(str chunk …)' rather than one literal: a 10K-line buffer
 exceeds the JVM's 65535-byte class-file string-constant limit, and a single
 large literal fails to compile over nREPL."
   (format (concat "((requiring-resolve "
-                  "'clara.explorer.server.client/navigation-context) "
+                  "'clara.explorer.server.editor.client/navigation-context) "
                   "{:source (str %s) :cursor {:line %d :column %d} "
                   ":production-macros %s})")
           (mapconcat #'clara-explorer--edn-value
                      (clara-explorer--source-chunks source)
                      " ")
           line column
-          (clara-explorer--source-context-macros-edn)))
+          (clara-explorer--production-macros-edn)))
 
-(defun clara-explorer--bb-source-context (request-edn)
-  "Answer REQUEST-EDN through `bb editor-client.bb --source-context'."
-  (clara-explorer--bb-run-stdin '("--source-context") request-edn))
+(defun clara-explorer--bb-navigation-context (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --navigation-context'."
+  (clara-explorer--bb-run-stdin '("--navigation-context") request-edn))
 
-(defun clara-explorer--source-context (source line column &optional transport conn)
+(defun clara-explorer--navigation-context (source line column &optional transport conn)
   "Answer navigation-context for the whole SOURCE at LINE/COLUMN on TRANSPORT.
 
 TRANSPORT is `bb' or `nrepl' (default: the effective transport).  The source
 is a whole buffer, so this function never logs it; the bb path sends it over
 stdin and the nREPL path sends it as bounded literals."
   (if (eq (or transport (clara-explorer--effective-transport conn) 'bb) 'bb)
-      (clara-explorer--bb-source-context
-       (clara-explorer--source-context-request source line column))
-    (clara-explorer--eval-edn (clara-explorer--source-context-code source line column)
+      (clara-explorer--bb-navigation-context
+       (clara-explorer--navigation-context-request source line column))
+    (clara-explorer--eval-edn (clara-explorer--navigation-context-code source line column)
                               conn t)))
 
 (defun clara-explorer--production-position-request (source production)
@@ -515,21 +515,21 @@ stdin and the nREPL path sends it as bounded literals."
   (format "{:source %s :production %s :production-macros %s}"
           (clara-explorer--edn-value source)
           (clara-explorer--edn-value production)
-          (clara-explorer--source-context-macros-edn)))
+          (clara-explorer--production-macros-edn)))
 
 (defun clara-explorer--production-position-code (source production)
   "The Clojure form answering production-position over SOURCE for PRODUCTION.
 SOURCE is chunked with `clara-explorer--source-chunks' to stay below the JVM's
 65535-byte string-constant limit."
   (format (concat "((requiring-resolve "
-                  "'clara.explorer.server.client/production-position) "
+                  "'clara.explorer.server.editor.client/production-position) "
                   "{:source (str %s) :production %s "
                   ":production-macros %s})")
           (mapconcat #'clara-explorer--edn-value
                      (clara-explorer--source-chunks source)
                      " ")
           (clara-explorer--edn-value production)
-          (clara-explorer--source-context-macros-edn)))
+          (clara-explorer--production-macros-edn)))
 
 (defun clara-explorer--bb-production-position (request-edn)
   "Answer REQUEST-EDN through `bb editor-client.bb --production-position'."
@@ -563,13 +563,13 @@ literals with redacted failure diagnostics."
             (clara-explorer--edn-value expanded)
             (clara-explorer--edn-value ns)
             (clara-explorer--edn-value production)
-            (clara-explorer--source-context-macros-edn)
+            (clara-explorer--production-macros-edn)
             (clara-explorer--edn-value skip))))
 
 (defun clara-explorer--locate-production-code (roots ns production)
   "The Clojure form answering source-root lookup across ROOTS for NS / PRODUCTION."
   (format (concat "((requiring-resolve "
-                  "'clara.explorer.server.client/locate-production) %s)")
+                  "'clara.explorer.server.editor.client/locate-production) %s)")
           (clara-explorer--locate-production-request roots ns production)))
 
 (defun clara-explorer--bb-locate-production (request-edn)
@@ -597,13 +597,13 @@ Returns a hash table (`:file' with optional `:line'/`:column' or
          conn)))))
 
 ;; ---------------------------------------------------------------------------
-;; Cursor / buffer adapter for shared source-context
+;; Cursor / buffer adapter for shared navigation-context
 ;; ---------------------------------------------------------------------------
 
 (defun clara-explorer--cursor-position ()
   "1-based (LINE . COLUMN) of point in the widened buffer.
 COLUMN counts Unicode code points (Emacs character positions), never visual
-columns or bytes, matching the shared source-context contract."
+columns or bytes, matching the shared navigation-context contract."
   (save-restriction
     (widen)
     (cons (line-number-at-pos (point) t)
@@ -629,20 +629,20 @@ Widens only if the target position lies outside the active narrowing."
       (widen))
     (goto-char target)))
 
-(defun clara-explorer--source-context-error-message (err)
+(defun clara-explorer--navigation-context-error-message (err)
   "Human message for a shared navigation-context `:error' code ERR."
   (pcase err
     (:invalid-cursor "clara-explorer: cursor position is outside the buffer")
     (:unreadable-source "clara-explorer: buffer source could not be read")
-    (:source-context-failed "clara-explorer: source-context failed")
-    (_ (format "clara-explorer: source-context error (%s)" err))))
+    (:navigation-context-failed "clara-explorer: navigation-context failed")
+    (_ (format "clara-explorer: navigation-context error (%s)" err))))
 
 (defun clara-explorer--context (&optional transport conn)
   "Gather navigation context at point through the shared Clojure operation.
 Returns a plist (:production STR-OR-NIL :kind :rule|:query|NIL
                  :side :lhs|:rhs|NIL :caller-ns STR-OR-NIL
                  :ns-form STR-OR-NIL :token STR-OR-NIL),
-or (:error KEYWORD) when the backend reports a source-context error.
+or (:error KEYWORD) when the backend reports a navigation-context error.
 
 The whole current buffer (unsaved edits included) and point's 1-based line and
 Unicode code-point column are sent on TRANSPORT (`bb' or `nrepl', default: the
@@ -650,11 +650,11 @@ effective transport).  `:caller-ns' and `:ns-form' come from the buffer's own
 `ns' form even when a REPL is connected."
   (let* ((source (clara-explorer--buffer-source))
          (cursor (clara-explorer--cursor-position))
-         (resp (clara-explorer--source-context source (car cursor) (cdr cursor)
+         (resp (clara-explorer--navigation-context source (car cursor) (cdr cursor)
                                                transport conn)))
     (cond
      ((not (hash-table-p resp))
-      (list :error :source-context-failed))
+      (list :error :navigation-context-failed))
      ((clara-explorer--edn-get :error resp)
       (list :error (clara-explorer--edn-get :error resp)))
      (t
@@ -675,7 +675,7 @@ effective transport).  `:caller-ns' and `:ns-form' come from the buffer's own
    than a silent default.  Uses `requiring-resolve' so the namespace is loaded
    at runtime rather than resolved at compile time (which would fail if the
    namespace is not yet loaded in the REPL)."
-  (format "((requiring-resolve 'clara.explorer.server.client/%s) %s)"
+  (format "((requiring-resolve 'clara.explorer.server.editor.client/%s) %s)"
           (pcase op
             ('navigate "navigate")
             ('fact-type-provenance "fact-type-provenance")
@@ -684,7 +684,7 @@ effective transport).  `:caller-ns' and `:ns-form' come from the buffer's own
 
 (defun clara-explorer--resolve-template-file ()
   "Absolute path of the canonical resolve-form template shipped beside this
-file (a symlink to the `clara.explorer.server.tokens` canonical text)."
+file (a symlink to the `clara.explorer.server.editor.tokens` canonical text)."
   (unless clara-explorer--directory
     (error "clara-explorer: cannot locate resolve template (eval'd from a non-file buffer?)"))
   (expand-file-name "editor-resolve-form.clj" clara-explorer--directory))
@@ -1079,7 +1079,7 @@ the command refuses instead of silently switching."
            (token (plist-get ctx :token)))
       (cond
        (err
-        (message "%s" (clara-explorer--source-context-error-message err))
+        (message "%s" (clara-explorer--navigation-context-error-message err))
         nil)
        ((null token)
         (message "not on a fact type")
@@ -1175,7 +1175,7 @@ token."
 (defvar clara-explorer--swap-session-exprs (make-hash-table :test 'eq)
   "Map of CIDER connection -> last swap opts expression.
 Each value is the raw EDN string the user entered for
-`clara.explorer.server.client/swap-session!` (the full opts map,
+`clara.explorer.server.editor.client/swap-session!` (the full opts map,
 not just the session form).  Used to repeat the last swap without
 re-prompting.  When `client/register-session-swap-opts-fn` is set,
 calling with no opts delegates to that fn via the 0-arity.")
@@ -1210,8 +1210,8 @@ means use the registered default (0-arity)."
         (puthash conn trimmed clara-explorer--swap-session-exprs))
       (clara-explorer--eval-edn
        (if use-default
-           "(do (require 'clara.explorer.server.client)\n     (clara.explorer.server.client/swap-session!))"
-         (format "(do (require 'clara.explorer.server.client)\n     (clara.explorer.server.client/swap-session! %s))"
+           "(do (require 'clara.explorer.server.editor.client)\n     (clara.explorer.server.editor.client/swap-session!))"
+         (format "(do (require 'clara.explorer.server.editor.client)\n     (clara.explorer.server.editor.client/swap-session! %s))"
                  trimmed))
        conn)
       (message "clara-explorer: session swapped"))))

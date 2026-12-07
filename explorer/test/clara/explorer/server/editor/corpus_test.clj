@@ -1,11 +1,11 @@
-(ns clara.explorer.source-context.corpus-test
+(ns clara.explorer.server.editor.corpus-test
   "Contract tests for the shared source/cursor/expected-context corpus.
 
    The corpus itself is the semantic oracle and is exercised by
-   `clara.explorer.server.source-context-test`; this namespace only checks that the data stays
+   `clara.explorer.server.editor.inspect-test`; this namespace only checks that the data stays
    well-formed and pins the cursor helper, whose answer the implementation would otherwise share a
    blind spot with."
-  (:require [clara.explorer.source-context.corpus :as corpus]
+  (:require [clara.explorer.server.editor.corpus :as corpus]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 

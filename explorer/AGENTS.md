@@ -5,7 +5,7 @@ General repo layout, quality `Makefile` targets, temporary-file rules, and `CLAR
 ## Workflow & Verification
 
 - **Formatting:** Run `make format` after code changes (`make format-check` is a CI gate).
-- **Fast feedback:** Prefer `clj-nrepl-eval` when a REPL is running (`clj-nrepl-eval --discover-ports`), or targeted `clojure -M:test -e "(require '[clojure.test :as t] '<ns>) (t/run-tests '<ns>)"` and `clojure -M:lint --lint <path>`, before running the full `Makefile` gates (`make test`, `make test-source-context-bb`, `make bb-smoke-test`, `make lint`, `make reflection-check`, `make format-check`).
+- **Fast feedback:** Prefer `clj-nrepl-eval` when a REPL is running (`clj-nrepl-eval --discover-ports`), or targeted `clojure -M:test -e "(require '[clojure.test :as t] '<ns>) (t/run-tests '<ns>)"` and `clojure -M:lint --lint <path>`, before running the full `Makefile` gates (`make test`, `make test-editor-bb`, `make bb-smoke-test`, `make lint`, `make reflection-check`, `make format-check`).
 - **Local `clara-rules` override:** Use `clj-local -M:...` in the terminal (CIDER detects `CLARA_HOME` via `.dir-locals.el`).
 
 ## Testing & Schemas
@@ -33,5 +33,5 @@ General repo layout, quality `Makefile` targets, temporary-file rules, and `CLAR
 | Persisted artifacts & on-disk layout | [`docs/persisted-artifacts.md`](docs/persisted-artifacts.md) |
 | Multi-unit registry architecture | [`docs/registry-architecture.md`](docs/registry-architecture.md) |
 | HTTP graph API contract | [`../docs/explorer-graph-api.md`](../docs/explorer-graph-api.md) |
-| Shared editor navigation (bb / nREPL / source-context) | [`../docs/explorer-editor-navigation.md`](../docs/explorer-editor-navigation.md) and [`../editor/AGENTS.md`](../editor/AGENTS.md) |
+| Shared editor navigation (bb / nREPL / `server.editor.*`) | [`../docs/explorer-editor-navigation.md`](../docs/explorer-editor-navigation.md) and [`../editor/AGENTS.md`](../editor/AGENTS.md) |
 | Server lifecycle & `ServerState` schema | `src/clara/explorer/server/serve.clj` |

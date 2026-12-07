@@ -1,16 +1,16 @@
-(ns clara.explorer.server.static-resolution-test
+(ns clara.explorer.server.editor.static-resolution-test
   "Backend wiring for static token resolution: `navigate/navigate` and
   `navigate/fact-type-provenance` decorate the runtime with
-  `clara.explorer.server.ns-form/->static-runtime` when the input carries `:ns-form`.
+  `clara.explorer.server.editor.ns-form/->static-runtime` when the input carries `:ns-form`.
 
   The analysis is hand-built here rather than generated: what is under test is the decoration and
   its interaction with `navigate/navigate`'s existing resolution paths (global, scoped RHS, cursor
   root), not the analyzer. The static resolver itself is covered by
-  `clara.explorer.server.ns-form-test`, and the JVM shell over a real analysis by
-  `clara.explorer.server.client-test`."
+  `clara.explorer.server.editor.ns-form-test`, and the JVM shell over a real analysis by
+  `clara.explorer.server.editor.client-test`."
   (:require
-   [clara.explorer.server.navigate :as navigate]
-   [clara.explorer.server.schema :as schema]
+   [clara.explorer.server.editor.navigate :as navigate]
+   [clara.explorer.server.editor.schema :as schema]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [schema.core :as s]
    [schema.test :as st]))

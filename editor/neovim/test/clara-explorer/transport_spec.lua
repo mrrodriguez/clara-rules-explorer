@@ -26,8 +26,8 @@ describe("conjure.navigate_code", function()
       token = "map->X",
     })
     assert.are.same(
-      [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/navigate {:production "ns/rule" :side :rhs :caller-ns "ns" :token "map->X"}))]],
+      [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/navigate {:production "ns/rule" :side :rhs :caller-ns "ns" :token "map->X"}))]],
       code
     )
   end)
@@ -90,7 +90,7 @@ describe("conjure.eval_edn", function()
 
   it("ignores stderr-only messages and waits for the value", function()
     stub_eval(function(opts)
-      opts.cb({ err = "2026-09-28 INFO [nREPL-session] clara.explorer.server.client - navigate" })
+      opts.cb({ err = "2026-09-28 INFO [nREPL-session] clara.explorer.server.editor.client - navigate" })
       opts["on-result"]('{:direction :producer :type "X" :targets []}')
     end)
     local value_seen
@@ -280,7 +280,7 @@ describe("init.navigate guards", function()
     end)
   end
 
-  it("notifies when source-context fails", function()
+  it("notifies when navigation-context fails", function()
     with_nav_env(
       nil,
       "clara-explorer: cursor position is outside the buffer",
@@ -481,7 +481,7 @@ describe("init.navigate resolves before sending", function()
     assert.is_true(passive)
   end)
 
-  it("smoke: nREPL navigate and cursor-provenance flow through shared source-context", function()
+  it("smoke: nREPL navigate and cursor-provenance flow through shared navigation-context", function()
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_set_current_buf(buf)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
@@ -632,7 +632,7 @@ describe("conjure.provenance_code", function()
       ancestors = {},
     }
     local code = conjure.provenance_code(payload)
-    assert.truthy(code:find("(clara.explorer.server.client/fact-type-provenance {", 1, true))
+    assert.truthy(code:find("(clara.explorer.server.editor.client/fact-type-provenance {", 1, true))
     assert.truthy(code:find(conjure.provenance_input(payload), 1, true))
   end)
 end)

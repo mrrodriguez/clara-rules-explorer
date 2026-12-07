@@ -7,7 +7,7 @@
   (`:ns-deps`) and for `clara.explorer.analyze.synth`, expanding `:refer :all` against the required
   namespace's live publics;
 
-   - `clara.explorer.server.ns-form` projects it into a token-resolution model, keeping `:refer
+   - `clara.explorer.server.editor.ns-form` projects it into a token-resolution model, keeping `:refer
   :all` as namespace names — offline there is no live namespace to expand, and the analysis is the
   symbol table.
 

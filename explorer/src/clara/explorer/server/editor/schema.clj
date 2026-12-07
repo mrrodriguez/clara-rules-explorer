@@ -1,8 +1,8 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.schema
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.schema
   "The shapes the editor-navigation namespaces hand each other, in one place.
 
   The navigate contract — input, targets, results, and the runtime capabilities map — travels
-  between `clara.explorer.server.navigate`, its JVM shell (`clara.explorer.server.client`), and the
+  between `clara.explorer.server.editor.navigate`, its JVM shell (`clara.explorer.server.editor.client`), and the
   babashka client, far enough from where each piece is built that prose in whichever docstring
   happened to receive it would drift silently."
   (:require [schema.core :as s]))
@@ -46,12 +46,12 @@
                  #(contains? % :direction) NavigateResult))
 
 (s/defschema NavigateRuntime
-  "Runtime-provided capabilities for `clara.explorer.server.navigate`: resolution and source location, which differ
+  "Runtime-provided capabilities for `clara.explorer.server.editor.navigate`: resolution and source location, which differ
    per runtime. The JVM resolves aliased and bare symbols over the editor's live namespaces and
    reads var metadata; the babashka client assumes editor-resolved fully-qualified tokens and
    reports every source as absent.
 
-   `clara.explorer.server.ns-form/->static-runtime` decorates either one when the input carries
+   `clara.explorer.server.editor.ns-form/->static-runtime` decorates either one when the input carries
    `:ns-form`, filling the tokens the base could not resolve from the buffer's `ns` form text.
    `:resolve-token-candidates` is optional: a runtime that can answer with several candidates
    (an ambiguous `:refer :all` constructor) provides it, and RHS resolution then shows every
@@ -66,7 +66,7 @@
 ;; ---------------------------------------------------------------------------
 
 (s/defschema NavigationContextInput
-  "Input for `clara.explorer.server.source-context/->navigation-context`.
+  "Input for `clara.explorer.server.editor.inspect/->navigation-context`.
    `:cursor` is 1-based lines and Unicode code-point columns; the operation, not the schema,
    rejects out-of-range coordinates. `:production-macros` maps an unqualified macro name to its
    kind and is supplied by the editor, so the operation reads no editor global."
@@ -76,7 +76,7 @@
    :production-macros {s/Str (s/enum :rule :query)}})
 
 (s/defschema NavigationContext
-  "A successful source-context result. A key is present only when the source proves it: absent
+  "A successful navigation-context result. A key is present only when the source proves it: absent
    `:production`/`:kind`/`:side` outside a production, absent `:token` when the cursor is on no
    fact type, and absent `:caller-ns`/`:ns-form` when the source has no readable `ns` form."
   {(s/optional-key :production) s/Str
@@ -87,20 +87,20 @@
    (s/optional-key :token) s/Str})
 
 (s/defschema NavigationContextError
-  "A failed navigation-context response. `clara.explorer.server.source-context/->navigation-context`
+  "A failed navigation-context response. `clara.explorer.server.editor.inspect/->navigation-context`
    itself answers only `:invalid-cursor` and `:unreadable-source`; a transport shell adds
-   `:source-context-failed` when the operation throws unexpectedly, so a bug cannot surface a
+   `:navigation-context-failed` when the operation throws unexpectedly, so a bug cannot surface a
    source-bearing exception message."
-  {:error (s/enum :invalid-cursor :unreadable-source :source-context-failed)})
+  {:error (s/enum :invalid-cursor :unreadable-source :navigation-context-failed)})
 
 (s/defschema NavigationContextResponse
-  "A `clara.explorer.server.source-context/->navigation-context` result: a `NavigationContext`
+  "A `clara.explorer.server.editor.inspect/->navigation-context` result: a `NavigationContext`
    or a stable error code."
   (s/conditional #(contains? % :error) NavigationContextError
                  #(not (contains? % :error)) NavigationContext))
 
 (s/defschema ProductionPositionInput
-  "Input for `clara.explorer.server.source-context/find-production-position`.
+  "Input for `clara.explorer.server.editor.inspect/find-production-position`.
    `:production` is the target production's name (`\"ns/rule\"` or `\"rule\"`); `:production-macros`
    maps an unqualified macro name to its kind and is supplied by the editor."
   {:source s/Str
@@ -113,20 +113,20 @@
    :column s/Int})
 
 (s/defschema ProductionPositionError
-  "A failed production-position response. `clara.explorer.server.source-context/find-production-position`
+  "A failed production-position response. `clara.explorer.server.editor.inspect/find-production-position`
    itself answers only `:not-found` and `:unreadable-source`; a transport shell adds
    `:production-position-failed` when the operation throws unexpectedly, so a bug cannot surface a
    source-bearing exception message."
   {:error (s/enum :not-found :unreadable-source :production-position-failed)})
 
 (s/defschema ProductionPositionResponse
-  "A `clara.explorer.server.source-context/find-production-position` result: a `ProductionPosition`
+  "A `clara.explorer.server.editor.inspect/find-production-position` result: a `ProductionPosition`
    or a stable error code."
   (s/conditional #(contains? % :error) ProductionPositionError
                  #(not (contains? % :error)) ProductionPosition))
 
 (s/defschema LocateProductionInput
-  "Input for `clara.explorer.server.source-locate/locate-production`.
+  "Input for `clara.explorer.server.editor.locate/locate-production`.
    Walks `:roots` in order for namespace-munged `.clj`/`.cljc` files, validates the file's
    top-level `ns` form against `:ns` (or `:production`'s namespace), and — when `:production` is
    supplied — finds the production form's opening position in that file."
@@ -152,7 +152,7 @@
   {:error (s/enum :not-found :locate-production-failed)})
 
 (s/defschema LocateProductionResponse
-  "A `clara.explorer.server.source-locate/locate-production` result: a `LocatedProduction` or a
+  "A `clara.explorer.server.editor.locate/locate-production` result: a `LocatedProduction` or a
    stable error code."
   (s/conditional #(contains? % :error) LocateProductionError
                  #(contains? % :file) LocatedProduction))
@@ -174,7 +174,7 @@
    :name s/Str})
 
 (s/defschema FactTypeProvenanceInput
-  "Input for `clara.explorer.server.navigate/fact-type-provenance`. `:depth` is extra production
+  "Input for `clara.explorer.server.editor.navigate/fact-type-provenance`. `:depth` is extra production
    levels to inline (`0` is the root's immediate production layer) or `:full`; `:ancestors` names
    the productions strictly above the root. Shape violations are the schema's job — the operation
    answers `{:error …}` only for what the schema cannot express (unknown names, an ancestor that
@@ -226,7 +226,7 @@
   {:node FactTypeProvenanceNode})
 
 (s/defschema FactTypeProvenanceResponse
-  "A `clara.explorer.server.navigate/fact-type-provenance` result: either a
+  "A `clara.explorer.server.editor.navigate/fact-type-provenance` result: either a
    `FactTypeProvenanceResult` or an error map."
   (s/conditional #(contains? % :error) NavigateError
                  #(contains? % :node) FactTypeProvenanceResult))

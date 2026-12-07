@@ -1,8 +1,8 @@
-(ns clara.explorer.server.source-locate-test
+(ns clara.explorer.server.editor.locate-test
   "Shared source-root locator tests; runs on both the JVM (`make test`) and babashka
-   (`make test-source-context-bb`)."
-  (:require [clara.explorer.server.schema :as schema]
-            [clara.explorer.server.source-locate :as source-locate]
+   (`make test-editor-bb`)."
+  (:require [clara.explorer.server.editor.locate :as locate]
+            [clara.explorer.server.editor.schema :as schema]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [schema.core :as s])
@@ -36,8 +36,8 @@
 
 (deftest ns-munging-turns-dots-into-slashes-and-hyphens-into-underscores
   (is (= "example_ruleset/reports/memory/core"
-         (source-locate/ns->relative-path "example-ruleset.reports.memory.core")))
-  (is (= "single" (source-locate/ns->relative-path "single"))))
+         (locate/ns->relative-path "example-ruleset.reports.memory.core")))
+  (is (= "single" (locate/ns->relative-path "single"))))
 
 (deftest find-candidates-orders-by-root-depth-and-path-and-respects-skip-dirs
   (let [base (make-scratch-dir "candidates")]
@@ -55,20 +55,20 @@
             in-second (write-fixture! second-root "src/my_ns/core.clj" "(ns my-ns.core)")]
         (testing "default skips build/vendor and dot-directories; root order beats depth"
           (is (= [shallow-a shallow-b deep in-second]
-                 (source-locate/find-candidates
+                 (locate/find-candidates
                   "my-ns.core"
                   [(.getPath first-root) (.getPath second-root)]
                   nil))))
         (testing "empty skip-directories includes target/out/node_modules but still skips dot-dirs"
-          (let [found (set (source-locate/find-candidates "my-ns.core" [(.getPath first-root)] []))]
+          (let [found (set (locate/find-candidates "my-ns.core" [(.getPath first-root)] []))]
             (is (contains? found built))
             (is (not (some #(.contains ^String % ".cpcache") found)))))
         (testing "custom skip-directories replaces defaults"
-          (let [found (set (source-locate/find-candidates "my-ns.core" [(.getPath first-root)] ["b-repo"]))]
+          (let [found (set (locate/find-candidates "my-ns.core" [(.getPath first-root)] ["b-repo"]))]
             (is (contains? found built))
             (is (not (contains? found shallow-b)))))
         (testing "missing or non-directory roots are ignored"
-          (is (= [] (source-locate/find-candidates
+          (is (= [] (locate/find-candidates
                      "my-ns.core"
                      [(.getPath (io/file base "missing")) shallow-a]
                      nil)))))
@@ -88,9 +88,9 @@
         (Files/createSymbolicLink (.toPath sub-link) (.toAbsolutePath (.toPath outside)) attrs)
         (Files/createSymbolicLink (.toPath root-link) (.toAbsolutePath (.toPath real-root)) attrs)
         (is (= [real-file]
-               (source-locate/find-candidates "my.ns" [(.getPath real-root)] nil)))
+               (locate/find-candidates "my.ns" [(.getPath real-root)] nil)))
         (is (= [(.getPath (io/file root-link "src/my/ns.clj"))]
-               (source-locate/find-candidates "my.ns" [(.getPath root-link)] nil))))
+               (locate/find-candidates "my.ns" [(.getPath root-link)] nil))))
       (finally
         (delete-tree! base)))))
 
@@ -111,32 +111,32 @@
             ns-only (write-fixture! root "e-only/src/empty_ns/core.clj"
                                     "(ns empty-ns.core)\n(def x 1)\n")]
         (testing "skips shallower wrong-ns files and returns exact file, line, and code-point column"
-          (let [res (source-locate/locate-production
+          (let [res (locate/locate-production
                      {:roots [(.getPath root)]
                       :production "demo-ns.core/rule-a"})]
             (is (= {:file right :line 3 :column 18} res))
             (is (nil? (s/check schema/LocateProductionResponse res)))))
         (testing "supports reader-conditional clojure.core/ns and custom production macros"
-          (let [res (source-locate/locate-production
+          (let [res (locate/locate-production
                      {:roots [(.getPath root)]
                       :production "cond-ns.core/rule-b"
                       :production-macros {"defdata" :rule}})]
             (is (= {:file cond-ns :line 2 :column 1} res))
             (is (nil? (s/check schema/LocateProductionResponse res)))))
         (testing "distinguishes a matching namespace file with a missing production from an unlocated namespace"
-          (let [res (source-locate/locate-production
+          (let [res (locate/locate-production
                      {:roots [(.getPath root)]
                       :production "empty-ns.core/missing-rule"})]
             (is (= {:file ns-only :position-error :not-found} res))
             (is (nil? (s/check schema/LocateProductionResponse res)))))
         (testing "supports ns-only lookup when :production is omitted"
-          (let [res (source-locate/locate-production
+          (let [res (locate/locate-production
                      {:roots [(.getPath root)]
                       :ns "empty-ns.core"})]
             (is (= {:file ns-only} res))
             (is (nil? (s/check schema/LocateProductionResponse res)))))
         (testing "returns :not-found when no file declares the namespace"
-          (let [res (source-locate/locate-production
+          (let [res (locate/locate-production
                      {:roots [(.getPath root)]
                       :production "no.such.ns/rule-a"})]
             (is (= {:error :not-found} res))

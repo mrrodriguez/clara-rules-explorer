@@ -1,25 +1,25 @@
-.PHONY: test test-source-context-bb bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl bench-source-context bench-source-context-bb
+.PHONY: test test-editor-bb bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl bench-editor bench-editor-bb
 
 SHELL := /bin/bash
 
 test:
 	clojure -M:test:run-tests
 
-# Run the shared source-context corpus and policy tests under bb.
-test-source-context-bb:
-	bb bin/source-context-test.bb
+# Run the shared editor corpus and helper tests under bb.
+test-editor-bb:
+	bb test/bin/editor-bb-test.bb
 
 # Verify every :clara-rules-explorer/bb-loaded namespace requires under bb.
 bb-smoke-test:
-	bb bin/bb-shared-smoke-test.bb
+	bb test/bin/bb-shared-smoke-test.bb
 
-# Measure the shared source-context operation over the shared large fixtures (JVM).
-bench-source-context:
-	clojure -M:dev:test -m clara.explorer.dev.source-context-bench
+# Measure the shared editor navigation-context operation over the large fixtures (JVM).
+bench-editor:
+	clojure -M:dev:test -m clara.explorer.dev.editor-bench
 
 # Same measurement under babashka.
-bench-source-context-bb:
-	bb bin/source-context-bench.bb
+bench-editor-bb:
+	bb test/bin/editor-bench.bb
 
 # Start a headless nREPL server with dev and test dependencies loaded (for Conjure, CIDER, etc.)
 repl:

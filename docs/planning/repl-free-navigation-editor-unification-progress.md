@@ -1,6 +1,6 @@
 # Plan & Progress: Unify editor source navigation in shared Clojure
 
-Status: **complete — all steps (0–7 and 2b) done**. This is a follow-up to
+Status: **in progress — steps 0–7, 2b, and review cleanup done; step 8 (§12 raw tokens end to end) open prior to closing out**. This is a follow-up to
 [`repl-free-navigation-plan.md`](./repl-free-navigation-plan.md) and
 [`repl-free-navigation-progress.md](./repl-free-navigation-progress.md). The REPL-free token-resolution work is
 complete; this plan moves the remaining duplicated source-structure and target-position logic out of
@@ -23,8 +23,10 @@ syntax tree (step 2b, §14.4). The reasoning is in §14.2, and the probe evidenc
 | 5 — shared production-position lookup | **done — `find-production-position` shared across JVM and bb, 32 target-position corpus cases, both editors migrated and old regex searchers deleted (§14.12)** |
 | 6 — optional source-root unification | **done — `clara.explorer.server.source-locate` shared across JVM and bb (`--locate-production`), both editors' filesystem walkers deleted (§14.13)** |
 | 7 — documentation and full verification | **done — shared and editor docs updated, benchmarks and full JVM/bb/Emacs/Neovim gates green (§14.14)** |
+| 7b — review cleanup (`server.editor.*`, `test/bin/`, `--navigation-context`) | **done — editor-only namespaces grouped under `clara.explorer.server.editor.*`, test/bench bb scripts moved to `explorer/test/bin/`, CLI flag & error aligned on `--navigation-context` (§14.15)** |
+| 8 — send raw tokens end to end (§12) | **open — required prior to closing out; prove Z/S/N/B parity and evaluate retiring `resolve-form.clj`** |
 
-The raw-token simplification in §12 is a separate follow-up, not a prerequisite for this plan.
+Step 8 (§12, sending raw tokens end to end and retiring `explorer/resources/clara/explorer/server/editor/resolve-form.clj` if parity holds) is an open item that must be completed before closing out this plan.
 
 ## 1. Problem and goal
 
@@ -402,9 +404,9 @@ Each editor retains only adapter/UX tests:
 ```bash
 cd explorer
 make test lint reflection-check format-check
-make test-source-context-bb   # the same corpus and helper tests under babashka
+make test-editor-bb           # the same corpus and helper tests under babashka
 make bb-smoke-test            # use the documented CLJ_CONFIG workaround if sandboxed
-make bench-source-context bench-source-context-bb
+make bench-editor bench-editor-bb
 
 cd ../editor/emacs
 make test-tier1
@@ -418,31 +420,34 @@ mise exec -- make check
 Add real-editor/nREPL large-buffer smoke coverage manually if Tier 3 remains deferred. Record the
 10K-line and 2 MB measurements and any platform-specific limits in this file.
 
-## 12. Separate follow-up: send raw tokens end to end
+## 12. Step 8 (open) — send raw tokens end to end
 
-After source-context unification, investigate removing `editor-resolve-form.clj` from editor command
-flow. `clara.explorer.server.client` already has live `ns-resolve` behavior, and
-`clara.explorer.server.ns-form` supplies the static fallback, so editor-side pre-resolution may be
-redundant.
+Open item required before closing out this plan: investigate removing
+`explorer/resources/clara/explorer/server/editor/resolve-form.clj` (and its editor symlinks) from
+editor command flow. `clara.explorer.server.editor.client` already has live `ns-resolve` behavior,
+and `clara.explorer.server.editor.ns-form` supplies the static fallback, so editor-side
+pre-resolution may be redundant (verify the hybrid case where a plain project REPL without explorer
+on the classpath is connected while `bb` serves persisted artifacts).
 
 Prove parity over the existing Z/S/N/B matrices before changing anything. If successful, raw tokens
 would allow compact high-level `navigate-at` and cursor-based `provenance-at` operations, remove an
 nREPL round trip, and retire the symlinked resolve template and its duplicated auto-keyword scanner.
 
-This is deliberately not bundled with the source-parser migration: it changes resolution order and
-transport call count, while steps 2–5 are intended to preserve behavior.
+This was deliberately decoupled from the parser migration in steps 2–5 (which preserved resolution
+order and transport call count), and now sits as Step 8 prior to final closeout.
 
 ## 13. Completion criteria
 
 This unification is complete when:
 
-- one pure Clojure source-context implementation serves bb and nREPL for both editors;
+- one pure Clojure editor inspection/location implementation serves bb and nREPL for both editors;
 - that implementation parses a concrete syntax tree: no reader shim, tag seeding, operation restart
   loop, or second lexical scanner remains;
 - the Lua and Emacs Lisp sexp walkers, `ns` scanners, and production-search regexes are deleted;
 - shared production positioning works against current buffer text;
 - one shared semantic corpus replaces the parallel grammar suites;
 - 10K-line source requests work over bb stdin, CIDER, and Conjure without argv use or source logging;
+- Step 8 (§12 raw tokens end to end / `resolve-form.clj` disposition) is resolved and closed out;
 - all server/editor quality checks pass, and measured large-buffer results are recorded above.
 
 ---
@@ -972,8 +977,8 @@ Final verification across all projects:
     suite **221 tests passing** (21 `edn_spec`, 46 `transport_spec`, 35 `provenance_spec`, 81
     `bb_transport_spec`, 38 `jump_spec`), 0 failed, 0 errors.
 
-All completion criteria in §13 are satisfied. The optional follow-up in §12 (sending raw tokens end
-to end and retiring `editor-resolve-form.clj`) remains a separate future slice.
+All completion criteria in §13 are satisfied except Step 8 (§12 raw tokens end to end), which was
+promoted to an open required step prior to closeout during the review cleanup (§14.15).
 
 ### 14.13 Step 6 — shared source-root unification (done)
 
@@ -1086,5 +1091,51 @@ Final verification across all projects:
     suite **221 tests passing** (21 `edn_spec`, 46 `transport_spec`, 35 `provenance_spec`, 81
     `bb_transport_spec`, 38 `jump_spec`), 0 failed, 0 errors.
 
-All completion criteria in §13 are satisfied. The optional follow-up in §12 (sending raw tokens end
-to end and retiring `editor-resolve-form.clj`) remains a separate future slice.
+All completion criteria in §13 are satisfied except Step 8 (§12 raw tokens end to end), which was
+promoted to an open required step prior to closeout during the review cleanup (§14.15).
+
+### 14.15 Step 7b — review cleanup (`server.editor.*`, `test/bin/`, `--navigation-context`) (done)
+
+Addressed review feedback to separate editor-only code, test/bench scripts, and naming:
+
+- **Separated editor namespaces under `clara.explorer.server.editor.*`:**
+  - Moved the 8 editor-only namespaces from `clara.explorer.server.*` into
+    `clara.explorer.server.editor.{client,navigate,ns-form,schema,tokens,parse,inspect,locate}`
+    (renaming `source-parse` → `parse`, `source-context` → `inspect`, `source-locate` → `locate`),
+    leaving only the 4 HTTP API / shared runtime namespaces (`api`, `serve`, `cache`, `main`) directly
+    under `clara.explorer.server.*`.
+  - Moved `explorer/resources/clara/explorer/server/editor-resolve-form.clj` →
+    `explorer/resources/clara/explorer/server/editor/resolve-form.clj` and updated both editor
+    symlinks (`editor/emacs/editor-resolve-form.clj` and
+    `editor/neovim/lua/clara-explorer/editor-resolve-form.clj`).
+  - Mirrored all editor test namespaces, corpus, and benchmark helpers under
+    `explorer/test/clara/explorer/server/editor/` and
+    `explorer/test-resources/clara/explorer/server/editor/corpus.edn`; renamed
+    `explorer/dev/clara/explorer/dev/source_context_bench.clj` → `editor_bench.clj`.
+- **Moved test and benchmark scripts out of `explorer/bin/` into `explorer/test/bin/`:**
+  - Relocated `source-context-test.bb` → `test/bin/editor-bb-test.bb`,
+    `source-context-bench.bb` → `test/bin/editor-bench.bb`, and
+    `bb-shared-smoke-test.bb` → `test/bin/bb-shared-smoke-test.bb`.
+  - Updated `explorer/Makefile` targets: `test-editor-bb`, `bb-smoke-test`, `bench-editor`,
+    `bench-editor-bb`.
+- **Aligned wire flags, error codes, and editor transports:**
+  - Renamed `bin/editor-client.bb` flag `--source-context` → `--navigation-context` and error code
+    `:source-context-failed` → `:navigation-context-failed` to match `editor.client/navigation-context`,
+    `--production-position`, and `--locate-production`.
+  - Updated `editor/emacs/clara-explorer.el`, `editor/spacemacs/clara-explorer/funcs.el`,
+    `editor/neovim/lua/clara-explorer/{init,conjure,provenance}.lua`, and both editor test suites.
+- **Promoted §12 to Step 8 (open):** Sending raw tokens end to end and evaluating retirement of
+  `resolve-form.clj` is now tracked in the top status table and §13 completion criteria as an open
+  prerequisite before closing out.
+
+Verification:
+
+- **Explorer:** `make test` (642 tests, 4 603 assertions, 0 failures), `make test-editor-bb`
+  (20 tests, 468 assertions, 0 failures), `make bb-smoke-test` (21/21 bb-loaded namespaces ok),
+  `make lint` (0 errors, 0 warnings), `make reflection-check` (passed, 157 namespaces),
+  `make format-check` (passed), `make bench-editor` and `make bench-editor-bb` (all 3 large fixtures
+  ok).
+- **Emacs:** `make test-tier1` (101 tests, 91 passed, 10 Tier-2 skipped, 0 unexpected), `make test`
+  (Tier 2 Eldev: 101/101 passed, 0 skipped), `make check-elisp` (0 diagnostics).
+- **Neovim:** `mise exec -- make check` (`stylua --check` passed, `selene` 0 errors / 0 warnings,
+  plenary suite passed across all 6 spec files, 0 failed / 0 errors).

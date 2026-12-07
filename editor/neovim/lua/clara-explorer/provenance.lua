@@ -545,7 +545,7 @@ end
 -- inside a `defquery` is allowed, unlike consumer *navigate*.
 --
 -- With no session, `auto` runs over bb and the raw token is sent with
--- `:ns-form` for the backend to resolve (see `clara.explorer.server.ns-form`).
+-- `:ns-form` for the backend to resolve (see `clara.explorer.server.editor.ns-form`).
 function M.open(direction)
   if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()

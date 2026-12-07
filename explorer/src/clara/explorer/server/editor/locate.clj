@@ -1,15 +1,15 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.source-locate
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.locate
   "Shared source-root file locator for JVM and babashka.
 
    Walks explicit root directories in order for namespace-munged `.clj`/`.cljc` candidates,
-   validates each candidate's top-level `ns` form via `clara.explorer.server.source-parse`, and
-   positions the target production via `clara.explorer.server.source-context`.
+   validates each candidate's top-level `ns` form via `parse/find-ns-name`, and
+   positions the target production via `inspect/find-production-position`.
 
    Project-root discovery, configured roots, open-buffer enumeration, jar opening, and UI behavior
-   stay in the editors; open modified buffers continue to use `source-context/find-production-position`
+   stay in the editors; open modified buffers continue to use `inspect/find-production-position`
    on their live buffer text."
-  (:require [clara.explorer.server.source-context :as source-context]
-            [clara.explorer.server.source-parse :as source-parse]
+  (:require [clara.explorer.server.editor.inspect :as inspect]
+            [clara.explorer.server.editor.parse :as parse]
             [clojure.java.io :as io]
             [clojure.string :as str])
   (:import (java.io File)
@@ -156,7 +156,7 @@
 (defn locate-production
   "Locate `production`'s source file under `roots` and find its opening position.
 
-   The request is `clara.explorer.server.schema/LocateProductionInput`: `:roots` (in priority
+   The request is `clara.explorer.server.editor.schema/LocateProductionInput`: `:roots` (in priority
    order), optional `:ns` (defaults to `:production`'s namespace), optional `:production`, optional
    `:production-macros`, and optional `:skip-directories` (nil uses `default-skip-directories`;
    empty skips only dot-directories).
@@ -175,12 +175,12 @@
       (let [candidates (find-candidates target-ns roots skip-directories)]
         (or (some (fn [path]
                     (when-let [source (read-source-file path)]
-                      (when (= target-ns (source-parse/find-ns-name source))
+                      (when (= target-ns (parse/find-ns-name source))
                         (if (and (string? production) (not (str/blank? production)))
                           (let [macros (if (nil? production-macros)
                                          default-production-macros
                                          production-macros)
-                                pos (source-context/find-production-position
+                                pos (inspect/find-production-position
                                      {:source source
                                       :production production
                                       :production-macros macros})]

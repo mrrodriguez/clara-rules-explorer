@@ -1,5 +1,5 @@
-(ns clara.explorer.server.editor-client-source-ops-test
-  "`bin/editor-client.bb` stdin source operations (`--source-context`, `--production-position`,
+(ns clara.explorer.server.editor.editor-client-ops-test
+  "`bin/editor-client.bb` stdin editor operations (`--navigation-context`, `--production-position`,
    and `--locate-production`) over a real babashka process.
 
    The shared operations are covered in-process on both runtimes; this namespace pins the transport
@@ -9,7 +9,7 @@
 
    Skipped, loudly, when `bb` is not installed or the script moved: this is editor transport
    tooling, and its absence should not fail a build."
-  (:require [clara.explorer.source-context.corpus :as corpus]
+  (:require [clara.explorer.server.editor.corpus :as corpus]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
@@ -39,7 +39,7 @@
    :cursor (:cursor corpus-case)
    :production-macros (:production-macros corpus-case)})
 
-(deftest source-context-answers-a-small-source-through-stdin
+(deftest navigation-context-answers-a-small-source-through-stdin
   (when (force runnable?)
     (let [expected {:production "my.ns/foo"
                     :kind :rule
@@ -49,7 +49,7 @@
                     :token "Application"}
           {:keys [exit out err]}
           (run-stdin-op
-           "--source-context"
+           "--navigation-context"
            {:source (str "(ns my.ns)\n"
                          "(r/defrule foo\n"
                          "  [?x <- Application]\n"
@@ -59,14 +59,14 @@
       (is (zero? exit) err)
       (is (= expected (edn/read-string out))))))
 
-(deftest source-context-answers-a-10k-line-source-through-stdin
+(deftest navigation-context-answers-a-10k-line-source-through-stdin
   (when (force runnable?)
     (let [fixture (get (corpus/->large-fixtures) :realistic-10k)
-          {:keys [exit out err]} (run-stdin-op "--source-context" (->request fixture))]
+          {:keys [exit out err]} (run-stdin-op "--navigation-context" (->request fixture))]
       (is (zero? exit) err)
       (is (= (:expected fixture) (edn/read-string out))))))
 
-(deftest source-context-carries-a-hostile-source-unchanged
+(deftest navigation-context-carries-a-hostile-source-unchanged
   (when (force runnable?)
     (let [corpus-case (corpus/->resolved-case
                        {:id "transport/hostile"
@@ -82,22 +82,22 @@
                                    :caller-ns "my.ns"
                                    :ns-form "(ns my.ns)"
                                    :token "Application"}})
-          {:keys [exit out err]} (run-stdin-op "--source-context" (->request corpus-case))]
+          {:keys [exit out err]} (run-stdin-op "--navigation-context" (->request corpus-case))]
       (is (zero? exit) err)
       (is (= (:expected corpus-case) (edn/read-string out))))))
 
-(deftest source-context-accepts-an-argv-stress-payload
+(deftest navigation-context-accepts-an-argv-stress-payload
   ;; ~2 MB would fail in a shell as an argument; on stdin it is a normal request.
   (when (force runnable?)
     (let [fixture (get (corpus/->large-fixtures) :argv-stress)
-          {:keys [exit out err]} (run-stdin-op "--source-context" (->request fixture))]
+          {:keys [exit out err]} (run-stdin-op "--navigation-context" (->request fixture))]
       (is (zero? exit) err)
       (is (= (:expected fixture) (edn/read-string out))))))
 
-(deftest source-context-reports-an-invalid-cursor
+(deftest navigation-context-reports-an-invalid-cursor
   (when (force runnable?)
     (let [{:keys [exit out err]}
-          (run-stdin-op "--source-context"
+          (run-stdin-op "--navigation-context"
                         {:source "(ns my.ns)\n(r/defrule foo [Application] => 1)"
                          :cursor {:line 99 :column 1}
                          :production-macros corpus/default-production-macros})]
@@ -107,7 +107,7 @@
 (deftest stdin-source-ops-refuse-positional-argv-and-malformed-stdin
   (when (force runnable?)
     (testing "each stdin flag refuses positional arguments in argv"
-      (doseq [[flag arg] [["--source-context" "(r/defrule foo [Application] => 1)"]
+      (doseq [[flag arg] [["--navigation-context" "(r/defrule foo [Application] => 1)"]
                           ["--production-position" "(r/defrule foo [A] => 1)"]
                           ["--locate-production" "{:roots []}"]]]
         (let [{:keys [exit err]} (shell/sh "bb" (str editor-client-script) flag arg)]
@@ -115,13 +115,13 @@
           (is (re-find (re-pattern (format "%s < request\\.edn" flag)) err) flag))))
     (testing "malformed EDN fails non-zero and quotes neither input nor parser message"
       (let [marker "TOP-SECRET-SOURCE"
-            {:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--source-context"
+            {:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--navigation-context"
                                              :in (format "{:source \"%s" marker))]
         (is (not (zero? exit)))
         (is (not-any? #(.contains ^String % marker) [out err]))))
     (testing "empty and scalar stdin are not accepted as request maps"
       (doseq [payload ["" "42"]]
-        (let [{:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--source-context"
+        (let [{:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--navigation-context"
                                                :in payload)]
           (is (not (zero? exit)))
           (is (empty? out))

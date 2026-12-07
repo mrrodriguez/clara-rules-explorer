@@ -1,6 +1,6 @@
 ;; Shared source/cursor/expected-context corpus for editor source navigation.
 ;;
-;; This is the single behavioral oracle for `clara.explorer.server.source-context`
+;; This is the single behavioral oracle for `clara.explorer.server.editor.inspect`
 ;; (bb and JVM) and replaces the parallel Emacs/Lua structural suites once the
 ;; editors call the shared operation.  A case is:
 ;;

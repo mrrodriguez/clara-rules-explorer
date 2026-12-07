@@ -279,7 +279,7 @@ the Lua adapter, transport, and UX layer:
 - `source_ops_spec.lua` asserts Unicode code-point ↔ byte cursor conversion
   (ASCII, tabs, CJK, astral, combining, ZWJ), whole-buffer unsaved snapshots,
   configured production macros, source chunking and redaction, stdin-only bb
-  transport, and real `bb` integration tests (10K-line `--source-context` and
+  transport, and real `bb` integration tests (10K-line `--navigation-context` and
   `--production-position`, offline navigate/provenance smoke, and
   `--locate-production`).
 - `jump_spec.lua` asserts locate order (REPL var metadata → open buffer →

@@ -1,15 +1,15 @@
-(ns clara.explorer.source-context.bench
-  "Measurement helper for the shared source-context operation.
+(ns clara.explorer.server.editor.bench
+  "Measurement helper for `inspect/->navigation-context`.
 
    The same namespace runs on the JVM (`clojure -M:dev:test -m
-   clara.explorer.dev.source-context-bench`) and under babashka
-   (`bb bin/source-context-bench.bb`), so the two runtimes are measured by one implementation rather
+   clara.explorer.dev.editor-bench`) and under babashka
+   (`bb test/bin/editor-bench.bb`), so the two runtimes are measured by one implementation rather
    than two copied loops.
 
-   One table: the real `->navigation-context` operation per fixture, with a correctness column. A
-   whole-file parse is the accepted shape, so there is no reader-only baseline, no restart counter,
-   and no seeded-tag count to report."
-  (:require [clara.explorer.server.source-context :as source-context]
+   One table: the real `inspect/->navigation-context` operation per fixture, with a correctness
+   column. A whole-file parse is the accepted shape, so there is no reader-only baseline, no
+   restart counter, and no seeded-tag count to report."
+  (:require [clara.explorer.server.editor.inspect :as inspect]
             [clojure.string :as str]))
 
 (defn- measure-elapsed-ms
@@ -40,17 +40,17 @@
   "Run one fixture `reps` times and return a measurement row."
   [{:keys [id source expected] :as fixture} {:keys [reps] :or {reps 5}}]
   (let [input (->input fixture)
-        _warmup (measure-elapsed-ms #(source-context/->navigation-context input))
+        _warmup (measure-elapsed-ms #(inspect/->navigation-context input))
         timings (vec (repeatedly reps
                                  (fn []
                                    (measure-elapsed-ms
-                                    (fn [] (source-context/->navigation-context input))))))]
+                                    (fn [] (inspect/->navigation-context input))))))]
     {:id id
      :source-bytes (alength (String/.getBytes source java.nio.charset.StandardCharsets/UTF_8))
      :context-ms-min (apply min timings)
      :context-ms-median (calc-median timings)
      :context-ms-max (apply max timings)
-     :ok? (= expected (source-context/->navigation-context input))}))
+     :ok? (= expected (inspect/->navigation-context input))}))
 
 (defn measure-all
   "Measure every `[name fixture]` in `fixtures`, in order."

@@ -38,8 +38,8 @@ end
 --- Clojure `client/navigate` form: one `%s` slot for the EDN payload map.
 -- Kept as a single balanced-paren template (filled via `:format`) so the form
 -- stays inspectable instead of split across `..` concats.
-local NAVIGATE_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/navigate {%s}))]]
+local NAVIGATE_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/navigate {%s}))]]
 
 --- EDN `NavigateInput` map: one `%s` slot for the space-joined entries.
 local NAVIGATE_INPUT_TEMPLATE = "{%s}"
@@ -141,8 +141,8 @@ function M.provenance_input(payload)
 end
 
 --- Clojure `client/fact-type-provenance` form: one `%s` slot for the EDN input.
-local PROVENANCE_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/fact-type-provenance %s))]]
+local PROVENANCE_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/fact-type-provenance %s))]]
 
 --- Build the nREPL form for a provenance input payload.
 function M.provenance_code(payload) return PROVENANCE_FORM:format(M.provenance_input(payload)) end
@@ -471,7 +471,7 @@ M.server_available_cache = nil
 function M.server_available(cb, opts)
   M.debug_log("server-available probe")
   M.eval_edn({
-    code = "(try (some? ((requiring-resolve 'clara.explorer.server.client/get-current-system))) (catch Throwable _ false))",
+    code = "(try (some? ((requiring-resolve 'clara.explorer.server.editor.client/get-current-system))) (catch Throwable _ false))",
     origin_bufnr = opts and opts.origin_bufnr,
     passive = true,
     on_value = function(value)
@@ -730,7 +730,7 @@ end
 
 --- Convert a 0-based UTF-8 byte column on LINE_TEXT to a 1-based Unicode
 -- code-point column (`charidx(..., true)` counts composing characters as
--- separate code points, matching the shared source-context contract).
+-- separate code points, matching the shared navigation-context contract).
 function M.byte_col_to_column(line_text, byte_col)
   if type(line_text) ~= "string" or type(byte_col) ~= "number" or byte_col < 0 then return nil end
   local idx = vim.fn.charidx(line_text, byte_col, true)
@@ -762,15 +762,15 @@ function M.buffer_snapshot(bufnr, line, byte_col)
   }
 end
 
-local SOURCE_CONTEXT_ERRORS = {
+local NAVIGATION_CONTEXT_ERRORS = {
   ["invalid-cursor"] = "clara-explorer: cursor position is outside the buffer",
   ["unreadable-source"] = "clara-explorer: buffer source could not be read",
-  ["source-context-failed"] = "clara-explorer: source-context failed",
+  ["navigation-context-failed"] = "clara-explorer: navigation-context failed",
 }
 
 --- Human message for a shared navigation-context `:error` code.
-function M.source_context_error_message(code)
-  return SOURCE_CONTEXT_ERRORS[code] or ("clara-explorer: source-context error (" .. tostring(code) .. ")")
+function M.navigation_context_error_message(code)
+  return NAVIGATION_CONTEXT_ERRORS[code] or ("clara-explorer: navigation-context error (" .. tostring(code) .. ")")
 end
 
 local PRODUCTION_POSITION_ERRORS = {
@@ -785,9 +785,9 @@ function M.production_position_error_message(code)
 end
 
 --- Serialize a production-macro table (`{defrule = "rule"}`) as the EDN map
--- `{"defrule" :rule}` the shared source-context operation takes. Keys are
+-- `{"defrule" :rule}` the shared editor operations take. Keys are
 -- sorted so the request is deterministic.
-function M.source_context_macros(macros)
+function M.production_macros_edn(macros)
   local names = {}
   for name in pairs(macros or {}) do
     names[#names + 1] = name
@@ -804,7 +804,7 @@ end
 -- SOURCE is the whole current buffer text (unsaved edits included); LINE and
 -- COLUMN are the contract's 1-based line and Unicode code-point column. The
 -- production-macro table is request data supplied by the caller.
-function M.source_context_request(source, line, column, macros)
+function M.navigation_context_request(source, line, column, macros)
   return table.concat({
     "{:source ",
     M.edn_string(source),
@@ -813,19 +813,19 @@ function M.source_context_request(source, line, column, macros)
     " :column ",
     tostring(math.floor(column)),
     "} :production-macros ",
-    M.source_context_macros(macros),
+    M.production_macros_edn(macros),
     "}",
   })
 end
 
---- Clojure form that answers a source-context request over nREPL.
-local SOURCE_CONTEXT_FORM = [[((requiring-resolve 'clara.explorer.server.client/navigation-context) %s)]]
+--- Clojure form that answers a navigation-context request over nREPL.
+local NAVIGATION_CONTEXT_FORM = [[((requiring-resolve 'clara.explorer.server.editor.client/navigation-context) %s)]]
 
 --- Clojure form that answers a production-position request over nREPL.
-local PRODUCTION_POSITION_FORM = [[((requiring-resolve 'clara.explorer.server.client/production-position) %s)]]
+local PRODUCTION_POSITION_FORM = [[((requiring-resolve 'clara.explorer.server.editor.client/production-position) %s)]]
 
 --- Clojure form that answers a locate-production request over nREPL.
-local LOCATE_PRODUCTION_FORM = [[((requiring-resolve 'clara.explorer.server.client/locate-production) %s)]]
+local LOCATE_PRODUCTION_FORM = [[((requiring-resolve 'clara.explorer.server.editor.client/locate-production) %s)]]
 
 --- Largest UTF-8 byte size of one source literal sent over nREPL.
 -- The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
@@ -865,11 +865,11 @@ local function source_str_expr(source)
   return "(str " .. table.concat(literals, " ") .. ")"
 end
 
---- Build the nREPL form for a source-context request over SOURCE.
+--- Build the nREPL form for a navigation-context request over SOURCE.
 -- SOURCE is a `(str chunk ...)' of bounded literals, not one literal: a
 -- 10K-line buffer exceeds the JVM's class-file string-constant limit and a
 -- single large literal fails to compile.
-function M.source_context_code(source, line, column, macros)
+function M.navigation_context_code(source, line, column, macros)
   local request = table.concat({
     "{:source ",
     source_str_expr(source),
@@ -878,10 +878,10 @@ function M.source_context_code(source, line, column, macros)
     " :column ",
     tostring(math.floor(column)),
     "} :production-macros ",
-    M.source_context_macros(macros),
+    M.production_macros_edn(macros),
     "}",
   })
-  return SOURCE_CONTEXT_FORM:format(request)
+  return NAVIGATION_CONTEXT_FORM:format(request)
 end
 
 --- EDN request for shared production-position lookup over SOURCE.
@@ -894,7 +894,7 @@ function M.production_position_request(source, production, macros)
     " :production ",
     M.edn_string(production),
     " :production-macros ",
-    M.source_context_macros(macros),
+    M.production_macros_edn(macros),
     "}",
   })
 end
@@ -907,14 +907,14 @@ function M.production_position_code(source, production, macros)
     " :production ",
     M.edn_string(production),
     " :production-macros ",
-    M.source_context_macros(macros),
+    M.production_macros_edn(macros),
     "}",
   })
   return PRODUCTION_POSITION_FORM:format(request)
 end
 
 --- Run `bb editor-client.bb FLAG` with REQUEST_EDN on stdin and decode stdout.
--- Used by source-bearing operations (`--source-context`, `--production-position`)
+-- Used by source-bearing operations (`--navigation-context`, `--production-position`)
 -- so buffer text never enters argv or debug logs.
 local function bb_run_stdin(flag, label, request_edn, cb)
   local script = M.bb_script()
@@ -960,12 +960,14 @@ local function bb_run_stdin(flag, label, request_edn, cb)
   if not ok then cb(nil, "clara-explorer: bb not found (" .. tostring(spawn_err) .. ")") end
 end
 
---- Answer REQUEST_EDN through `bb editor-client.bb --source-context`.
+--- Answer REQUEST_EDN through `bb editor-client.bb --navigation-context`.
 -- The request is the whole buffer, so it goes to the subprocess on stdin —
 -- never argv, which has OS limits and is visible in the process list. Debug
 -- tracing records sizes and the exit status only, never the request or the
 -- response's `:ns-form`.
-function M.bb_source_context(request_edn, cb) bb_run_stdin("--source-context", "source-context", request_edn, cb) end
+function M.bb_navigation_context(request_edn, cb)
+  bb_run_stdin("--navigation-context", "navigation-context", request_edn, cb)
+end
 
 --- Answer REQUEST_EDN through `bb editor-client.bb --production-position`.
 -- Passes the source-bearing request on stdin and redacts it from debug output.
@@ -1000,7 +1002,7 @@ function M.locate_production_request(roots, ns, production, macros, skip_directo
       kv("roots", edn_string_vector(normalized)),
       kv("ns", ns and M.edn_string(ns)),
       kv("production", production and M.edn_string(production)),
-      kv("production-macros", macros and M.source_context_macros(macros)),
+      kv("production-macros", macros and M.production_macros_edn(macros)),
       kv("skip-directories", type(skip_directories) == "table" and edn_string_vector(skip_directories) or nil)
     )
     .. "}"
@@ -1021,22 +1023,22 @@ end
 -- `opts.origin_bufnr` is forwarded to the nREPL path; the bb path needs no
 -- buffer. The source is a whole buffer, so neither path logs it: bb receives it
 -- on stdin and nREPL as bounded literals.
--- Mirrors `editor/emacs/clara-explorer.el`'s `clara-explorer--source-context`.
-function M.source_context(source, line, column, macros, cb, opts)
+-- Mirrors `editor/emacs/clara-explorer.el`'s `clara-explorer--navigation-context`.
+function M.navigation_context_for_source(source, line, column, macros, cb, opts)
   opts = opts or {}
   if (opts.transport or "bb") == "bb" then
-    M.bb_source_context(M.source_context_request(source, line, column, macros), cb)
+    M.bb_navigation_context(M.navigation_context_request(source, line, column, macros), cb)
     return
   end
   M.eval_edn({
-    code = M.source_context_code(source, line, column, macros),
+    code = M.navigation_context_code(source, line, column, macros),
     origin_bufnr = opts.origin_bufnr,
     passive = true,
     redact = true,
     on_value = function(value)
       local result, err = edn.decode(value)
       if err then
-        cb(nil, "clara-explorer: source-context returned invalid EDN: " .. err)
+        cb(nil, "clara-explorer: navigation-context returned invalid EDN: " .. err)
         return
       end
       cb(result, nil)
@@ -1059,17 +1061,17 @@ function M.navigation_context(bufnr, line, byte_col, cb, opts)
   local snapshot = M.buffer_snapshot(bufnr, line, byte_col)
   local macros = opts.macros or M.production_macros()
   local function query(transport)
-    M.source_context(snapshot.source, snapshot.line, snapshot.column, macros, function(raw, err)
+    M.navigation_context_for_source(snapshot.source, snapshot.line, snapshot.column, macros, function(raw, err)
       if err then
         cb(nil, err, transport)
         return
       end
       if type(raw) ~= "table" then
-        cb(nil, M.source_context_error_message("source-context-failed"), transport)
+        cb(nil, M.navigation_context_error_message("navigation-context-failed"), transport)
         return
       end
       if raw.error then
-        cb(nil, M.source_context_error_message(raw.error), transport)
+        cb(nil, M.navigation_context_error_message(raw.error), transport)
         return
       end
       local ctx = {

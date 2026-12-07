@@ -1,4 +1,4 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.source-parse
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.parse
   "Concrete-syntax-tree parsing and position helpers for the editor source operations.
 
    Navigation asks which source node is at a position, what its neighbors are, and where a form

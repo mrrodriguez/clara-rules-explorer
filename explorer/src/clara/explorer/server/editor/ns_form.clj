@@ -1,4 +1,4 @@
-(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.ns-form
+(ns ^{:clara-rules-explorer/bb-loaded true} clara.explorer.server.editor.ns-form
   "Static resolution of a raw fact-type token against the *text* of a buffer's `(ns …)` form.
 
    The grammar — prefix lists, `:as` / `:as-alias`, `:refer`, `:rename`, `:use`, `:import`,
@@ -9,11 +9,11 @@
    to expand, and the analysis is the symbol table), and expands `::` keywords. Nothing here
    touches the filesystem, loads a namespace, or resolves a var.
 
-   `clara.explorer.server.navigate` decorates a `clara.explorer.server.schema/NavigateRuntime`
+   `clara.explorer.server.editor.navigate` decorates a `clara.explorer.server.editor.schema/NavigateRuntime`
    with `->static-runtime` when a query carries `:ns-form`, so a connected REPL's answer stays
    primary and this namespace only fills the tokens it could not resolve."
   (:require [clara.explorer.ns-form-reader :as ns-form-reader]
-            [clara.explorer.server.tokens :as tokens]
+            [clara.explorer.server.editor.tokens :as tokens]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------------------
@@ -362,7 +362,7 @@
   (`Foo`, `->Foo`, `alias/->Foo`). Literal keywords, dotted class names, strings, symbols inside
   tuples, and `::`-free tuples come back empty — the caller keeps the raw token. A symbol the
   analysis records only as a callsite `:constructor-sym` yields no candidate token either; it is
-  reachable through `clara.explorer.server.navigate`'s callsite matching, not as a type name."
+  reachable through `clara.explorer.server.editor.navigate`'s callsite matching, not as a type name."
   [analysis {:keys [token ns-form caller-ns]}]
   (if (and analysis (string? token))
     (into [] (keep :token) (->static-candidates analysis ns-form caller-ns token))
@@ -432,7 +432,7 @@
                    (->model-candidates analysis model token))}))
 
 (defn ->static-runtime
-  "Decorates `base-runtime` (a `clara.explorer.server.schema/NavigateRuntime`) with static
+  "Decorates `base-runtime` (a `clara.explorer.server.editor.schema/NavigateRuntime`) with static
   resolution over `ns-form`, the text of the buffer's `ns` form, against `analysis`.
 
   Every token fn consults the base runtime first: when its answer already names a fact type

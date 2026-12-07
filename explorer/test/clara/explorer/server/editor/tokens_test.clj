@@ -1,8 +1,8 @@
-(ns clara.explorer.server.tokens-test
+(ns clara.explorer.server.editor.tokens-test
   "Pure tests for the token helpers shared by the JVM editor client and the babashka runtime."
   (:require
-   [clara.explorer.server.token-scan-fixtures :as scan-fixtures]
-   [clara.explorer.server.tokens :as tokens]
+   [clara.explorer.server.editor.token-scan-fixtures :as scan-fixtures]
+   [clara.explorer.server.editor.tokens :as tokens]
    [clojure.test :refer [deftest is testing]]))
 
 (deftest contains-auto-keyword-matches-the-shared-corpus-test

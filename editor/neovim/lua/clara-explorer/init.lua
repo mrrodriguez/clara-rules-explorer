@@ -1,5 +1,5 @@
 --- Clara Explorer Neovim client: commands, dispatcher, result handling.
--- Source structure and token selection live in `clara.explorer.server.source-context`
+-- Source structure and token selection live in `clara.explorer.server.editor.inspect`
 -- (Clojure, shared across bb and nREPL); transport via `conjure`; UI via `picker`/`jump`.
 
 local edn = require("clara-explorer.edn")
@@ -158,11 +158,11 @@ local swap_opts_by_buf = {}
 
 --- Session-swap forms: balanced-paren templates filled via `:format`, so the
 -- parens stay inspectable instead of split across `..` concats.
-local SWAP_DEFAULT_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/swap-session!))]]
+local SWAP_DEFAULT_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/swap-session!))]]
 
-local SWAP_OPTS_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/swap-session! %s))]]
+local SWAP_OPTS_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/swap-session! %s))]]
 
 --- Eval a session-swap (or the registered default) and cache the last opts.
 function M.perform_swap(raw, bufnr)

@@ -1,9 +1,9 @@
 (ns clara.explorer.artifacts.editor-client-bb-test
   "`bin/editor-client.bb` against the checked-in `rules-annos/` example registry.
 
-  The script is the babashka twin of `clara.explorer.server.client/navigate` over a registry
+  The script is the babashka twin of `clara.explorer.server.editor.client/navigate` over a registry
   selection. It composes the selected units on the fly (`shared.selection` → `shared.compose` →
-  `shared.rehydrate`) and answers `clara.explorer.server.navigate` — the same pure namespaces the JVM client
+  `shared.rehydrate`) and answers `clara.explorer.server.editor.navigate` — the same pure namespaces the JVM client
   delegates to — so the two runtimes cannot drift on the navigation body. What that sharing does
   not cover is the bb-side IO and composition wiring: whether the script reads the right parts,
   composes the same analysis the JVM `compose/->composed-analysis` builds, and reaches the same
@@ -20,7 +20,7 @@
    [clara.explorer.artifacts.store :as store]
    [clara.explorer.edn-io :as edn-io]
    [clara.explorer.server.cache :as cache]
-   [clara.explorer.server.client :as client]
+   [clara.explorer.server.editor.client :as client]
    ;; Loaded only so fq record/class tokens resolve on the JVM side of the provenance parity
    ;; checks; the composed analysis still comes from the persisted selection on disk.
    [clara.explorer.test.rules.loan-app-rules]
