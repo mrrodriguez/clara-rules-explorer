@@ -50,7 +50,7 @@
 
   ;; Compile every namespace under src/, test/, and dev/ with *warn-on-reflection* true.
   ;;   clojure -X:dev:test:check-reflection
-  :check-reflection {:extra-deps {org.clojure/tools.namespace {:mvn/version "1.3.0"}}
+  :check-reflection {:extra-deps {org.clojure/tools.namespace {:mvn/version "1.5.1"}}
                      :exec-fn clara.explorer.dev.check-reflection/check!
                      :exec-args {:dirs ["src" "test" "dev"]
                                  :path-prefix "clara/explorer/"}}
