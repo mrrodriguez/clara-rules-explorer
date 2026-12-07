@@ -47,7 +47,7 @@
     path
     (str/replace path File/separator "/")))
 
-(defn- path-depth
+(defn- count-path-depth
   "Number of `/` separators in `normalized-path`, for shallowest-first ordering."
   [^String normalized-path]
   (let [n (.length normalized-path)]
@@ -76,6 +76,34 @@
   (or (str/ends-with? normalized-path clj-suffix)
       (str/ends-with? normalized-path cljc-suffix)))
 
+(defn- step-dir-entry
+  "Advance `[stack found]` for one directory entry `child` under `walk-cfg`."
+  [{:keys [skip-set clj-suffix cljc-suffix]} [stack found] ^File child]
+  (cond
+    (.isDirectory child)
+    (if (descend-directory? child skip-set)
+      [(conj stack child) found]
+      [stack found])
+
+    (.isFile child)
+    (let [path (.getPath child)
+          norm (normalize-path path)]
+      (if (matches-ns-suffix? norm clj-suffix cljc-suffix)
+        [stack (conj! found path)]
+        [stack found]))
+
+    :else
+    [stack found]))
+
+(defn- sort-candidates
+  "Sort candidate paths shallowest first, then lexicographically by normalized path."
+  [paths]
+  (->> paths
+       (sort-by (fn [path]
+                  (let [norm (normalize-path path)]
+                    [(count-path-depth norm) norm])))
+       vec))
+
 (defn- walk-root-candidates
   "Files at any depth under `root` matching `rel`.clj or `rel`.cljc, sorted shallowest first
    then lexicographically by path."
@@ -83,42 +111,23 @@
   (when (and (string? root) (not (str/blank? root)))
     (let [^File root-file (io/file root)]
       (when (and (.isDirectory root-file) (.canRead root-file))
-        (let [clj-suffix (str "/" rel ".clj")
-              cljc-suffix (str "/" rel ".cljc")]
-          (loop [queue [root-file]
+        (let [walk-cfg {:skip-set skip-set
+                        :clj-suffix (format "/%s.clj" rel)
+                        :cljc-suffix (format "/%s.cljc" rel)}]
+          (loop [stack [root-file]
                  found (transient [])]
-            (if (empty? queue)
-              (->> (persistent! found)
-                   (sort-by (fn [path]
-                              (let [norm (normalize-path path)]
-                                [(path-depth norm) norm])))
-                   vec)
-              (let [^File dir (peek queue)
-                    rest-queue (pop queue)
+            (if (empty? stack)
+              (-> found persistent! sort-candidates)
+              (let [^File dir (peek stack)
+                    rest-stack (pop stack)
                     entries (.listFiles dir)]
                 (if-not entries
-                  (recur rest-queue found)
-                  (let [[next-queue next-found]
-                        (reduce
-                         (fn [[q acc] ^File child]
-                           (cond
-                             (.isDirectory child)
-                             (if (descend-directory? child skip-set)
-                               [(conj q child) acc]
-                               [q acc])
-
-                             (.isFile child)
-                             (let [path (.getPath child)
-                                   norm (normalize-path path)]
-                               (if (matches-ns-suffix? norm clj-suffix cljc-suffix)
-                                 [q (conj! acc path)]
-                                 [q acc]))
-
-                             :else
-                             [q acc]))
-                         [rest-queue found]
-                         entries)]
-                    (recur next-queue next-found)))))))))))
+                  (recur rest-stack found)
+                  (let [[next-stack next-found]
+                        (reduce #(step-dir-entry walk-cfg %1 %2)
+                                [rest-stack found]
+                                entries)]
+                    (recur next-stack next-found)))))))))))
 
 (defn find-candidates
   "Candidate files under `roots` that could hold `ns-name`: `roots` in order, shallowest first

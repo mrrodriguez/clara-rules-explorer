@@ -13,20 +13,20 @@
   (let [errors (corpus/get-corpus-errors)]
     (is (empty? errors) (pr-str (take 5 errors)))))
 
-(defn- cursor-of
+(defn- get-cursor-of
   [source]
   (:cursor (corpus/->resolved-case
             {:id "synthetic/cursor" :source source :expected {}})))
 
 (deftest cursor-columns-are-code-points-not-utf16-units
   (testing "a single astral character counts once"
-    (is (= {:line 1 :column 2} (cursor-of "😀‸x"))))
+    (is (= {:line 1 :column 2} (get-cursor-of "😀‸x"))))
   (testing "a base character plus a combining mark counts twice"
-    (is (= {:line 1 :column 3} (cursor-of "e\u0301‸x"))))
+    (is (= {:line 1 :column 3} (get-cursor-of "e\u0301‸x"))))
   (testing "a tab and an astral character each count once"
-    (is (= {:line 1 :column 4} (cursor-of "a\t😀‸x"))))
+    (is (= {:line 1 :column 4} (get-cursor-of "a\t😀‸x"))))
   (testing "a ZWJ sequence counts its code points, not its grapheme clusters"
-    (is (= {:line 1 :column 8} (cursor-of "👨‍👩‍👧‍👦‸x"))))
+    (is (= {:line 1 :column 8} (get-cursor-of "👨‍👩‍👧‍👦‸x"))))
   (testing "the marker is removed from the resolved source"
     (is (not (str/includes? (:source (corpus/->resolved-case
                                       {:id "synthetic/cursor" :source "a‸b" :expected {}}))

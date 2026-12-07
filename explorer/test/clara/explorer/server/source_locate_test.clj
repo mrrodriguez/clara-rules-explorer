@@ -23,7 +23,7 @@
   "Create a fresh scratch directory under `target/tmp/source-locate-test/`."
   [label]
   (let [base (io/file "target" "tmp" "source-locate-test")
-        dir (io/file base (str label "-" (System/nanoTime)))]
+        dir (io/file base (format "%s-%d" label (System/nanoTime)))]
     (.mkdirs dir)
     dir))
 

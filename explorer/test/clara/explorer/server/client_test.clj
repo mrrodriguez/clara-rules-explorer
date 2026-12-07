@@ -20,6 +20,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.tools.logging :as log]
+            [clojure.tools.logging.impl :as log-impl]
             [schema.test :as st]))
 
 (use-fixtures :once st/validate-schemas)
@@ -517,6 +518,42 @@
                               "internal error:"))))))
 
 ;; ---------------------------------------------------------------------------
+;; Capturing logger factory — exercises real `tools.logging` macro expansion
+;; ---------------------------------------------------------------------------
+
+(defn- write-captured-log!
+  [{:keys [events-atom logger-ns]} level throwable message]
+  (swap! events-atom conj {:ns logger-ns
+                           :level level
+                           :throwable throwable
+                           :message (str message)}))
+
+(defrecord ^:private CapturingLogger [events-atom logger-ns]
+  log-impl/Logger
+  (enabled? [_this _level] true)
+  (write! [this level throwable message]
+    (write-captured-log! this level throwable message)))
+
+(defn- get-capturing-logger
+  [{:keys [events-atom]} logger-ns]
+  (->CapturingLogger events-atom logger-ns))
+
+(defrecord ^:private CapturingLoggerFactory [events-atom]
+  log-impl/LoggerFactory
+  (name [_this] "clara.explorer.server.client-test/capturing")
+  (get-logger [this logger-ns]
+    (get-capturing-logger this logger-ns)))
+
+(defn- run-with-captured-logs
+  "Execute `f` with `log/*logger-factory*` bound to an enabled capturing factory.
+   Returns `{:result ... :events [{:ns :level :throwable :message} ...]}`."
+  [f]
+  (let [events (atom [])]
+    (binding [log/*logger-factory* (->CapturingLoggerFactory events)]
+      {:result (f)
+       :events @events})))
+
+;; ---------------------------------------------------------------------------
 ;; Source navigation context — no registered system required
 ;; ---------------------------------------------------------------------------
 
@@ -559,29 +596,43 @@
   (testing "an unexpected throw never surfaces a source-bearing message"
     (with-redefs [source-context/->navigation-context
                   (fn [_] (throw (ex-info "source fragment: (r/defrule secret" {})))]
-      (is (= {:error :source-context-failed}
-             (client/navigation-context
-              {:source "(ns my.ns)"
-               :cursor {:line 1 :column 1}
-               :production-macros source-context-macros}))))))
+      (let [{:keys [result events]}
+            (run-with-captured-logs
+             #(client/navigation-context
+               {:source "(ns my.ns)"
+                :cursor {:line 1 :column 1}
+                :production-macros source-context-macros}))]
+        (is (= {:error :source-context-failed} result))
+        (is (some #(= :error (:level %)) events))))))
 
 (deftest navigation-context-logs-never-carry-source-or-exception-text
-  (let [secret "TOP-SECRET-SOURCE"
-        events (atom [])]
-    (with-redefs [log/infof (fn [& args] (swap! events conj (vec args)))
-                  log/warnf (fn [& args] (swap! events conj (vec args)))
-                  log/errorf (fn [& args] (swap! events conj (vec args)))
-                  source-context/->navigation-context
-                  (fn [_] (throw (ex-info secret {})))]
-      (is (= {:error :source-context-failed}
-             (client/navigation-context
-              {:source secret
-               :cursor {:line 1 :column 1}
-               :production-macros source-context-macros})))
-      (let [logged (pr-str @events)]
-        (is (not (str/includes? logged secret)))
-        (is (not (str/includes? logged ":ns-form")))
-        (is (not (str/includes? logged "{:source")))))))
+  (let [secret "TOP-SECRET-SOURCE"]
+    (testing "success logs emit safe metadata only"
+      (let [{:keys [result events]}
+            (run-with-captured-logs
+             #(client/navigation-context
+               {:source (format "(ns my.ns)\n;; %s\n(r/defrule foo [Application] => 1)" secret)
+                :cursor {:line 3 :column 18}
+                :production-macros source-context-macros}))]
+        (is (= "Application" (:token result)))
+        (is (= [:info :info] (mapv :level events)))
+        (is (every? #(not (str/includes? (:message %) secret)) events))
+        (is (every? #(not (str/includes? (:message %) ":ns-form")) events))))
+    (testing "error logs emit exception class without source or exception message"
+      (with-redefs [source-context/->navigation-context
+                    (fn [_] (throw (ex-info secret {})))]
+        (let [{:keys [result events]}
+              (run-with-captured-logs
+               #(client/navigation-context
+                 {:source secret
+                  :cursor {:line 1 :column 1}
+                  :production-macros source-context-macros}))
+              error-events (filterv #(= :error (:level %)) events)]
+          (is (= {:error :source-context-failed} result))
+          (is (= 1 (count error-events)))
+          (is (str/includes? (:message (first error-events)) "clojure.lang.ExceptionInfo"))
+          (is (every? #(not (str/includes? (:message %) secret)) events))
+          (is (every? #(not (str/includes? (:message %) "{:source")) events)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Production position lookup — no registered system required
@@ -608,21 +659,21 @@
           {:source nil
            :production "my.ns/foo"
            :production-macros source-context-macros})))
-  (let [secret "TOP-SECRET-POSITION-SOURCE"
-        events (atom [])]
-    (with-redefs [log/infof (fn [& args] (swap! events conj (vec args)))
-                  log/warnf (fn [& args] (swap! events conj (vec args)))
-                  log/errorf (fn [& args] (swap! events conj (vec args)))
-                  source-context/find-production-position
+  (let [secret "TOP-SECRET-POSITION-SOURCE"]
+    (with-redefs [source-context/find-production-position
                   (fn [_] (throw (ex-info secret {})))]
-      (is (= {:error :production-position-failed}
-             (client/production-position
-              {:source secret
-               :production "my.ns/foo"
-               :production-macros source-context-macros})))
-      (let [logged (pr-str @events)]
-        (is (not (str/includes? logged secret)))
-        (is (not (str/includes? logged "{:source")))))))
+      (let [{:keys [result events]}
+            (run-with-captured-logs
+             #(client/production-position
+               {:source secret
+                :production "my.ns/foo"
+                :production-macros source-context-macros}))
+            error-events (filterv #(= :error (:level %)) events)]
+        (is (= {:error :production-position-failed} result))
+        (is (= 1 (count error-events)))
+        (is (str/includes? (:message (first error-events)) "clojure.lang.ExceptionInfo"))
+        (is (every? #(not (str/includes? (:message %) secret)) events))
+        (is (every? #(not (str/includes? (:message %) "{:source")) events))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Source-root locator — no registered system required
@@ -630,9 +681,9 @@
 
 (deftest locate-production-answers-from-roots-without-a-system
   (client/register! nil)
-  (let [root (clojure.java.io/file "target" "tmp"
-                                   (str "client-locate-" (System/nanoTime)))
-        file (clojure.java.io/file root "repo" "src" "demo_ns" "core.clj")]
+  (let [root (io/file "target" "tmp"
+                      (format "client-locate-%d" (System/nanoTime)))
+        file (io/file root "repo" "src" "demo_ns" "core.clj")]
     (try
       (.mkdirs (.getParentFile file))
       (spit file "(ns demo-ns.core)\n\n  (r/defrule foo [A] => 1)\n")
@@ -648,11 +699,17 @@
                 {:roots [(.getPath root)]
                  :production "no.such.ns/foo"}))))
       (with-redefs [source-locate/locate-production
-                    (fn [_] (throw (ex-info "boom" {})))]
-        (is (= {:error :locate-production-failed}
-               (client/locate-production
-                {:roots [(.getPath root)]
-                 :production "demo-ns.core/foo"}))))
+                    (fn [_] (throw (ex-info "secret-boom" {})))]
+        (let [{:keys [result events]}
+              (run-with-captured-logs
+               #(client/locate-production
+                 {:roots [(.getPath root)]
+                  :production "demo-ns.core/foo"}))
+              error-events (filterv #(= :error (:level %)) events)]
+          (is (= {:error :locate-production-failed} result))
+          (is (= 1 (count error-events)))
+          (is (str/includes? (:message (first error-events)) "clojure.lang.ExceptionInfo"))
+          (is (every? #(not (str/includes? (:message %) "secret-boom")) events))))
       (finally
         (when (.exists root)
           (doseq [^java.io.File f (reverse (file-seq root))]

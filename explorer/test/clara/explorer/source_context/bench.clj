@@ -19,7 +19,7 @@
     (f)
     (/ (double (- (System/nanoTime) start)) 1e6)))
 
-(defn- median-of
+(defn- calc-median
   "The median of the numbers in `xs`."
   [xs]
   (let [sorted (vec (sort xs))
@@ -48,7 +48,7 @@
     {:id id
      :source-bytes (alength (String/.getBytes source java.nio.charset.StandardCharsets/UTF_8))
      :context-ms-min (apply min timings)
-     :context-ms-median (median-of timings)
+     :context-ms-median (calc-median timings)
      :context-ms-max (apply max timings)
      :ok? (= expected (source-context/->navigation-context input))}))
 
@@ -59,7 +59,7 @@
           (assoc (measure fixture opts) :fixture name))
         fixtures))
 
-(defn header-line
+(defn ->header-line
   "The table header for `format-row`."
   []
   (str/join "\t" ["fixture" "source-bytes" "min-ms" "median-ms" "max-ms" "ok"]))
@@ -75,6 +75,6 @@
   "Print the benchmark report. `runtime` is a short label such as \"jvm\" or \"bb\"."
   [runtime fixtures & [opts]]
   (println (format "# ->navigation-context benchmark (%s)" runtime))
-  (println (header-line))
+  (println (->header-line))
   (doseq [row (measure-all fixtures opts)]
     (println (format-row row))))

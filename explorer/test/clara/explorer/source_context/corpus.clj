@@ -48,12 +48,13 @@
   "The production-macro table used by a case that does not override it, read from the corpus."
   (:default-production-macros (read-corpus)))
 (defn- find-marker-indexes
-  "Every UTF-16 index at which `text` contains the cursor marker."
+  "Every UTF-16 index at which `text` contains the cursor marker, as a vector."
   [text]
-  (keep-indexed (fn [index character]
-                  (when (= character cursor-marker)
-                    index))
-                text))
+  (into []
+        (keep-indexed (fn [index character]
+                        (when (= character cursor-marker)
+                          index)))
+        text))
 
 (defn- count-code-points
   "The number of Unicode code points in `text`.
@@ -77,7 +78,7 @@
    Exactly one representation is required: one marker or an explicit `:cursor` map. An explicit
    cursor exists so a case can pin numeric coordinates directly, but the marker is the normal form."
   [{:keys [id source cursor]}]
-  (let [indexes (vec (find-marker-indexes source))]
+  (let [indexes (find-marker-indexes source)]
     (cond
       (and (= 1 (count indexes)) (some? cursor))
       (throw (ex-info "corpus case has both a cursor marker and :cursor" {:id id}))
@@ -112,7 +113,7 @@
       expect-error (assoc :expect-error expect-error)
       note (assoc :note note))))
 
-(defn corpus-cases
+(defn get-corpus-cases
   "Every corpus case, cursor-resolved and macro-defaulted, in file order."
   []
   (mapv ->resolved-case (:cases (read-corpus))))
@@ -121,7 +122,7 @@
   "One production-position corpus case with its marker resolved to `{:line :column}` and macros
    defaulted. Error cases carry `:expect-error` and no marker."
   [{:keys [id production source expect-error note production-macros]}]
-  (let [indexes (vec (find-marker-indexes source))]
+  (let [indexes (find-marker-indexes source)]
     (cond
       (and expect-error (seq indexes))
       (throw (ex-info "position corpus case has both a marker and :expect-error" {:id id}))
@@ -147,7 +148,7 @@
       (throw (ex-info "position corpus case must have exactly one marker or :expect-error"
                       {:id id :marker-count (count indexes)})))))
 
-(defn position-cases
+(defn get-position-cases
   "Every production-position corpus case, marker-resolved and macro-defaulted, in file order."
   []
   (mapv ->resolved-position-case (:position-cases (read-corpus))))
@@ -185,7 +186,7 @@
       (and (:production expected)
            (:caller-ns expected)
            (not (str/starts-with? (:production expected)
-                                  (str (:caller-ns expected) "/"))))
+                                  (format "%s/" (:caller-ns expected)))))
       (conj {:case id :problem :production-not-qualified-by-caller-ns}))))
 
 (defn get-position-case-errors
@@ -205,8 +206,8 @@
 (defn get-corpus-errors
   "Every structural problem in the corpus, as data. Empty means valid."
   []
-  (let [cases (corpus-cases)
-        pos-cases (position-cases)
+  (let [cases (get-corpus-cases)
+        pos-cases (get-position-cases)
         duplicate-ids (->> (concat cases pos-cases)
                            (map :id)
                            frequencies
@@ -225,8 +226,8 @@
 (def ^:private big-ns-name "big.ns")
 
 (def ^:private big-ns-form
-  (str "(ns " big-ns-name "\n"
-       "  (:require [clara.rules :refer [defrule insert!]]))"))
+  (format "(ns %s\n  (:require [clara.rules :refer [defrule insert!]]))"
+          big-ns-name))
 
 (defn- ->rule-block
   "One realistic production block, 10 lines. `target?` puts the cursor on the accumulator's `:from`
@@ -256,9 +257,9 @@
        "\n"
        (when multibyte?
          ";; café 日本語 λ — a multibyte comment line, so bytes exceed characters.\n")
-       (apply str (map-indexed (fn [index _]
-                                 (->rule-block index (= index (dec block-count))))
-                               (range block-count)))))
+       (apply str (map (fn [index]
+                         (->rule-block index (= index (dec block-count))))
+                       (range block-count)))))
 
 (defn- ->big-case
   [{:keys [id target-lines multibyte?]}]
@@ -279,9 +280,10 @@
   "A source comfortably over typical OS argv limits (about 2 MB)."
   []
   (let [payload (apply str (repeat 2000000 "y"))
-        source (str big-ns-form
-                    "\n\n(comment \"" payload "\")\n\n"
-                    (->rule-block 0 true))]
+        source (format "%s\n\n(comment \"%s\")\n\n%s"
+                       big-ns-form
+                       payload
+                       (->rule-block 0 true))]
     (->resolved-case
      {:id "large/argv-stress"
       :source source

@@ -9,8 +9,8 @@
    Public coordinates are 1-based lines and Unicode code-point columns; the tree counts UTF-16 code
    units, so conversion happens once at the cursor boundary and once when a found position is
    returned. A whole-buffer parse is the fast path; `parse-with-spans` documents the single
-   broken-buffer fallback. Positions come from node metadata, never from
-   `rewrite-clj.node/string`, which normalizes CRLF."
+   broken-buffer fallback. Positions come from node metadata, never from `n/string`, which
+   normalizes CRLF."
   (:require [clojure.string :as str]
             [rewrite-clj.node :as n]
             [rewrite-clj.parser :as parser]))
@@ -59,9 +59,7 @@
   [^String source line-starts cursor]
   (when (map? cursor)
     (let [{:keys [line column]} cursor]
-      (when (and (integer? line)
-                 (integer? column)
-                 (pos-int? line)
+      (when (and (pos-int? line)
                  (pos-int? column)
                  (<= line (count line-starts)))
         (let [line-start (nth line-starts (dec line))
@@ -75,18 +73,19 @@
 ;; Node helpers
 ;; ---------------------------------------------------------------------------
 
-(defn significant-children
-  "`node`'s children minus whitespace, commas, newlines, comments, and `#_` discards.
+(defn get-significant-children
+  "`node`'s children minus whitespace, commas, newlines, comments, and `#_` discards, as a vector.
 
-   A token has no children at all — `rewrite-clj.node/children` throws for non-inner nodes — so
-   this answers an empty seq for it."
+   A token has no children at all — `n/children` throws for non-inner nodes — so this answers an
+   empty vector for it."
   [node]
   (if (n/inner? node)
-    (remove (fn [child]
-              (or (n/whitespace-or-comment? child)
-                  (= :uneval (n/tag child))))
-            (n/children node))
-    ()))
+    (into []
+          (remove (fn [child]
+                    (or (n/whitespace-or-comment? child)
+                        (= :uneval (n/tag child)))))
+          (n/children node))
+    []))
 
 (defn unwrap-meta
   "`node` with any `^` metadata wrappers removed.
@@ -96,7 +95,7 @@
   [node]
   (loop [node node]
     (if (and node (= :meta (n/tag node)))
-      (if-let [value (last (significant-children node))]
+      (if-let [value (peek (get-significant-children node))]
         (recur value)
         node)
       node)))
@@ -132,24 +131,25 @@
    rather than the `?`/`?@` marker."
   [node]
   (and (= :reader-macro (n/tag node))
-       (contains? dispatch-markers (some-> (first (significant-children node)) n/string))))
+       (contains? dispatch-markers
+                  (some-> node get-significant-children first n/string))))
 
 (defn splicing-conditional-node?
   "Whether `node` is a splicing `#?@(…)` reader conditional."
   [node]
   (and (conditional-node? node)
-       (= "?@" (n/string (first (significant-children node))))))
+       (= "?@" (-> node get-significant-children first n/string))))
 
-(defn conditional-pairs
+(defn get-conditional-pairs
   "The `{:feature :form}` pairs of a reader conditional, in source order.
 
    A `#_` discard inside the dispatch list is elided first, so `#?(:clj #_Ignored ::a)` pairs
    `:clj` with `::a`, exactly as the reader does. An unpaired trailing feature is dropped."
   [node]
   (when (conditional-node? node)
-    (when-let [dispatch (second (significant-children node))]
+    (when-let [dispatch (second (get-significant-children node))]
       (mapv (fn [[feature form]] {:feature feature :form form})
-            (partition 2 (significant-children dispatch))))))
+            (partition 2 (get-significant-children dispatch))))))
 
 (defn select-conditional-branch
   "The form node a non-splicing reader conditional selects here: the first pair whose feature is
@@ -164,24 +164,25 @@
                             (when (or (keyword-named? feature ":clj")
                                       (keyword-named? feature ":default"))
                               form))
-                          (conditional-pairs node))]
+                          (get-conditional-pairs node))]
         (if (conditional-node? form) (recur form) form)
         nil))))
 
-(defn navigation-children
-  "The children navigation may descend into, with reader syntax removed.
+(defn get-navigation-children
+  "The children navigation may descend into, as a vector with reader syntax removed.
 
    A tagged literal contributes only its value, never its tag symbol; a reader conditional
    contributes only its branch forms, never the `?`/`?@` marker or the feature keywords; `#_`
    discards contribute nothing. Everything else is an ordinary significant child, so a production or
    token inside any wrapper is still reachable."
   [node]
-  (if (= :reader-macro (n/tag node))
-    (let [[marker & values] (significant-children node)]
-      (if (contains? dispatch-markers (n/string marker))
-        (keep :form (conditional-pairs node))
-        values))
-    (significant-children node)))
+  (let [children (get-significant-children node)]
+    (if (= :reader-macro (n/tag node))
+      (let [[marker & values] children]
+        (if (contains? dispatch-markers (some-> marker n/string))
+          (into [] (keep :form) (get-conditional-pairs node))
+          (vec values)))
+      children)))
 
 (defn ->node-span
   "The absolute UTF-16 `{:start :end}` offsets of `node`, or nil when it has no position.
@@ -251,10 +252,11 @@
    A node ending exactly at `offset` does not contain it, so a cursor immediately after a form is
    not placed inside it."
   [line-starts nodes offset]
-  (first (filter (fn [node]
-                   (when-let [{:keys [start end]} (->node-span line-starts node)]
-                     (and (<= start offset) (< offset end))))
-                 nodes)))
+  (some (fn [node]
+          (when-let [{:keys [start end]} (->node-span line-starts node)]
+            (when (and (<= start offset) (< offset end))
+              node)))
+        nodes))
 
 (defn- get-symbol-text [node]
   (when (n/symbol-node? node) (n/string node)))
@@ -263,7 +265,7 @@
   "The declared namespace name string of `ns-node`, or nil."
   [ns-node]
   (when ns-node
-    (let [name-node (unwrap-meta (second (significant-children ns-node)))]
+    (let [name-node (-> ns-node get-significant-children second unwrap-meta)]
       (when (and name-node (n/symbol-node? name-node))
         (n/string name-node)))))
 
@@ -279,7 +281,7 @@
                          (recur branch)
                          node))]
             (when (and (list-node? node)
-                       (let [head (get-symbol-text (first (significant-children node)))]
+                       (let [head (-> node get-significant-children first get-symbol-text)]
                          (contains? #{"ns" "clojure.core/ns"} head)))
               node)))
         nodes))
@@ -379,6 +381,22 @@
 
 (declare get-form-end)
 
+(defn- get-dispatch-prefix-end
+  "Index after a `#` dispatch prefix starting at `index`, or nil when it starts a value form."
+  [^String source index end]
+  (when (< (inc index) end)
+    (let [dispatch (.charAt source (inc index))]
+      (cond
+        (contains? #{\_ \' \=} dispatch) (+ index 2)
+        (= dispatch \?) (if (and (< (+ index 2) end)
+                                 (= \@ (.charAt source (+ index 2))))
+                          (+ index 3)
+                          (+ index 2))
+        (= dispatch \^) (get-form-end source (+ index 2) end)
+        (contains? #{\{ \( \" \! \: \# \<} dispatch) nil
+        (whitespace-or-comma? dispatch) nil
+        :else (get-atom-end source (inc index) end)))))
+
 (defn- get-form-prefix-end
   "Index after the reader prefix at `index`, or nil when that character starts a value form.
 
@@ -392,20 +410,7 @@
                          (+ index 2)
                          (inc index))
       (= character \^) (get-form-end source (inc index) end)
-      (= character \#) (when (< (inc index) end)
-                         (let [dispatch (.charAt source (inc index))]
-                           (cond
-                             (= dispatch \_) (+ index 2)
-                             (= dispatch \') (+ index 2)
-                             (= dispatch \=) (+ index 2)
-                             (= dispatch \?) (if (and (< (+ index 2) end)
-                                                      (= \@ (.charAt source (+ index 2))))
-                                               (+ index 3)
-                                               (+ index 2))
-                             (= dispatch \^) (get-form-end source (+ index 2) end)
-                             (contains? #{\{ \( \" \! \: \# \<} dispatch) nil
-                             (whitespace-or-comma? dispatch) nil
-                             :else (get-atom-end source (inc index) end))))
+      (= character \#) (get-dispatch-prefix-end source index end)
       :else nil)))
 
 (defn- get-form-end
@@ -451,6 +456,15 @@
         (when (< head-start head-end)
           (subs source head-start head-end))))))
 
+(defn- unwind-closer-stack
+  "Unwind `stack` through unmatched openers up to the closer matching `character`."
+  [stack character]
+  (loop [stack stack]
+    (cond
+      (empty? stack) stack
+      (= character (peek stack)) (pop stack)
+      :else (recur (pop stack)))))
+
 (defn split-top-level-spans
   "Tolerant top-level form spans of `source`, in order.
 
@@ -494,11 +508,7 @@
             (contains? closer-chars character)
             ;; A mismatched closer unwinds through the openers it does not match, so a single
             ;; broken form ends here instead of consuming the rest of the file.
-            (let [stack (loop [stack stack]
-                          (cond
-                            (empty? stack) stack
-                            (= character (char (peek stack))) (pop stack)
-                            :else (recur (pop stack))))]
+            (let [stack (unwind-closer-stack stack character)]
               (cond
                 (seq stack) (recur (inc index) start stack spans)
                 ;; `^{…}` closes its own collection but is still waiting for the form it annotates.
@@ -561,54 +571,70 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- parse-nodes
-  "The significant top-level nodes of `text`."
+  "The significant top-level nodes of `text`, as a vector."
   [^String text]
-  (vec (significant-children (parser/parse-string-all text))))
+  (-> text parser/parse-string-all get-significant-children))
 
-(defn- containing-span
+(defn- find-containing-span
   "The top-level span containing `offset`, or nil.
 
    A cursor exactly at end of file belongs to the final span, so an incomplete last form still
    becomes the cursor's span. Everywhere else a span's end is exclusive."
   [spans offset source-length]
-  (or (first (filter (fn [{:keys [start end]}]
-                       (and (<= start offset) (< offset end)))
-                     spans))
-      (first (filter (fn [{:keys [end]}]
-                       (and (= offset end) (= offset source-length)))
-                     spans))))
+  (or (some (fn [{:keys [start end] :as span}]
+              (when (and (<= start offset) (< offset end))
+                span))
+            spans)
+      (some (fn [{:keys [end] :as span}]
+              (when (and (= offset end) (= offset source-length))
+                span))
+            spans)))
 
 (defn- get-unclosed-ns-span
   "The first span whose first form is headed by `ns` and that is not closed, or nil.
 
    Only the “an unclosed `ns` form is unreadable” rule uses this lexical check; which span really
-   carries the namespace is decided from parsed nodes by `get-ns-span`."
+   carries the namespace is decided from parsed nodes by `find-first-ns-entry`."
   [^String source spans]
-  (first (filter (fn [{:keys [start end] :as span}]
-                   (and (or (:open span) (:unterminated-string? span))
-                        (contains? #{"ns" "clojure.core/ns"}
-                                   (get-first-form-head source start end))))
-                 spans)))
+  (some (fn [{:keys [start end] :as span}]
+          (when (and (or (:open span) (:unterminated-string? span))
+                     (contains? #{"ns" "clojure.core/ns"}
+                                (get-first-form-head source start end)))
+            span))
+        spans))
 
-(defn- get-ns-span
-  "The first complete top-level span that parses to an `ns` form, or nil.
+(defn- find-first-ns-entry
+  "The first complete top-level span that parses to an `ns` form, as `{:span :node}`, or nil.
 
    Confirmed by parsing rather than by a text prefix, so `#?(:clj (ns …))` and a metadata-wrapped
    `ns` form are found. A span that does not parse cannot be the namespace and is skipped."
   [^String source spans]
   (some (fn [{:keys [start end] :as span}]
           (when-not (or (:open span) (:unterminated-string? span))
-            (when (try
-                    (some? (find-ns-node (parse-nodes (subs source start end))))
-                    (catch Exception _ false))
-              span)))
+            (when-let [ns-node (try
+                                 (-> source (subs start end) parse-nodes find-ns-node)
+                                 (catch Exception _ nil))]
+              {:span span :node ns-node})))
         spans))
+
+(defn- parse-masked-spans
+  "Mask `source` to `kept-spans`, append any `open-closers`, and parse. Returns nil on failure."
+  [^String source kept-spans open-closers]
+  (let [masked (mask-kept-spans source kept-spans)
+        suffix (when open-closers
+                 (format "\n%s" (apply str open-closers)))
+        analysis-text (str masked suffix)]
+    (try
+      {:path :masked
+       :nodes (parse-nodes analysis-text)
+       :line-starts (->line-starts analysis-text)}
+      (catch Exception _ nil))))
 
 (defn- parse-masked
   [^String source cursor-offset]
   (let [source-length (.length source)
         spans (split-top-level-spans source)
-        target (containing-span spans cursor-offset source-length)]
+        target (find-containing-span spans cursor-offset source-length)]
     (cond
       (and target (:unterminated-string? target))
       {:error :unreadable-source}
@@ -619,17 +645,10 @@
       {:error :unreadable-source}
 
       :else
-      (let [kept (->> [(get-ns-span source spans) target] (remove nil?) distinct)
-            masked (mask-kept-spans source kept)
-            suffix (when-let [open (:open target)]
-                     (str "\n" (apply str open)))
-            analysis-text (str masked suffix)]
-        (try
-          {:path :masked
-           :nodes (parse-nodes analysis-text)
-           :line-starts (->line-starts analysis-text)}
-          (catch Exception _
-            {:error :unreadable-source}))))))
+      (let [ns-span (:span (find-first-ns-entry source spans))
+            kept (into [] (comp (remove nil?) (distinct)) [ns-span target])]
+        (or (parse-masked-spans source kept (:open target))
+            {:error :unreadable-source})))))
 
 (defn parse-with-spans
   "Parse `source`, falling back to a masked copy when the whole buffer fails to parse.
@@ -655,14 +674,8 @@
    later in the file does not prevent namespace identification and large files avoid a full parse."
   [^String source]
   (when (string? source)
-    (let [spans (split-top-level-spans source)]
-      (when-let [{:keys [start end]} (get-ns-span source spans)]
-        (try
-          (-> (subs source start end)
-              parse-nodes
-              find-ns-node
-              get-ns-node-name)
-          (catch Exception _ nil))))))
+    (when-let [{:keys [node]} (find-first-ns-entry source (split-top-level-spans source))]
+      (get-ns-node-name node))))
 
 (defn find-in-source
   "Parse `source` and apply `finder` to its top-level nodes; on a whole-buffer parse failure,
@@ -690,18 +703,11 @@
           (if-let [{:keys [open unterminated-string?] :as span} (first remaining)]
             (if unterminated-string?
               (recur (rest remaining) true)
-              (let [masked (mask-kept-spans source [span])
-                    suffix (when open (str "\n" (apply str open)))
-                    analysis-text (str masked suffix)
-                    parsed (try
-                             {:nodes (parse-nodes analysis-text)
-                              :line-starts (->line-starts analysis-text)}
-                             (catch Exception _ nil))]
-                (if-not parsed
-                  (recur (rest remaining) true)
-                  (if-let [found (finder parsed)]
-                    {:found found}
-                    (recur (rest remaining) unreadable?)))))
+              (if-let [parsed (parse-masked-spans source [span] open)]
+                (if-let [found (finder parsed)]
+                  {:found found}
+                  (recur (rest remaining) unreadable?))
+                (recur (rest remaining) true)))
             (if unreadable?
               {:error :unreadable-source}
               {:error :not-found})))))))

@@ -52,7 +52,7 @@
          '[clojure.edn :as edn])
 
 (def ^:private server-root
-  (fs/parent (fs/parent (fs/canonicalize *file*))))
+  (-> *file* fs/canonicalize fs/parent fs/parent))
 
 (cp/add-classpath (str (fs/path server-root "src")))
 
@@ -121,7 +121,7 @@
 
   nil)
 
-(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
+(-> server-root (fs/file "bin" "bootstrap.bb") str load-file)
 
 (require '[clara.explorer.artifacts.layout :as layout]
          '[clara.explorer.artifacts.shared.compose :as shared-compose]

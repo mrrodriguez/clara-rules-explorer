@@ -13,7 +13,7 @@ test-source-context-bb:
 bb-smoke-test:
 	bb bin/bb-shared-smoke-test.bb
 
-# Measure the candidate source reader over the shared large fixtures (JVM).
+# Measure the shared source-context operation over the shared large fixtures (JVM).
 bench-source-context:
 	clojure -M:dev:test -m clara.explorer.dev.source-context-bench
 
@@ -44,7 +44,7 @@ hierarchy-run:
 # Regenerate test-resources/.../loan-doc-rules-annotations.edn (the
 # annotation layer fixture used by core/api/smoke/source-sink tests).
 regen-fixture:
-	clojure -M:test -i dev/clara/explorer/dev/regen_fixture.clj -e nil
+	clojure -M:test -i dev/clara/explorer/dev/regen_fixture.clj -e "(clara.explorer.dev.regen-fixture/-main)"
 
 # Regenerate test-resources/rules-annos/ (the checked-in persistence example).
 regen-artifacts:

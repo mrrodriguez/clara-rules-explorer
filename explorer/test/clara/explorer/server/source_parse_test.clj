@@ -12,13 +12,13 @@
   "Parse `source` with the cursor at the first occurrence of `marker`."
   [^String source ^String marker]
   (let [offset (.indexOf source marker)]
-    (assert (not (neg? offset)) (str "marker not found: " (pr-str marker)))
+    (assert (not (neg? offset)) (format "marker not found: %s" (pr-str marker)))
     (source-parse/parse-with-spans
      {:source source
       :cursor-offset offset
       :line-starts (source-parse/->line-starts source)})))
 
-(defn- span-texts [source]
+(defn- ->span-texts [source]
   (let [spans (source-parse/split-top-level-spans source)]
     (mapv (fn [{:keys [start end]}] (subs source start end)) spans)))
 
@@ -26,7 +26,7 @@
   (let [line "a\t😀e\u0301b"
         line-length (.codePointCount line 0 (.length line))]
     (doseq [column (range 1 (inc (inc line-length)))]
-      (testing (str "column " column)
+      (testing (format "column %d" column)
         (let [offset (source-parse/public-column->utf16-offset line column)]
           (is (integer? offset))
           (is (<= 0 offset (.length line)))
@@ -36,23 +36,23 @@
 
 (deftest splitter-finds-top-level-forms
   (is (= ["(ns a)" "(defrule r [A] => 1)"]
-         (span-texts "(ns a)\n(defrule r [A] => 1)\n")))
+         (->span-texts "(ns a)\n(defrule r [A] => 1)\n")))
   (testing "a mismatched closer unwinds to its matching opener"
     (is (= ["(a ]" "(b )"]
-           (span-texts "(a ]\n(b )"))))
+           (->span-texts "(a ]\n(b )"))))
   (testing "reader prefixes stay attached to the form they apply to"
     (is (= ["#_ (a)" "(b)"]
-           (span-texts "#_ (a)\n(b)")))
+           (->span-texts "#_ (a)\n(b)")))
     (is (= ["^:k (a)" "(b)"]
-           (span-texts "^:k (a)\n(b)")))
+           (->span-texts "^:k (a)\n(b)")))
     (is (= ["^{:a [1 \"}\"]} (a)" "(b)"]
-           (span-texts "^{:a [1 \"}\"]} (a)\n(b)")))
+           (->span-texts "^{:a [1 \"}\"]} (a)\n(b)")))
     (is (= ["#_ ^{:a 1} (a)" "(b)"]
-           (span-texts "#_ ^{:a 1} (a)\n(b)")))
+           (->span-texts "#_ ^{:a 1} (a)\n(b)")))
     (is (= ["^\"T\" (a)" "(b)"]
-           (span-texts "^\"T\" (a)\n(b)")))
+           (->span-texts "^\"T\" (a)\n(b)")))
     (is (= ["#_ \"x\"" "(b)"]
-           (span-texts "#_ \"x\"\n(b)")))))
+           (->span-texts "#_ \"x\"\n(b)")))))
 
 (deftest splitter-records-an-open-tail
   (testing "unmatched openers list their closers innermost first"
@@ -73,7 +73,7 @@
         [ns-span target] (source-parse/split-top-level-spans source)
         masked (source-parse/mask-kept-spans source [ns-span target])
         line-starts (source-parse/->line-starts masked)
-        nodes (source-parse/significant-children (parser/parse-string-all masked))]
+        nodes (-> masked parser/parse-string-all source-parse/get-significant-children)]
     (testing "the masked text keeps every character position"
       (is (= (count source) (count masked)))
       (is (= (count (filter #{\newline} source))

@@ -11,13 +11,13 @@
             [clojure.test :refer [deftest is testing]]
             [schema.core :as s]))
 
-(defn- context-for [case]
+(defn- get-context-for [case]
   (source-context/->navigation-context
    {:source (:source case)
     :cursor (:cursor case)
     :production-macros (:production-macros case)}))
 
-(defn- expected-for [case]
+(defn- get-expected-for [case]
   (if-let [error (:expect-error case)]
     {:error error}
     (:expected case)))
@@ -25,13 +25,13 @@
 (deftest corpus-passes
   (let [errors (corpus/get-corpus-errors)]
     (is (empty? errors) (pr-str (take 5 errors)))
-    (doseq [case (corpus/corpus-cases)]
+    (doseq [case (corpus/get-corpus-cases)]
       (testing (:id case)
-        (is (= (expected-for case) (context-for case)))))))
+        (is (= (get-expected-for case) (get-context-for case)))))))
 
 (deftest corpus-passes-through-the-fallback-too
   (testing "a broken form after the cursor's form must not change any success case's answer"
-    (doseq [case (corpus/corpus-cases)
+    (doseq [case (corpus/get-corpus-cases)
             :when (nil? (:expect-error case))]
       (testing (:id case)
         (is (= (:expected case)
@@ -43,10 +43,10 @@
 (deftest large-fixtures-pass
   (doseq [[fixture-name fixture] (corpus/->large-fixtures)]
     (testing (name fixture-name)
-      (is (= (:expected fixture) (context-for fixture))))))
+      (is (= (:expected fixture) (get-context-for fixture))))))
 
 (deftest schema-accepts-context-responses
-  (let [case (first (corpus/corpus-cases))
+  (let [case (first (corpus/get-corpus-cases))
         input {:source (:source case)
                :cursor (:cursor case)
                :production-macros (:production-macros case)}
@@ -58,20 +58,20 @@
                        (source-context/->navigation-context
                         (assoc input :cursor {:line 0 :column 0})))))))
 
-(defn- position-for [case]
+(defn- get-position-for [case]
   (source-context/find-production-position
    {:source (:source case)
     :production (:production case)
     :production-macros (:production-macros case)}))
 
 (deftest position-corpus-passes
-  (doseq [case (corpus/position-cases)]
+  (doseq [case (corpus/get-position-cases)]
     (testing (:id case)
-      (is (= (expected-for case) (position-for case))))))
+      (is (= (get-expected-for case) (get-position-for case))))))
 
 (deftest position-corpus-passes-through-the-fallback-too
   (testing "a broken form appended at EOF must not change any position success case"
-    (doseq [case (corpus/position-cases)
+    (doseq [case (corpus/get-position-cases)
             :when (nil? (:expect-error case))]
       (testing (:id case)
         (is (= (:expected case)
@@ -97,7 +97,7 @@
              :production-macros corpus/default-production-macros})))))
 
 (deftest schema-accepts-position-responses
-  (let [case (first (corpus/position-cases))
+  (let [case (first (corpus/get-position-cases))
         input {:source (:source case)
                :production (:production case)
                :production-macros (:production-macros case)}

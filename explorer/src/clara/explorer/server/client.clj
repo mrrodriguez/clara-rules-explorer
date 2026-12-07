@@ -244,6 +244,13 @@
   (when (string? source)
     (alength (String/.getBytes source java.nio.charset.StandardCharsets/UTF_8))))
 
+(defn- safe-coll-count
+  "Element count of `x` when it is nil or a collection, else `\"n/a\"` for safe logging."
+  [x]
+  (if (or (nil? x) (coll? x))
+    (count x)
+    "n/a"))
+
 (s/defn navigation-context :- schema/NavigationContextResponse
   "Answers a `schema/NavigationContextInput` from the shared source-context operation: the
    production enclosing the cursor, its structural side, and the fact-type token under it.
@@ -254,10 +261,10 @@
    cursor, byte count, and production-macro count. An unexpected throw answers
    `{:error :source-context-failed}` rather than an exception whose message might quote source."
   [input]
-  (let [{:keys [source cursor production-macros]} input
+  (let [{:keys [source cursor production-macros]} (when (map? input) input)
         source-byte-length (get-source-byte-length source)]
-    (log/infof "navigation-context: cursor=%s bytes=%s macros=%d"
-               (pr-str cursor) (or source-byte-length "n/a") (count production-macros))
+    (log/infof "navigation-context: cursor=%s bytes=%s macros=%s"
+               (pr-str cursor) (or source-byte-length "n/a") (safe-coll-count production-macros))
     (try
       (let [result (source-context/->navigation-context input)]
         (if (:error result)
@@ -268,7 +275,7 @@
         result)
       (catch Throwable e
         (log/errorf "navigation-context failed: cursor=%s bytes=%s class=%s"
-                    (pr-str cursor) (or source-byte-length "n/a") (Class/.getName e))
+                    (pr-str cursor) (or source-byte-length "n/a") (-> e class Class/.getName))
         {:error :source-context-failed}))))
 
 (s/defn production-position :- schema/ProductionPositionResponse
@@ -278,10 +285,10 @@
    No explorer system is needed — this is pure source analysis over the displayed buffer text — and
    neither logs nor errors ever print `:source`."
   [input]
-  (let [{:keys [source production production-macros]} input
+  (let [{:keys [source production production-macros]} (when (map? input) input)
         source-byte-length (get-source-byte-length source)]
-    (log/infof "production-position: production=%s bytes=%s macros=%d"
-               production (or source-byte-length "n/a") (count production-macros))
+    (log/infof "production-position: production=%s bytes=%s macros=%s"
+               production (or source-byte-length "n/a") (safe-coll-count production-macros))
     (try
       (let [result (source-context/find-production-position input)]
         (if (:error result)
@@ -291,7 +298,7 @@
         result)
       (catch Throwable e
         (log/errorf "production-position failed: production=%s bytes=%s class=%s"
-                    production (or source-byte-length "n/a") (Class/.getName e))
+                    production (or source-byte-length "n/a") (-> e class Class/.getName))
         {:error :production-position-failed}))))
 
 (s/defn locate-production :- schema/LocateProductionResponse
@@ -302,9 +309,9 @@
    No explorer system is needed — this reads source files under the explicit `:roots` passed by
    the editor. An unexpected throw answers `{:error :locate-production-failed}`."
   [input]
-  (let [{:keys [roots ns production]} input]
-    (log/infof "locate-production: ns=%s production=%s roots=%d"
-               ns production (count roots))
+  (let [{:keys [roots ns production]} (when (map? input) input)]
+    (log/infof "locate-production: ns=%s production=%s roots=%s"
+               ns production (safe-coll-count roots))
     (try
       (let [result (source-locate/locate-production input)]
         (if (:error result)
@@ -314,7 +321,7 @@
         result)
       (catch Throwable e
         (log/errorf "locate-production failed: ns=%s production=%s class=%s"
-                    ns production (Class/.getName e))
+                    ns production (-> e class Class/.getName))
         {:error :locate-production-failed}))))
 
 (defn- jvm-runtime

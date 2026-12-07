@@ -113,7 +113,7 @@
     (testing "malformed EDN fails non-zero and quotes neither input nor parser message"
       (let [marker "TOP-SECRET-SOURCE"
             {:keys [exit out err]} (shell/sh "bb" (str editor-client-script) "--source-context"
-                                             :in (str "{:source \"" marker))]
+                                             :in (format "{:source \"%s" marker))]
         (is (not (zero? exit)))
         (is (not-any? #(.contains ^String % marker) [out err]))))
     (testing "empty and scalar stdin are not accepted as request maps"
@@ -170,7 +170,7 @@
 
 (deftest locate-production-answers-through-stdin
   (when (force runnable?)
-    (let [root (io/file "target" "tmp" (str "bb-locate-" (System/nanoTime)))
+    (let [root (io/file "target" "tmp" (format "bb-locate-%d" (System/nanoTime)))
           file (io/file root "repo" "src" "demo_ns" "core.clj")]
       (try
         (.mkdirs (.getParentFile file))

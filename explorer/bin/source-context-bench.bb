@@ -12,10 +12,10 @@
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs])
 
-(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
-
 (def ^:private server-root
-  (fs/parent (fs/parent (fs/canonicalize *file*))))
+  (-> *file* fs/canonicalize fs/parent fs/parent))
+
+(-> server-root (fs/file "bin" "bootstrap.bb") str load-file)
 
 (cp/add-classpath (str (fs/path server-root "test")))
 (cp/add-classpath (str (fs/path server-root "test-resources")))
