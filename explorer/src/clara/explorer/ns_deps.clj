@@ -5,10 +5,17 @@
    returns plain data (vectors/maps of symbols); `analyze.synth` projects
    that data into `(ns …)` clause syntax, and `core/->rulebase-analysis`
    composes it into the top-level `:ns-deps` entry via `->ns-deps`.
-   The leaf requires only `clojure.java.io`, `clojure.string` and
-   `schema.core` — never `analyze` or `core` — so both can depend on it
-   without a cycle."
-  (:require [clojure.java.io :as io]
+
+   `parse-ns-source` is the static counterpart: it reads an `ns` form's text
+   through `clara.explorer.ns-form-reader` (the shared grammar) and projects
+   it onto the same `NsDepEntry`, expanding `:refer :all` against the required
+   namespace's live publics.
+
+   The leaf requires only `clojure.java.io`, `clojure.string`, `schema.core`,
+   and `clara.explorer.ns-form-reader` — never `analyze` or `core` — so both
+   can depend on it without a cycle."
+  (:require [clara.explorer.ns-form-reader :as ns-form-reader]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [schema.core :as s]))
 
@@ -183,42 +190,6 @@
     (some-> (find-ns-resource ns-sym) slurp)
     (catch Exception _ nil)))
 
-(def ^:private ns-read-eof
-  (Object.))
-
-(defn- read-ns-form
-  "Reads the first form of `source-str` (`:read-cond :allow`, `:features
-   #{:clj}` — the way kondo effectively sees our `:lang :clj` analysis).
-   Returns the `(ns …)` form, or nil when the head is not an ns form."
-  [source-str]
-  (try
-    (let [form (read-string {:read-cond :allow
-                             :features #{:clj}
-                             :eof ns-read-eof}
-                            source-str)]
-      (when (and (seq? form) (= 'ns (first form)))
-        form))
-    (catch Exception _ nil)))
-
-(defn- ns-header-clauses
-  "Returns the clause seqs (`(:require …)`, …) of an `(ns …)` form, skipping
-   an optional docstring and attr-map."
-  [ns-form]
-  (let [args (rest ns-form)
-        args (if (string? (first args)) (rest args) args)
-        args (if (map? (first args)) (rest args) args)]
-    (filter (fn [c] (and (sequential? c) (keyword? (first c)))) args)))
-
-(defn- clause-specs
-  "Concatenates the spec lists of every clause headed `head-kw`."
-  [clauses head-kw]
-  (mapcat rest (filter #(= head-kw (first %)) clauses)))
-
-(defn- spec-opt-map
-  "Parses flat libspec opts (`:as a :refer [...] …`) into a map."
-  [opts]
-  (into {} (comp (map vec) (filter (fn [[k _]] (keyword? k)))) (partition 2 opts)))
-
 (defn- apply-rename
   "Applies a `:rename {orig new}` map to a refer sym vector. Rename keys
    outside the refer set are ignored — without `:refer` the spec refers
@@ -239,90 +210,6 @@
     (->> (ns-publics nsobj) keys sort vec)
     []))
 
-(defn- libspec-target-entries
-  "Returns `[alias-entries require-entries]` for one resolved target ns and
-   its opts map.  `default-refers` covers specs naming no refer source: nil
-   for `:require` (bare requires vanish from both vecs, as on the runtime
-   path) and `:all` for `:use` (refer-all).
-
-   `:refers` is the sorted vector of referred symbols.  A refer-all spec is
-   expanded to the target's live `ns-publics` (minus any `:exclude`, with
-   `:rename` applied); a spec that refers nothing (`:refer []`, bare
-   `:require`) yields no entry."
-  [target opts default-refers]
-  (let [raw-refers (cond
-                     (sequential? (:refer opts)) (:refer opts)
-                     (= :all (:refer opts)) :all
-                     (sequential? (:only opts)) (:only opts)
-                     :else default-refers)
-        refers (cond
-                 (= :all raw-refers)
-                 (->> (->ns-public-syms target)
-                      (remove (set (:exclude opts)))
-                      (apply-rename (:rename opts))
-                      sort
-                      vec)
-
-                 (and (sequential? raw-refers) (seq raw-refers))
-                 (->> raw-refers
-                      (apply-rename (:rename opts))
-                      sort
-                      vec)
-
-                 :else nil)]
-    [(when (symbol? (:as opts))
-       [{:ns-name-sym target :alias-sym (:as opts)}])
-     (when (some? refers)
-       [{:ns-name-sym target :refers refers}])]))
-
-(defn- expand-prefixed-subspec
-  "Resolves one sub-spec of a prefix list `(prefix sub …)` against `prefix`,
-   yielding `[target opts-map]` pairs (nil for an unrecognized sub)."
-  [prefix sub]
-  (cond
-    (symbol? sub)
-    [[(symbol (str prefix "." (name sub))) nil]]
-
-    (vector? sub)
-    (let [[target & opts] sub]
-      (when (symbol? target)
-        [[(symbol (str prefix "." (name target))) (spec-opt-map opts)]]))
-
-    :else nil))
-
-(defn- expand-libspec
-  "Yields `[target opts-map]` pairs for one `:require`/`:use` spec: a bare
-   symbol, a `[target & opts]` vector, or a `(prefix & subspecs)` list whose
-   symbol/vector members resolve against the prefix."
-  [spec]
-  (cond
-    (symbol? spec)
-    [[spec nil]]
-
-    (vector? spec)
-    (let [[target & opts] spec]
-      (when (symbol? target)
-        [[target (spec-opt-map opts)]]))
-
-    (sequential? spec)
-    (let [[prefix & subs] spec]
-      (when (symbol? prefix)
-        (into [] (mapcat (partial expand-prefixed-subspec prefix)) subs)))
-
-    :else nil))
-
-(defn- parse-libspec-clause
-  "Parses the specs of `:require` (`default-refers` nil) or `:use`
-   (`default-refers` `:all`) into `{:aliases [...] :requires [...]}`."
-  [specs default-refers]
-  (let [entries (into []
-                      (comp (mapcat expand-libspec)
-                            (map (fn [[target opts]]
-                                   (libspec-target-entries target opts default-refers))))
-                      specs)]
-    {:aliases (into [] (mapcat first) entries)
-     :requires (into [] (mapcat second) entries)}))
-
 (defn- merge-requires
   "Merges require entries by ns (union of refers) and sorts by ns name."
   [entries]
@@ -334,69 +221,70 @@
        (sort-by (comp str :ns-name-sym))
        vec))
 
-(defn- parse-import-spec
-  "Parses one `:import` spec: a lone FQ class sym, or a `(package Class …)`
-   group — both yield flat FQ class-name symbols."
-  [spec]
-  (cond
-    (symbol? spec)
-    [spec]
+(defn- model->require-entries
+  "The `:require` vector for a parsed `ns` model: explicit refers grouped by
+   target namespace, plus each refer-all spec expanded to that namespace's
+   live publics (minus `:exclude`, with `:rename` applied).  Refer-all is the
+   one policy this projection adds over `clara.explorer.ns-form-reader`, which
+   cannot know a namespace's publics from text alone."
+  [{:keys [refers refer-all]}]
+  (let [by-ns (reduce-kv (fn [m local {:keys [ns]}]
+                           (update m ns (fnil conj []) local))
+                         {}
+                         refers)
+        explicit (into []
+                       (map (fn [[target locals]]
+                              {:ns-name-sym target :refers (vec (sort locals))}))
+                       by-ns)
+        expanded (into []
+                       (map (fn [{:keys [ns exclude rename]}]
+                              {:ns-name-sym ns
+                               :refers (->> (->ns-public-syms ns)
+                                            (remove (set exclude))
+                                            (apply-rename rename)
+                                            sort
+                                            vec)}))
+                       refer-all)]
+    (merge-requires (into explicit expanded))))
 
-    (sequential? spec)
-    (let [[pkg & classes] spec]
-      (when (symbol? pkg)
-        (into []
-              (comp (filter symbol?)
-                    (map (fn [c] (symbol (str (name pkg) "." (name c))))))
-              classes)))
+(defn- model->aliases
+  "The `:aliases` vector for a parsed `ns` model, sorted by alias name."
+  [aliases]
+  (->> aliases
+       (map (fn [[alias-sym target]] {:ns-name-sym target :alias-sym alias-sym}))
+       (sort-by (comp str :alias-sym))
+       vec))
 
-    :else nil))
-
-(defn- parse-refer-clojure-opts
-  "Parses one `(:refer-clojure & opts)` body. `:only` becomes the complement
-   over live `clojure.core` publics — the same set the runtime path derives
-   — so source and runtime entries agree; `:rename {orig local}` inverts to
+(defn- model->refer-clojure
+  "Folds the parsed `:refer-clojure` clauses into `{:excludes :renames}`.
+   `:only` becomes the complement over live `clojure.core` publics — the same
+   set the runtime path derives — and `:rename {orig local}` inverts to
    `{local clojure.core/orig}`."
-  [opts]
-  (let [opt-map (spec-opt-map opts)
-        only (:only opt-map)
-        rename-map (:rename opt-map)
-        excludes (if (sequential? only)
-                   (let [kept (set only)]
-                     (->> (ns-publics 'clojure.core)
-                          keys
-                          (remove kept)
-                          (concat (:exclude opt-map))
-                          distinct
-                          sort
-                          vec))
-                   (vec (:exclude opt-map)))
-        renames (if (map? rename-map)
-                  (into {}
-                        (map (fn [[orig local]]
-                               [local (symbol "clojure.core" (name orig))]))
-                        rename-map)
-                  {})]
-    {:excludes excludes
+  [clause-opts]
+  (let [{:keys [excludes renames]}
+        (reduce (fn [acc {:keys [exclude only rename]}]
+                  (let [excluded (if (sequential? only)
+                                   (->> (ns-publics 'clojure.core)
+                                        keys
+                                        (remove (set only)))
+                                   [])]
+                    (cond-> (update acc :excludes into (concat excluded exclude))
+                      (map? rename)
+                      (update :renames merge
+                              (into {}
+                                    (map (fn [[orig local]]
+                                           [local (symbol "clojure.core" (name orig))]))
+                                    rename)))))
+                {:excludes [] :renames {}}
+                clause-opts)]
+    {:excludes (->> excludes distinct sort vec)
      :renames renames}))
-
-(defn- merge-refer-clojure
-  "Folds the `(:refer-clojure …)` clauses into one `{:excludes :renames}`."
-  [clauses]
-  (reduce (fn [acc opts]
-            (let [{:keys [excludes renames]} (parse-refer-clojure-opts opts)]
-              (-> acc
-                  (update :excludes into excludes)
-                  (update :renames merge renames))))
-          {:excludes [] :renames {}}
-          (->> clauses
-               (filter #(= :refer-clojure (first %)))
-               (map rest))))
 
 (s/defn parse-ns-source :- (s/maybe NsDepEntry)
   "Parses an ns header source string into an `NsDepEntry` — the static
-   counterpart of `->ns-deps-entry`. `:as` specs feed `:aliases`, `:refer`
-   (and `:use` `:only`) specs feed `:require`, both `:import` shapes feed a
+   counterpart of `->ns-deps-entry`. The grammar lives in
+   `clara.explorer.ns-form-reader`; this projects it: `:as` specs feed
+   `:aliases`, explicit refers feed `:require`, both `:import` shapes feed a
    flat `:imports` vector, and `:refer-clojure` feeds `{:excludes :renames}`.
    A refer-all spec (`:refer :all`, bare `:use`) is expanded to the required
    namespace's public vars (its live `ns-publics`); a spec that refers
@@ -409,24 +297,12 @@
    effective `:lang :clj` view; deps expressed only for other platforms are
    skipped, shared (unconditional) specs are included as-is."
   [source-str :- s/Str]
-  (when-let [form (read-ns-form source-str)]
-    (let [clauses (ns-header-clauses form)
-          req (parse-libspec-clause (clause-specs clauses :require) nil)
-          use (parse-libspec-clause (clause-specs clauses :use) :all)
-          refer-clojure (merge-refer-clojure clauses)]
-      {:require (merge-requires (into (:requires req) (:requires use)))
-       :aliases (->> (into (:aliases req) (:aliases use))
-                     distinct
-                     (sort-by (comp str :alias-sym))
-                     vec)
-       :imports (->> (clause-specs clauses :import)
-                     (mapcat parse-import-spec)
-                     distinct
-                     sort
-                     vec)
-       :refer-clojure {:excludes (->> (:excludes refer-clojure) distinct sort vec)
-                       :renames (:renames refer-clojure)}
-       :unmapped-default-imports []})))
+  (when-let [model (ns-form-reader/->ns-form-model source-str)]
+    {:require (model->require-entries model)
+     :aliases (model->aliases (:aliases model))
+     :imports (->> (:imports model) distinct sort vec)
+     :refer-clojure (model->refer-clojure (:refer-clojure model))
+     :unmapped-default-imports []}))
 
 (def ^:private empty-entry
   {:require []

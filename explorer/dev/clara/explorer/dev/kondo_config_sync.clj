@@ -100,7 +100,7 @@
                      override-files)
         all-files (vec (sort (conj (keys base) "manifest.edn")))
         manifest {:files all-files}
-        manifest-bytes (.getBytes (with-out-str (pp/pprint manifest)))]
+        manifest-bytes (String/.getBytes (with-out-str (pp/pprint manifest)))]
     (assoc base "manifest.edn" manifest-bytes)))
 
 (defn sync!

@@ -5,15 +5,16 @@
 ;; The marker is the JVM side's promise that a namespace is bb-safe; this turns
 ;; that promise into a test instead of a docstring comment.
 ;;
-;;   bb bin/bb-shared-smoke-test.bb
+;;   bb test/bin/bb-shared-smoke-test.bb
 (require '[babashka.fs :as fs]
          '[clojure.java.io :as io]
          '[clojure.string :as str]
          '[clojure.tools.reader :as reader])
 
-(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
+(def ^:private server-root
+  (-> *file* fs/canonicalize fs/parent fs/parent fs/parent))
 
-(def ^:private server-root (fs/parent (fs/parent (fs/canonicalize *file*))))
+(-> server-root (fs/file "bin" "bootstrap.bb") str load-file)
 
 (defn- source-file? [f]
   (and (.isFile ^java.io.File f)

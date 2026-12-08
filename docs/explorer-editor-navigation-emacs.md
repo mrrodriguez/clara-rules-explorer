@@ -1,63 +1,48 @@
 # Editor Navigation — Emacs (CIDER)
 
-The Emacs client for the shared editor-navigation feature. See
-[Editor Navigation (shared)](./explorer-editor-navigation.md) for the contract,
-REPL bootstrap, fact-type resolution, jump semantics, and refresh/swap
-workflow — those are identical across editors. This page is the Emacs-specific
-surface: install, jump history, debugging, and testing.
+Emacs client (`editor/emacs/clara-explorer.el`) for
+[Editor Navigation (shared)](./explorer-editor-navigation.md). See the shared
+doc for architecture, transport/offline resolution, jump semantics, fact-type
+provenance, and REPL bootstrap/swap workflows.
 
-The client is a single file, `editor/emacs/clara-explorer.el`.
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `clara-explorer-navigate-producer` | Jump from an LHS fact type to its producer(s) |
+| `clara-explorer-navigate-consumer` | Jump from an RHS fact type (or outside a rule) to its consumer(s) |
+| `clara-explorer-show-producer-provenance` | Open the upstream provenance tree in a side window |
+| `clara-explorer-show-consumer-provenance` | Open the downstream provenance tree in a side window |
+| `clara-explorer-refresh` | Re-derive annotations and re-warm analysis (nREPL mode) |
+| `clara-explorer-swap-session` | Hot-swap a rebuilt session (`C-u` re-prompts; nREPL mode) |
+| `clara-explorer-toggle-transport` | Toggle between `nrepl` and `bb` transports |
+| `clara-explorer-transport-status` | Report effective and configured transport |
+| `clara-explorer-select-unit` | Re-prompt for the babashka registry unit selection |
 
 ## Install
 
-**Spike (no config change):** open `editor/emacs/clara-explorer.el`,
-`M-x eval-buffer`, then call the commands with `M-x`.
-
-**Durable (Spacemacs layer — unpublished, installed from a local directory):**
-Spacemacs discovers a layer by its directory name, so the layer is
-`editor/spacemacs/clara-explorer/` (the directory name _is_ the layer
-symbol). Two equivalent ways to install it without publishing anything:
+- **Quick try:** open `editor/emacs/clara-explorer.el`, run `M-x eval-buffer`,
+  and invoke the commands via `M-x`.
+- **Spacemacs layer** (live from checkout, or copy/symlink `editor/spacemacs/clara-explorer` into `~/.spacemacs.d/layers/`):
 
 ```elisp
-;; A: point Spacemacs at the repo's layer parent dir (live — no copy).
-;; add-to-list keeps any other layer paths you already have; a bare `setq'
-;; would replace them. Trailing slash required.
 ;; ~/.spacemacs
 (add-to-list 'dotspacemacs-configuration-layer-path
              "~/src/clara-rules-explorer/editor/spacemacs/")
 
-;; dotspacemacs-configuration-layers
+;; inside dotspacemacs-configuration-layers
 '((clara-explorer :variables clara-explorer-root "~/src/clara-rules-explorer"))
 ```
 
-```sh
-# B: copy (or symlink) the layer dir into Spacemacs' private layers dir
-mkdir -p ~/.spacemacs.d/layers
-cp -R ~/src/clara-rules-explorer/editor/spacemacs/clara-explorer ~/.spacemacs.d/layers/
-# or, to keep edits live:
-#   ln -s ~/src/clara-rules-explorer/editor/spacemacs/clara-explorer \
-#         ~/.spacemacs.d/layers/clara-explorer
-```
-
-Then reload with `SPC f e R` (or `M-m f e R`). Either way the layer declares
-the `cider`/`parseedn`/`clojure-mode` dependencies and loads `clara-explorer.el`
-from the checkout via the `clara-explorer-root` variable. No absolute paths or
-ports are hard-coded anywhere in the shipped files.
-
-**Plain package (no Spacemacs):** the same `editor/emacs/clara-explorer.el` is
-already package-shaped (`Package-Requires`/`Version` headers). Two options:
-
-```sh
-# build a package tarball, then in Emacs: M-x package-install-file RET dist/clara-explorer-0.1.0.tar RET
-cd editor/emacs && make package
-```
+- **Plain Emacs (`use-package` or tarball via `make -C editor/emacs package`):**
 
 ```elisp
-;; or load straight from the checkout with use-package
 (use-package clara-explorer
   :load-path "~/src/clara-rules-explorer/editor/emacs"
   :commands (clara-explorer-navigate-producer
              clara-explorer-navigate-consumer
+             clara-explorer-show-producer-provenance
+             clara-explorer-show-consumer-provenance
              clara-explorer-refresh
              clara-explorer-swap-session
              clara-explorer-toggle-transport
@@ -65,91 +50,77 @@ cd editor/emacs && make package
              clara-explorer-select-unit))
 ```
 
-`package-install-file` resolves the `cider`/`parseedn`/`clojure-mode`
-dependencies from your configured archives (MELPA), so it needs MELPA added
-the same way any Emacs package does.
+Requires `cider`, `parseedn`, and `clojure-mode` for the package/nREPL path, and
+`bb` on `PATH` for offline mode and shared source operations.
 
-**Evil:** `C-o` (`evil-jump-backward`) / `C-i` work for every navigation —
-see _Jump history_ below.
+## Provenance view
 
-## Emacs implementation notes
+Rendered in a built-in `tabulated-list-mode` side window (no extra packages):
 
-Two details are Emacs-specific (the shared semantics live in the common doc):
+| Key | Action |
+| --- | --- |
+| `TAB` / `<tab>` | Expand or collapse the production on the row |
+| `RET` / `<return>` | Jump to the production (reuses a window showing the file, else other window) |
+| `g` / `M-x revert-buffer` | Refresh from root and re-resolve transport |
+| `q` | Bury the view (buffer and cached expansions survive) |
 
-- **EDN transport strips text properties.** `substring-no-properties` before
-  `prin1-to-string`; otherwise Emacs prints `#("ns/rule" 0 4 (face ...))`
-  which is invalid EDN for `client/navigate`.
-- **Targets are `vector`s from `parseedn`.** `choose-target`/`choose-or-jump`
-  coerce `(append vec nil)` so `length`/`mapcar`/`nth` never signal
-  `wrong-type-argument listp`.
+- Only `TAB`/`RET` are bound in the mode map (`g`/`q` inherit from `special-mode`,
+  so setups shadowing `g` like Evil can bind `clara-explorer-provenance-refresh`).
+- Files opened outside the REPL's project are pinned to the view's REPL session
+  so `cider-eval-buffer` works without manual sesman linking.
+- Backend/transport errors render as inline message rows; failed `RET` jumps
+  report the remedy without moving point, changing windows, or pushing history.
 
-## Jump history (evil, xref)
+## Configuration
 
-Every navigation pushes the _origin_ onto both jump lists **before** the jump,
-so `C-o` (`evil-jump-backward`) / `C-i` and `M-.` / `M-*` (`xref-pop-marker-stack`)
-work regardless of path:
+| Variable (`defcustom`) | Default | Purpose |
+| --- | --- | --- |
+| `clara-explorer-transport` | `'auto` | `'auto`, `'nrepl`, or `'bb'` |
+| `clara-explorer-registry-root` | `$CLARA_RULES_EXPLORER_REGISTRY` | Persisted artifact registry root for `bb` mode |
+| `clara-explorer-provenance-depth` | `0` | Initial expansion depth (`0`, int, or `'full`) |
+| `clara-explorer-provenance-window-params` | `nil` | `display-buffer-in-side-window` parameters |
+| `clara-explorer-production-macros` | `'(("defrule" . rule) ("defquery" . query))` | Unqualified macro name → `rule`/`query` (replaces defaults) |
+| `clara-explorer-source-roots` | `nil` (parent of project root) | List of checkout directories for fallback jumps (replaces default) |
+| `clara-explorer-source-roots-skip-directories` | `'("node_modules" "target" "out")` | Directory names skipped during source-root lookup |
+| `clara-explorer-debug` | `nil` | Verbose navigation logging to `*Messages*` |
 
-- `var? t` — `cider-find-var` (which itself pushes `xref`) + explicit
-  `evil-set-jump`/`xref-push-marker-stack`
-- `var? nil` — fallback `cider-find-ns` + `re-search-forward` for
-  `(defrule|defquery name)` — previously had **no** push, now also goes
-  through `clara-explorer--push-jump`
-
-```elisp
-;; clara-explorer--push-jump
-(when (fboundp 'evil-set-jump) (evil-set-jump))
-(xref-push-marker-stack)
-```
-
-## Debugging
-
-Enable verbose logging to `*Messages*`:
+Example custom macro and source-root config:
 
 ```elisp
-(setq clara-explorer-debug t)   ;; or M-x customize-variable RET clara-explorer-debug
+(setq clara-explorer-production-macros
+      '(("defrule" . rule)
+        ("defquery" . query)
+        ("rule" . rule)))
+
+(setq clara-explorer-source-roots
+      '("~/src/team-a/" "~/src/team-b/"))
 ```
 
-With `clara-explorer-debug` non-nil, every navigation logs:
+In `bb` mode, `clara-explorer-refresh` and `clara-explorer-swap-session` are
+no-ops.
 
-```
-clara-explorer[debug]: goto: name="my.ns/my-rule" var?=t source={:var? t ...}
-clara-explorer[debug]: push evil jump at foo.clj:12
-clara-explorer[debug]: push xref marker at foo.clj:12
-clara-explorer[debug]: goto: cider-find-var "my.ns/my-rule"
-```
+## Jump history & debugging
 
-_If you see `fallback:` you are on the `var? nil` path_ (non-var production,
-or tuple/string type whose var has no `:file`/`:line`). If `var?=t` but `C-o`
-still fails, check `evil-jump-list` (`M-: (evil-jump-list)`) and `*Messages*`
-for `push` lines.
+Every jump pushes the origin onto both the **evil** (`C-o` / `C-i`) and **xref**
+(`M-.` / `M-*`) jump lists before moving.
 
-Other useful checks:
-
-- `M-: (featurep 'cider)` / `(featurep 'parseedn)` — both must be `t`.
-- `M-x cider-current-ns` — buffer ns used for `::` resolution and `caller-ns`.
-- `*nrepl-messages*` / `*Messages*` — `nREPL error:` with `Caused by:` is
-  printed on `client/navigate` `CompilerException`.
+For troubleshooting:
+- Set `(setq clara-explorer-debug t)` and inspect `*Messages*` (a `fallback:`
+  entry indicates a non-var / offline jump path).
+- Check `M-x clara-explorer-transport-status` and `*nrepl-messages*` for nREPL
+  errors (source-bearing payloads are redacted).
 
 ## Testing
 
-Tests live in `editor/emacs/test/clara-explorer-test.el`. Three tiers, fastest
-first:
-
-| Tier                      | Command                                               | Deps                                                                                                        | What it proves                                                                                                                                                                                                                                                                                                                    |
-| ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 — stubbed unit          | `make test-unit` (no Eldev)                           | stubbed `cider`/`parseedn`/`clojure-mode` via `test/test-helper.el` + `with-clara-buffer` minimal syntax    | structural nav, EDN `substring-no-properties` stripping, vector-target coercion — `35+ passed, 0 unexpected` in `<1s`, no network/JVM                                                                                                                                                                                            |
-| 2 — real-deps unit        | `eldev test` (or `make test-unit` with Eldev on PATH) | real `cider "1.12"` / `parseedn "1.2"` / `clojure-mode "5.18"` from `Eldev`; `test-helper.el` becomes no-op | Tier 1 + round-trip `clara-explorer--edn-map` → `parseedn-read-str` hash-table, `clara-explorer--eval-edn`+`nrepl-dict` wiring against real `parseedn`, `cider-symbol-at-point` keyword handling and real `clojure-mode` `syntax-ppss` — extra `skip-unless` tests run only here |
-| 3 — live nREPL (deferred) | `make test-integration` (future)                      | running `clara.explorer.server.main` JVM + `cider-connect-clj`                                                      | full `client/navigate` payload against `loan-app-rules`/`analyze-test-rules` (ctor, `:via :retract`, global `{:production nil}`) — deferred |
-
 ```bash
-cd editor/emacs && make test-unit   # Tier 1 (stubbed) or Tier 2 if eldev present
-cd editor/emacs && eldev test         # Tier 2 explicitly
+cd editor/emacs
+make test-tier1   # Tier 1: plain emacs -Q --batch (stubbed deps; CI path)
+make test         # Tier 2: Eldev with real cider/parseedn/clojure-mode (or Tier 1 fallback)
+make check-elisp  # byte-compile check
 ```
 
-`test-helper.el` provides `(provide 'cider)` etc. and autoloads `cider-*`/
-`parseedn-read-str` plus a tiny `nrepl-dict-get`/`parseedn-read-str` stub so
-`M-x eval-buffer` and `make -C editor/emacs check-elisp` byte-compile pass
-without a live REPL. Under Eldev the real packages win (guards are
-`unless (featurep ...)` / `unless (fboundp ...)` and `autoloadp` checks), and
-`test-helper--parseedn-real-p` / `test-helper--real-deps-p` gate the Tier-2
-tests via `skip-unless`.
+| Tier | Command | Deps |
+| --- | --- | --- |
+| 1 — stubbed unit | `make test-tier1` | Stubbed `cider`/`parseedn`/`clojure-mode` (`test/test-helper.el`) |
+| 2 — real-deps unit + `bb` smoke | `eldev test` / `make test` | Real `cider`/`parseedn`/`clojure-mode` via Eldev + `bb` |
+| 3 — live nREPL | *(deferred)* | Running `clara.explorer.server.main` + `cider-connect-clj` |

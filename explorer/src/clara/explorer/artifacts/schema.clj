@@ -802,7 +802,7 @@
   (s/cond-pre Layer s/Str))
 
 (s/defschema ServerSwapOpts
-  "The `clara.explorer.server.client/swap-session!` argument: the session to serve
+  "The `clara.explorer.server.editor.client/swap-session!` argument: the session to serve
   and the annotation stack to serve it under. `:annotations` is the server's
   `AnnotationsSpec`."
   {:session SessionOrRulebase

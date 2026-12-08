@@ -1,53 +1,20 @@
---- Clara Explorer Neovim client: commands, dispatcher, context gathering.
--- Structural skeleton via `structural` (tree-sitter); token resolution via
--- `token` (byte-based port); transport via `conjure`; UI via `picker`/`jump`.
+--- Clara Explorer Neovim client: commands, dispatcher, result handling.
+-- Source structure and token selection live in `clara.explorer.server.editor.inspect`
+-- (Clojure, shared across bb and nREPL); transport via `conjure`; UI via `picker`/`jump`.
 
 local edn = require("clara-explorer.edn")
-local token = require("clara-explorer.token")
-local structural = require("clara-explorer.structural")
 local conjure = require("clara-explorer.conjure")
 local picker = require("clara-explorer.picker")
 local jump = require("clara-explorer.jump")
 
 local M = {}
 
---- Byte offset of a 0-indexed (row, col) in a buffer's line array.
-local function offset_of(lines, row, col)
-  local acc = 0
-  for i = 1, row do
-    acc = acc + #lines[i] + 1
-  end
-  return acc + col
-end
-
---- Gather navigation context at (row, col) in `bufnr` (0-indexed row/col).
--- Returns `{production, kind, side, caller_ns, token}`.
-function M.context(bufnr, row, col)
-  local enc = structural.enclosing_production(bufnr, row, col)
-  local caller_ns = conjure.current_ns()
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local src = table.concat(lines, "\n")
-  local cursor = offset_of(lines, row, col)
-
-  if enc then
-    local form_start = offset_of(lines, enc.range[1], enc.range[2])
-    local side = token.side_at_point(src, form_start, cursor)
-    local tok = token.token_at_point(src, form_start, side, cursor)
-    local production = (enc.name and caller_ns) and (caller_ns .. "/" .. enc.name) or nil
-    return { production = production, kind = enc.kind, side = side, caller_ns = caller_ns, token = tok }
-  end
-
-  return {
-    production = nil,
-    kind = nil,
-    side = nil,
-    caller_ns = caller_ns,
-    token = token.token_at_point(src, nil, nil, cursor),
-  }
-end
-
 --- Handle a decoded navigate result: relay `error`, else choose/jump to targets.
-function M.handle_result(result, caller_ns)
+-- ORIGIN_BUFNR is the source buffer the query came from.  It rides along to
+-- `jump.jump` so an offline jump can derive its default source root from that
+-- buffer's project; without it the first jump to a file that is not already
+-- open has nothing to search.
+function M.handle_result(result, caller_ns, origin_bufnr, transport)
   conjure.debug_log("handle-result", result)
   if result.error then
     vim.notify(result.error, vim.log.levels.INFO)
@@ -57,100 +24,94 @@ function M.handle_result(result, caller_ns)
     result.direction,
     result.type,
     result.targets,
-    function(target) jump.jump(target, { caller_ns = caller_ns }) end
+    function(target) jump.jump(target, { caller_ns = caller_ns, origin_bufnr = origin_bufnr, transport = transport }) end
   )
 end
 
 --- Shared dispatcher for producer (`"lhs"`) / consumer (`"rhs"`) navigation.
+-- With no session, `auto` runs over bb: the whole buffer goes to shared
+-- navigation-context over stdin, and the returned raw token and `:ns-form` go
+-- to navigate without touching Conjure.
 function M.navigate(side)
-  if not conjure.connected() then
-    vim.notify("Not connected to a Conjure Clojure REPL", vim.log.levels.WARN)
-    return
-  end
+  if not conjure.require_transport(conjure.transport()) then return end
   local bufnr = vim.api.nvim_get_current_buf()
   local win = vim.api.nvim_get_current_win()
   local crow, ccol = unpack(vim.api.nvim_win_get_cursor(0))
-  local ctx = M.context(bufnr, crow - 1, ccol)
-  conjure.debug_log("navigate side=" .. tostring(side) .. " ctx=" .. vim.inspect(ctx))
 
-  if not ctx.token then
-    vim.notify("not on a fact type", vim.log.levels.INFO)
-    return
-  end
-  if side == "rhs" and ctx.kind == "query" then
-    vim.notify("queries have no RHS", vim.log.levels.INFO)
-    return
-  end
-  if not ctx.production and side == "lhs" then
-    vim.notify("not inside a rule/query", vim.log.levels.INFO)
-    return
-  end
+  conjure.navigation_context(bufnr, crow, ccol, function(ctx, err, transport)
+    if err then
+      vim.notify(err, vim.log.levels.ERROR)
+      return
+    end
+    if not ctx.token then
+      vim.notify("not on a fact type", vim.log.levels.INFO)
+      return
+    end
+    if side == "rhs" and ctx.kind == "query" then
+      vim.notify("queries have no RHS", vim.log.levels.INFO)
+      return
+    end
+    if not ctx.production and side == "lhs" then
+      vim.notify("not inside a rule/query", vim.log.levels.INFO)
+      return
+    end
 
-  -- Resolve the token to fully-qualified form first (the repl is always
-  -- connected — bb mode just has no explorer JVM on it), then choose the
-  -- transport: nREPL when the connected session has a running explorer system,
-  -- bb otherwise.
-  conjure.resolve_token({
-    caller_ns = ctx.caller_ns,
-    token = ctx.token,
-    bufnr = bufnr,
-    win = win,
-    on_resolved = function(fq)
-      local resolved_token = fq or ctx.token
-      conjure.debug_log("navigate resolved-token=" .. tostring(resolved_token) .. " (fq=" .. tostring(fq) .. ")")
-      conjure.with_transport(function(transport)
-        conjure.debug_log("navigate transport=" .. tostring(transport))
-        if transport == "bb" then
-          conjure.bb_selection(function(selection)
-            if not selection then return end
-            local input = conjure.navigate_input({
-              production = ctx.production,
-              side = side,
-              caller_ns = ctx.caller_ns,
-              token = resolved_token,
-            })
-            conjure.bb_eval(selection, input, function(result, err)
-              if vim.api.nvim_win_is_valid(win) then vim.api.nvim_set_current_win(win) end
-              if err then
-                vim.notify(err, vim.log.levels.ERROR)
-                return
-              end
-              if not result then
-                vim.notify("clara-explorer: no result from navigate", vim.log.levels.ERROR)
-                return
-              end
-              M.handle_result(result, ctx.caller_ns)
-            end)
-          end)
-          return
-        end
-
-        local code = conjure.navigate_code({
+    -- Send the raw token and `:ns-form` directly on the already-resolved
+    -- transport; the backend resolves tokens via live `ns-resolve` (nREPL) or
+    -- static `:ns-form` resolution (bb and unloaded namespaces).
+    conjure.debug_log("navigate transport=" .. tostring(transport) .. " token=" .. tostring(ctx.token))
+    if transport == "bb" then
+      conjure.bb_selection(function(selection)
+        if not selection then return end
+        local input = conjure.navigate_input({
           production = ctx.production,
           side = side,
           caller_ns = ctx.caller_ns,
-          token = resolved_token,
+          token = ctx.token,
+          ns_form = ctx.ns_form,
         })
-
-        conjure.eval_edn({
-          code = code,
-          bufnr = bufnr,
-          win = win,
-          passive = true,
-          on_value = function(value, _, cb_win)
-            if vim.api.nvim_win_is_valid(cb_win) then vim.api.nvim_set_current_win(cb_win) end
-            local result, err = edn.decode(value)
-            if err then
-              vim.notify(err, vim.log.levels.ERROR)
-              return
-            end
-            M.handle_result(result, ctx.caller_ns)
-          end,
-          on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
-        })
+        conjure.bb_eval(selection, input, function(result, eval_err)
+          if vim.api.nvim_win_is_valid(win) then vim.api.nvim_set_current_win(win) end
+          if eval_err then
+            vim.notify(eval_err, vim.log.levels.ERROR)
+            return
+          end
+          if not result then
+            vim.notify("clara-explorer: no result from navigate", vim.log.levels.ERROR)
+            return
+          end
+          M.handle_result(result, ctx.caller_ns, bufnr, transport)
+        end)
       end)
-    end,
-  })
+      return
+    end
+
+    local code = conjure.navigate_code({
+      production = ctx.production,
+      side = side,
+      caller_ns = ctx.caller_ns,
+      token = ctx.token,
+      ns_form = ctx.ns_form,
+    })
+
+    conjure.eval_edn({
+      code = code,
+      bufnr = bufnr,
+      win = win,
+      origin_bufnr = bufnr,
+      passive = true,
+      on_value = function(value, _, cb_win)
+        if vim.api.nvim_win_is_valid(cb_win) then vim.api.nvim_set_current_win(cb_win) end
+        local result, decode_err = edn.decode(value)
+        if decode_err then
+          vim.notify(decode_err, vim.log.levels.ERROR)
+          return
+        end
+        M.handle_result(result, ctx.caller_ns, bufnr, transport)
+      end,
+      on_error = function(msg) vim.notify(msg, vim.log.levels.ERROR) end,
+    })
+  end)
 end
 
 --- `:ClaraExplorerRefresh` — re-derive annotations and re-warm the analysis.
@@ -159,6 +120,9 @@ function M.refresh()
     vim.notify("Not connected to a Conjure Clojure REPL", vim.log.levels.WARN)
     return
   end
+  -- A refresh means the REPL state changed, so cached answers about it (the REPL's
+  -- project directory, used as the default source root) are dropped.
+  jump.clear_caches()
   conjure.with_transport(function(transport)
     if transport == "bb" then
       vim.notify(
@@ -180,11 +144,11 @@ local swap_opts_by_buf = {}
 
 --- Session-swap forms: balanced-paren templates filled via `:format`, so the
 -- parens stay inspectable instead of split across `..` concats.
-local SWAP_DEFAULT_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/swap-session!))]]
+local SWAP_DEFAULT_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/swap-session!))]]
 
-local SWAP_OPTS_FORM = [[(do (require 'clara.explorer.server.client)
-     (clara.explorer.server.client/swap-session! %s))]]
+local SWAP_OPTS_FORM = [[(do (require 'clara.explorer.server.editor.client)
+     (clara.explorer.server.editor.client/swap-session! %s))]]
 
 --- Eval a session-swap (or the registered default) and cache the last opts.
 function M.perform_swap(raw, bufnr)
@@ -264,6 +228,11 @@ function M.transport_status()
     conjure.show_scratch("clara-explorer://transport-status", lines, "clojure")
   end)
 end
+
+--- `:ClaraExplorerShowProducerProvenance` / `:ClaraExplorerShowConsumerProvenance`
+-- — open the fact type provenance view for the type at the cursor, walking
+-- DIRECTION (`"producer"` upstream, `"consumer"` downstream).
+function M.show_provenance(direction) require("clara-explorer.provenance").open(direction) end
 
 --- `:ClaraExplorerSelectUnit` — re-prompt for the bb transport's registry unit.
 function M.select_unit()
