@@ -2,7 +2,7 @@
   "Registry-backed serving: `start-system!` with `:registry` composes a selection
   and serves the analysis routes with no live session. Session routes answer
   409 `:no-session`."
-  (:require [clara.explorer.server.client :as client]
+  (:require [clara.explorer.server.editor.client :as client]
             [clara.explorer.server.serve :as server]
             ;; Loaded only so fq record/class tokens resolve through `ns-resolve`; this namespace
             ;; still serves a composed registry selection, never a live session.

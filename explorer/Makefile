@@ -1,13 +1,25 @@
-.PHONY: test bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl
+.PHONY: test test-editor-bb bb-smoke-test lint clean reflection-check format format-check regen-fixture regen-artifacts demo-setup demo-run hierarchy-run repl bench-editor bench-editor-bb
 
 SHELL := /bin/bash
 
 test:
 	clojure -M:test:run-tests
 
+# Run the shared editor corpus and helper tests under bb.
+test-editor-bb:
+	bb test/bin/editor-bb-test.bb
+
 # Verify every :clara-rules-explorer/bb-loaded namespace requires under bb.
 bb-smoke-test:
-	bb bin/bb-shared-smoke-test.bb
+	bb test/bin/bb-shared-smoke-test.bb
+
+# Measure the shared editor navigation-context operation over the large fixtures (JVM).
+bench-editor:
+	clojure -M:dev:test -m clara.explorer.dev.editor-bench
+
+# Same measurement under babashka.
+bench-editor-bb:
+	bb test/bin/editor-bench.bb
 
 # Start a headless nREPL server with dev and test dependencies loaded (for Conjure, CIDER, etc.)
 repl:
@@ -32,7 +44,7 @@ hierarchy-run:
 # Regenerate test-resources/.../loan-doc-rules-annotations.edn (the
 # annotation layer fixture used by core/api/smoke/source-sink tests).
 regen-fixture:
-	clojure -M:test -i dev/clara/explorer/dev/regen_fixture.clj -e nil
+	clojure -M:test -i dev/clara/explorer/dev/regen_fixture.clj -e "(clara.explorer.dev.regen-fixture/-main)"
 
 # Regenerate test-resources/rules-annos/ (the checked-in persistence example).
 regen-artifacts:
@@ -51,4 +63,4 @@ clean:
 	rm -rf target .cpcache
 
 reflection-check:
-	./bin/ci/check-reflection.sh
+	clojure -X:dev:test:check-reflection

@@ -21,6 +21,7 @@
    reconstructed ns and the rule snippets, restoring the call graph through
    helper vars that the `declare` alone cannot express."
   (:require [clara.explorer.ns-deps :as ns-deps]
+            [clara.explorer.ns-form-reader :as ns-form-reader]
             [clojure.string :as str]
             [clojure.tools.logging :as log]
             [schema.core :as s]))
@@ -56,32 +57,16 @@
          (sort-by (comp str first))
          vec)))
 
-(defn- fq-sym-package
-  "Returns the package portion of a fully-qualified class-name symbol
-   (everything before the last `.`), or the empty string for a
-   default-package class."
-  [fq-sym]
-  (let [n (name fq-sym)
-        idx (str/last-index-of n ".")]
-    (if idx (subs n 0 idx) "")))
-
-(defn- fq-sym-simple-name
-  "Returns the simple-name symbol of a fully-qualified class-name symbol."
-  [fq-sym]
-  (let [n (name fq-sym)
-        idx (str/last-index-of n ".")]
-    (symbol (if idx (subs n (inc idx)) n))))
-
 (defn ->import-clauses
   "Builds a sorted vector of `:import` clause vectors from the namespace's
    imports, excluding exactly the `RT/DEFAULT_IMPORTS` set (which are
    automatic in any new `ns`)."
   [nsobj]
-  (let [import-groups (group-by fq-sym-package (ns-deps/->ns-imports nsobj))]
+  (let [import-groups (group-by ns-form-reader/class-sym->package (ns-deps/->ns-imports nsobj))]
     (->> import-groups
          (map (fn [[pkg fq-syms]]
                 (->> fq-syms
-                     (map fq-sym-simple-name)
+                     (map ns-form-reader/class-sym->simple-name)
                      sort
                      (into [(symbol pkg)]))))
          (sort-by (comp str first))

@@ -1,50 +1,64 @@
 #!/usr/bin/env bb
-;; The babashka analogue of `clara.explorer.server.client/navigate` and
-;; `clara.explorer.server.client/fact-type-provenance`: read a registry selection of persisted
+;; The babashka analogue of `clara.explorer.server.editor.client/navigate` and
+;; `clara.explorer.server.editor.client/fact-type-provenance`: read a registry selection of persisted
 ;; artifact units, compose them into one slim analysis, rehydrate it, and answer an EDN
 ;; navigation query.
 ;;
 ;;   bb bin/editor-client.bb '<selection-edn>' '<navigate-input-edn>'
 ;;   bb bin/editor-client.bb --provenance '<selection-edn>' '<provenance-input-edn>'
 ;;   bb bin/editor-client.bb --list-units '<registry-root>'
+;;   bb bin/editor-client.bb --navigation-context   # request EDN on stdin
+;;   bb bin/editor-client.bb --production-position  # request EDN on stdin
+;;   bb bin/editor-client.bb --locate-production    # request EDN on stdin
 ;;
 ;; `--list-units` prints `[{:key :entry} …]` for every unit under the root, sorted by key:
 ;; `:key` is the display unit-key (`repo`, or `repo@<variant path>` for a variant), `:entry` the
 ;; serialized `UnitRef` EDN ready to splice into a `:units` selection for either the bb client
 ;; or a running server's `:registry` config.
 ;;
-;; `--provenance` answers `clara.explorer.server.navigate/fact-type-provenance` — a producer or
+;; `--provenance` answers `clara.explorer.server.editor.navigate/fact-type-provenance` — a producer or
 ;; consumer reference tree around one fact type or production, carrying the display short names
 ;; (`:type-short`, `:matches` `:short`) and bridge flags the editors render, so no client derives
-;; them. <provenance-input-edn> is a `clara.explorer.server.schema/FactTypeProvenanceInput`.
+;; them. <provenance-input-edn> is a `clara.explorer.server.editor.schema/FactTypeProvenanceInput`.
 ;;
 ;; <selection-edn> is a registry selection `{:root "…" :units [{:repo "…"}]}` — the same shape the
 ;; server's `:registry` mode takes; the editor resolves the `CLARA_RULES_EXPLORER_REGISTRY` root
 ;; itself and passes it explicitly. <navigate-input-edn> is a
-;; `clara.explorer.server.schema/NavigateInput` map, e.g. `{:production "ns/rule" :side
+;; `clara.explorer.server.editor.schema/NavigateInput` map, e.g. `{:production "ns/rule" :side
 ;; :lhs :token "com.example.Loan"}`.
 ;;
 ;; A single unit and a multi-unit selection take the same path:
 ;; `clara.explorer.artifacts.shared.selection/->selection` →
 ;; `clara.explorer.artifacts.shared.compose/->composed-analysis` →
 ;; `clara.explorer.artifacts.shared.rehydrate/rehydrate-analysis` →
-;; `clara.explorer.server.navigate/navigate` (or `.../fact-type-provenance`). This mirrors the
+;; `clara.explorer.server.editor.navigate/navigate` (or `.../fact-type-provenance`). This mirrors the
 ;; server's `:registry` mode, so the bb answer and the nREPL answer over the same selection agree.
 ;;
-;; The editor resolves aliased/:: tokens to fq over its repl before calling, so this script assumes
-;; fq-in and does only pure normalization + callsite string matching. Source locations are always
-;; `:var? false` — bb loads no rule namespaces.
-(require '[babashka.fs :as fs]
+;; Tokens arrive raw from the editors alongside `:ns-form` (the buffer's `ns` form text):
+;; `clara.explorer.server.editor.navigate` decorates the bb runtime with static resolution when the
+;; input carries `:ns-form`, so `::kw`, `::alias/kw`, class, and record-constructor tokens resolve
+;; from that form here just as they do in the JVM client. Already-qualified tokens (and tokens the
+;; form cannot place) pass through via pure normalization + callsite string matching. Source
+;; locations are always `:var? false` — bb loads no rule namespaces.
+;;
+;; `--navigation-context`, `--production-position`, and `--locate-production` answer the shared
+;; editor operations in `clara.explorer.server.editor.inspect` and
+;; `clara.explorer.server.editor.locate`:
+;; no registry unit, no composed analysis. Requests arrive as one EDN map on stdin — never argv,
+;; where whole-buffer payloads would hit `ARG_MAX` and appear in the process list — and are printed
+;; on neither stdout nor stderr. Responses stay small; unexpected failures answer a stable error
+;; keyword plus only the exception class on stderr.
+(require '[babashka.classpath :as cp]
+         '[babashka.fs :as fs]
          '[clojure.edn :as edn])
 
-(load-file (str (fs/file (fs/parent (fs/canonicalize *file*)) "bootstrap.bb")))
+(def ^:private server-root
+  (-> *file* fs/canonicalize fs/parent fs/parent))
 
-(require '[clara.explorer.artifacts.layout :as layout]
-         '[clara.explorer.artifacts.shared.compose :as shared-compose]
-         '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
-         '[clara.explorer.artifacts.shared.registry :as shared-registry]
-         '[clara.explorer.server.navigate :as navigate]
-         '[clara.explorer.server.tokens :as tokens])
+(cp/add-classpath (str (fs/path server-root "src")))
+
+(require '[clara.explorer.server.editor.inspect :as inspect]
+         '[clara.explorer.server.editor.locate :as locate])
 
 (defn- die [& msg]
   (binding [*out* *err*] (apply println msg))
@@ -52,6 +66,70 @@
 
 (defn- print-error [e]
   (prn {:error (or (.getMessage e) (str e))}))
+
+(defn- read-stdin-request
+  "Read one EDN map from stdin. The payload can be an entire buffer, so neither it nor a reader
+  error message is printed: `what` names the safe thing to report instead."
+  [what]
+  (try
+    (let [input (edn/read-string (slurp *in*))]
+      (when-not (map? input)
+        (die (format "%s must be one EDN map" what)))
+      input)
+    (catch Throwable e
+      (die (format "Could not read %s from stdin: %s" what (.getName (class e)))))))
+
+(defn- run-stdin-source-op
+  "Answer a pure source-bearing operation from one EDN map on stdin without printing the request."
+  [op label failure-code]
+  (let [input (read-stdin-request (format "%s request" label))]
+    (try
+      (prn (op input))
+      (catch Throwable e
+        (binding [*out* *err*]
+          (println (format "%s failed: %s" label (.getName (class e)))))
+        (prn {:error failure-code})))))
+
+;; Pure source operations need only bb's built-in rewrite-clj and these source files. Handle them
+;; before bootstrap.bb and the artifact/navigation requires, avoiding add-deps and its cache writes.
+(case (first *command-line-args*)
+  "--navigation-context"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --navigation-context < request.edn"))
+    (run-stdin-source-op inspect/->navigation-context
+                         "navigation-context"
+                         :navigation-context-failed)
+    (System/exit 0))
+
+  "--production-position"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --production-position < request.edn"))
+    (run-stdin-source-op inspect/find-production-position
+                         "production-position"
+                         :production-position-failed)
+    (System/exit 0))
+
+  "--locate-production"
+  (do
+    (when (next *command-line-args*)
+      (die "usage: bb editor-client.bb --locate-production < request.edn"))
+    (run-stdin-source-op locate/locate-production
+                         "locate-production"
+                         :locate-production-failed)
+    (System/exit 0))
+
+  nil)
+
+(-> server-root (fs/file "bin" "bootstrap.bb") str load-file)
+
+(require '[clara.explorer.artifacts.layout :as layout]
+         '[clara.explorer.artifacts.shared.compose :as shared-compose]
+         '[clara.explorer.artifacts.shared.rehydrate :as shared-rehydrate]
+         '[clara.explorer.artifacts.shared.registry :as shared-registry]
+         '[clara.explorer.server.editor.navigate :as navigate]
+         '[clara.explorer.server.editor.tokens :as tokens])
 
 (defn- ->unit-dir
   "The persistence dir of one unit, mirroring `clara.explorer.artifacts.store/get-out-dir`:
@@ -144,11 +222,10 @@
                                               selection dropped))})))))
 
 (defn- read-token
-  "The raw token text as one Clojure form, or nil when unreadable. Tokens arrive
-  already fq-resolved from the editor, so no caller-ns binding is needed. A token
-  that still contains an auto-resolved keyword (`::…`) is unresolvable here: bb
-  has no caller namespace to read it in, and reading it in bb's own namespace
-  would silently produce the wrong keyword."
+  "The raw token text as one Clojure form, or nil when unreadable. A token that still contains an
+  auto-resolved keyword (`::…`) is unresolvable in this base runtime: bb has no caller namespace to
+  read it in, and reading it in bb's own namespace would silently produce the wrong keyword. The
+  `:ns-form` static decorator fills those in."
   [token]
   (when-not (tokens/contains-auto-keyword? token)
     (binding [*read-eval* false]
@@ -182,7 +259,7 @@
 (defn- run
   "Composes and rehydrates `selection`, then answers `input` by calling `op` with the
   rehydrated analysis, `bb-runtime`, and `input`. `op` is any pure operation from
-  `clara.explorer.server.navigate`, so the script's dispatch decides which one; this fn
+  `clara.explorer.server.editor.navigate`, so the script's dispatch decides which one; this fn
   stays op-agnostic."
   [op selection input]
   (let [{:keys [root units]} selection]

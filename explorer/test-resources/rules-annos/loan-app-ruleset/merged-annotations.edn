@@ -1,6 +1,6 @@
 {:layers [{:id :props, :source :rulebase}
   {:id :clara.explorer.analyze/generated,
-   :source {:generated-by "clara-rules-explorer", :rule-count 19}}
+   :source {:generated-by "clara-rules-explorer", :rule-count 21}}
   {:id :memory,
    :source {:generated-by "clara-rules-explorer",
     :derived-from "session working memory",
@@ -113,7 +113,27 @@
       :from-layer :clara.explorer.analyze/generated}],
     :fact-instance-derived-types [:extract-doc-meta],
     :resolution :none},
-   :clara-rules/insert-types [:extract-doc-meta]}},
+   :clara-rules/insert-types [:extract-doc-meta]},
+  "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary" {:clara-rules/insert-types [:clara.explorer.test.rules.loan-doc-rules/doc-verification-audit],
+   :clara-rules/dynamic-insert-types-detected {:callsites [{:source-str "(with-meta {:app-id (:app-id ?summary), :status (:status ?summary)} {:type :clara.explorer.test.rules.loan-doc-rules/doc-verification-audit})",
+      :ns-name-sym clara.explorer.test.rules.loan-doc-rules,
+      :filename "clara/explorer/test/rules/loan_doc_rules.clj",
+      :status :none,
+      :via {:boundary-var-name-sym clara.rules/insert!,
+       :boundary-in-var clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary},
+      :callsite-id "clara.explorer.test.rules.loan-doc-rules:-:250a272b:0",
+      :from-layer :clara.explorer.analyze/generated}],
+    :resolution :none}},
+  "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification" {:clara-rules/insert-types [:clara.explorer.test.rules.loan-doc-rules/doc-verification-summary],
+   :clara-rules/dynamic-insert-types-detected {:callsites [{:source-str "(with-meta {:app-id ?app-id, :status ?status} {:type :clara.explorer.test.rules.loan-doc-rules/doc-verification-summary})",
+      :ns-name-sym clara.explorer.test.rules.loan-doc-rules,
+      :filename "clara/explorer/test/rules/loan_doc_rules.clj",
+      :status :none,
+      :via {:boundary-var-name-sym clara.rules/insert!,
+       :boundary-in-var clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification},
+      :callsite-id "clara.explorer.test.rules.loan-doc-rules:-:06a1ea32:0",
+      :from-layer :clara.explorer.analyze/generated}],
+    :resolution :none}}},
  :provenance {:verbatim {:clara-rules/dynamic-insert-types-detected [:clara.explorer.analyze/generated],
    :clara-rules/dynamic-retract-types-detected [:clara.explorer.analyze/generated],
    :clara-rules/insert-types [:clara.explorer.analyze/generated],
@@ -143,4 +163,8 @@
     :clara-rules/insert-types [:memory]},
    "clara.explorer.test.rules.loan-doc-rules/extract-doc-meta-rule" {:clara-rules/dynamic-insert-types-detected [:clara.explorer.analyze/generated
      :memory],
-    :clara-rules/insert-types [:memory]}}}}
+    :clara-rules/insert-types [:memory]},
+   "clara.explorer.test.rules.loan-doc-rules/record-doc-verification-summary" {:clara-rules/dynamic-insert-types-detected [:clara.explorer.analyze/generated],
+    :clara-rules/insert-types [:props]},
+   "clara.explorer.test.rules.loan-doc-rules/summarize-doc-verification" {:clara-rules/dynamic-insert-types-detected [:clara.explorer.analyze/generated],
+    :clara-rules/insert-types [:props]}}}}

@@ -1,12 +1,10 @@
-(ns clara.explorer.server.token-scan-fixtures
-  "Shared corpus for the two copies of the auto-keyword scanner: the one in
-  `clara.explorer.server.tokens` and the one inlined in the editor resolve-form template. The
-  template cannot require `tokens` (it evals on a REPL with no explorer on the classpath), so the
-  copies are pinned behaviourally by running both against this list.")
+(ns clara.explorer.server.editor.tokens-test
+  "Pure tests for the token helpers shared by the JVM editor client and the babashka runtime."
+  (:require
+   [clara.explorer.server.editor.tokens :as tokens]
+   [clojure.test :refer [deftest is testing]]))
 
-(def cases
-  "Each `:token` is readable as Clojure. `:auto?` is true when it contains an auto-resolved keyword
-  outside strings and character literals."
+(def ^:private auto-keyword-cases
   [{:token "::thing" :auto? true}
    {:token "::alias/thing" :auto? true}
    {:token "[:previous ::thing]" :auto? true}
@@ -29,3 +27,14 @@
    {:token "map->Foo" :auto? false}
    {:token ":loan/status" :auto? false}
    {:token "{:k :a.b}" :auto? false}])
+
+(deftest contains-auto-keyword-matches-the-corpus-test
+  (doseq [{:keys [token auto?]} auto-keyword-cases]
+    (is (= auto? (tokens/contains-auto-keyword? token)) (pr-str token))))
+
+(deftest contains-auto-keyword-respects-token-boundaries-test
+  (testing "a `::` embedded in a longer token is not auto-resolved"
+    (doseq [s ["[:x :a::b]"
+               "[:x a::b]"
+               "[:x :a/b::c]"]]
+      (is (false? (tokens/contains-auto-keyword? s)) (pr-str s)))))

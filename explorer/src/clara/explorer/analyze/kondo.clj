@@ -135,18 +135,21 @@
               rdr (proxy [java.io.PushbackReader] [(java.io.StringReader. s)]
                     (read
                       ([]
-                       (let [c (proxy-super read)]
+                       (let [^java.io.PushbackReader this this
+                             c (proxy-super read)]
                          (when-not (= -1 c)
                            (swap! consumed inc))
                          c))
                       ([cbuf]
-                       (let [^chars buf cbuf
+                       (let [^java.io.PushbackReader this this
+                             ^chars buf cbuf
                              n (proxy-super read buf)]
                          (when (pos? n)
                            (swap! consumed + n))
                          n))
                       ([cbuf off len]
-                       (let [^chars buf cbuf
+                       (let [^java.io.PushbackReader this this
+                             ^chars buf cbuf
                              o (int off)
                              l (int len)
                              n (proxy-super read buf o l)]
@@ -155,15 +158,17 @@
                          n)))
                     (unread
                       ([c-or-buf]
-                       (if (number? c-or-buf)
-                         (do (proxy-super unread (int c-or-buf))
-                             (swap! consumed dec))
-                         (let [^chars buf c-or-buf]
-                           (proxy-super unread buf)
-                           (swap! consumed - (alength buf))))
+                       (let [^java.io.PushbackReader this this]
+                         (if (number? c-or-buf)
+                           (do (proxy-super unread (int c-or-buf))
+                               (swap! consumed dec))
+                           (let [^chars buf c-or-buf]
+                             (proxy-super unread buf)
+                             (swap! consumed - (alength buf)))))
                        nil)
                       ([cbuf off len]
-                       (let [^chars buf cbuf
+                       (let [^java.io.PushbackReader this this
+                             ^chars buf cbuf
                              o (int off)
                              l (int len)]
                          (proxy-super unread buf o l)

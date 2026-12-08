@@ -309,8 +309,8 @@ detached copy of the file alone.
 ## Navigating offline: `editor-client.bb`
 
 `bin/editor-client.bb` is the babashka twin of the editor navigation queries —
-`clara.explorer.server.client/navigate` and
-`clara.explorer.server.client/fact-type-provenance`: EDN-in, EDN-out over a
+`clara.explorer.server.editor.client/navigate` and
+`clara.explorer.server.editor.client/fact-type-provenance`: EDN-in, EDN-out over a
 registry selection, no JVM, no session, no Jetty.
 
 ```bash

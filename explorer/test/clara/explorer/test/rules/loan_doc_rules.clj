@@ -219,3 +219,20 @@
   =>
   (r/insert! (with-meta {:count ?count}
                {:type :doc-check-count-satisfies-min})))
+
+(r/defrule summarize-doc-verification
+  {:clara-rules/insert-types [::doc-verification-summary]}
+  [DocumentCheck (= ?app-id app-id) (= ?status status)]
+  =>
+  (r/insert! (with-meta {:app-id ?app-id :status ?status}
+               {:type ::doc-verification-summary})))
+
+(r/defrule record-doc-verification-summary
+  {:clara-rules/insert-types [::doc-verification-audit]}
+  [?summary <- ::doc-verification-summary]
+  =>
+  ;; Consumes the same-namespace `::doc-verification-summary` (the fixture for a
+  ;; local `::` consumer) and produces `::doc-verification-audit`, which nothing
+  ;; consumes yet — so this rule is a consumer and a sink producer at once.
+  (r/insert! (with-meta {:app-id (:app-id ?summary) :status (:status ?summary)}
+               {:type ::doc-verification-audit})))

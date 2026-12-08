@@ -5,7 +5,6 @@ STYLUA ?= stylua
 SELENE ?= selene
 
 # Tier 1 (pure Lua) + Tier 2 (mocked transport), headless, no user config.
-# Tree-sitter structural cases skip cleanly when the clojure parser is absent.
 # NVIM_LOG_FILE=/dev/null keeps nvim from writing a stray nvim.log into the
 # repo when the default log dir (~/.local/state/nvim) is not writable.
 test:

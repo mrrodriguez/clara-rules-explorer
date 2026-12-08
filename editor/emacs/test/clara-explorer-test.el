@@ -16,37 +16,17 @@
 ;; Helpers
 ;; ---------------------------------------------------------------------------
 
-(defmacro with-clara-buffer (content &rest body)
-  "Insert CONTENT into a temp buffer with Clojure syntax, then run BODY.
-Prefers `clojure-mode' when available (real via Eldev or minimal stub
-from `test-helper'), falling back to `emacs-lisp-mode' + manual syntax
-table for bare `emacs -Q --batch'.  This exercises real `clojure-mode'
-syntax (comments, :: keywords, strings) under Eldev while keeping the
-Tier-1 stub path fast."
-  `(with-temp-buffer
-     (insert ,content)
-     (if (fboundp 'clojure-mode)
-         (clojure-mode)
-       (progn
-         (emacs-lisp-mode)
-         (let ((st (syntax-table)))
-           (modify-syntax-entry ?\{ "(}" st)
-           (modify-syntax-entry ?\} "){" st)
-           (modify-syntax-entry ?\[ "(]" st)
-           (modify-syntax-entry ?\] ")[" st))
-         (setq-local comment-start ";")
-         (setq-local parse-sexp-ignore-comments t)))
-     (goto-char (point-min))
-     ,@body))
+(defconst test--scratch-dir
+  (expand-file-name "target/tmp"
+                    (file-name-directory
+                     (or load-file-name buffer-file-name default-directory)))
+  "Repo-local scratch directory for tests that need a real file.")
 
-(defun test--search-token (search)
-  "Move to SEARCH string, then return `clara-explorer--token-at-point' result for current LHS/RHS context."
-  (goto-char (point-min))
-  (search-forward search)
-  (let* ((enc (clara-explorer--enclosing-production))
-         (form-start (nth 2 enc))
-         (side (and form-start (clara-explorer--side-at-point form-start))))
-    (clara-explorer--token-at-point form-start side)))
+(defun test--make-ctx-hash (&rest kvs)
+  "Build a parseedn-shaped hash-table from KVS (keyword/value pairs)."
+  (let ((h (make-hash-table :test 'equal)))
+    (while kvs (puthash (pop kvs) (pop kvs) h))
+    h))
 
 ;; ---------------------------------------------------------------------------
 ;; EDN transport
@@ -85,389 +65,455 @@ Tier-1 stub path fast."
       (should (progn (clara-explorer--choose-or-jump :consumer "X" (vector t1)) t)))))
 
 ;; ---------------------------------------------------------------------------
-;; Structural navigation
+;; Cursor conversion, buffer snapshot, and shared navigation-context adapter
 ;; ---------------------------------------------------------------------------
 
-(ert-deftest enclosing-production-finds-defrule ()
-  (with-clara-buffer "(ns test) (r/defrule my-rule [Application] => (println 1))"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule"))
-      (should (eq (nth 1 enc) 'rule)))))
-
-(ert-deftest enclosing-production-alias-agnostic ()
-  (with-clara-buffer "(r/defrule foo [X] => 1) (my.alias/defrule bar [Y] => 2)"
+(ert-deftest cursor-position-counts-code-points-not-bytes-or-display-columns ()
+  "Contract: 1-based lines and 1-based Unicode code-point columns."
+  (with-temp-buffer
+    (insert "abc\n\tApplication\n日本語 😀 e\u0301 End\n")
+    ;; Line 1: ASCII start and end-of-line insertion column (count + 1)
     (goto-char (point-min))
-    (search-forward "bar")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "bar"))
-      (should (eq (nth 1 enc) 'rule)))))
-
-(ert-deftest enclosing-production-inside-string-still-finds-defrule ()
-  (with-clara-buffer "(r/defrule foo [?s <- [:loan/status \"verified\"]] => 1)"
-    (search-forward "verified")
-    (should (clara-explorer--enclosing-production))))
-
-(ert-deftest top-level-=>-found ()
-  (with-clara-buffer "(r/defrule foo [A] => (println 1)) (r/defrule bar [B] => 2)"
-    (let* ((enc (progn (search-forward "foo") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc))
-           (pos (clara-explorer--top-level-=> form-start)))
-      (should (numberp pos))
-      (save-excursion
-        (goto-char pos)
-        (should (looking-at-p "=>"))))))
-
-(ert-deftest top-level-=>-query-has-no-arrow ()
-  (with-clara-buffer "(r/defquery foo [] [A])"
-    (search-forward "foo")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (null (clara-explorer--top-level-=> form-start))))))
-
-(ert-deftest side-at-point-lhs-rhs ()
-  (with-clara-buffer "(r/defrule foo [A] => (r/insert! B))"
-    (let* ((enc (progn (search-forward "foo") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc)))
-      (goto-char (point-min)) (search-forward "[A]")
-      (should (eq (clara-explorer--side-at-point form-start) :lhs))
-      (search-forward "B")
-      (should (eq (clara-explorer--side-at-point form-start) :rhs)))))
-
-(ert-deftest side-at-point-query-is-lhs ()
-  (with-clara-buffer "(r/defquery foo [] [A] [B])"
-    (search-forward "foo")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (goto-char (point-min)) (search-forward "[B]")
-      (should (eq (clara-explorer--side-at-point form-start) :lhs)))))
-
-;; ---------------------------------------------------------------------------
-;; String / vector fact helpers
-;; ---------------------------------------------------------------------------
-
-(ert-deftest string-at-point-inside-and-on-quote ()
-  (with-clara-buffer "[\"my-string\"]"
-    (search-forward "my-string")
-    (should (equal (clara-explorer--string-at-point) "\"my-string\"")))
-  (with-clara-buffer "[\"my-string\"]"
-    (search-forward "\"my-string")
-    (should (equal (clara-explorer--string-at-point) "\"my-string\""))))
-
-(ert-deftest vector-fact-at-point-tuple ()
-  (with-clara-buffer "(r/defrule foo [?s <- [:loan/status \"verified\"]] => 1)"
-    (search-forward ":loan/status")
-    (should (equal (clara-explorer--vector-fact-at-point) "[:loan/status \"verified\"]")))
-  (with-clara-buffer "(r/defrule foo [?s <- [:loan/status \"verified\"]] => 1)"
-    (search-forward "verified")
-    (should (equal (clara-explorer--vector-fact-at-point) "[:loan/status \"verified\"]"))))
-
-(ert-deftest vector-fact-at-point-not-condition ()
-  (with-clara-buffer "(r/defrule foo [Application (= ?x 1)] => 1)"
+    (should (equal '(1 . 1) (clara-explorer--cursor-position)))
+    (end-of-line)
+    (should (equal '(1 . 4) (clara-explorer--cursor-position)))
+    ;; Line 2: tab is 1 code point, not 8 display columns
+    (forward-line 1)
     (search-forward "Application")
-    (should (null (clara-explorer--vector-fact-at-point)))))
+    (goto-char (match-beginning 0))
+    (should (equal '(2 . 2) (clara-explorer--cursor-position)))
+    ;; Line 3: 日本語 (3) + space (1) + 😀 (1) + space (1) + e + U+0301 (2) + space (1) = 9
+    (forward-line 1)
+    (search-forward "End")
+    (goto-char (match-beginning 0))
+    (should (equal '(3 . 10) (clara-explorer--cursor-position)))
+    ;; Round-trip back to Emacs point on the same line
+    (let* ((pos (clara-explorer--cursor-position))
+           (line (car pos))
+           (col (cdr pos)))
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (goto-char (+ (line-beginning-position) (1- col)))
+      (should (looking-at-p "End")))))
 
-;; ---------------------------------------------------------------------------
-;; type-bounds-in-condition
-;; ---------------------------------------------------------------------------
+(ert-deftest buffer-source-and-cursor-snapshot-unsaved-and-narrowed-buffers ()
+  "Unsaved edits and text outside narrowing must be included with true line numbers."
+  (let* ((file (expand-file-name "snapshot-unsaved.clj" test--scratch-dir))
+         (buf nil))
+    (make-directory test--scratch-dir t)
+    (with-temp-file file
+      (insert "(ns disk.ns)\n(r/defrule disk-rule [DiskType] => 1)\n"))
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-current-buffer buf
+            ;; Modify without saving and add text properties
+            (erase-buffer)
+            (insert (propertize "(ns unsaved.ns)\n;; 😀\n(r/defrule live-rule [LiveType] => 1)\n"
+                                'face 'bold))
+            ;; Narrow to line 3 only
+            (goto-char (point-min))
+            (forward-line 2)
+            (narrow-to-region (point) (line-end-position))
+            (search-forward "LiveType")
+            (goto-char (match-beginning 0))
+            (let ((src (clara-explorer--buffer-source))
+                  (pos (clara-explorer--cursor-position)))
+              (should (equal "(ns unsaved.ns)\n;; 😀\n(r/defrule live-rule [LiveType] => 1)\n"
+                             src))
+              (should-not (text-properties-at 0 src))
+              (should (equal '(3 . 23) pos)))))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
 
-(ert-deftest type-bounds-plain ()
-  (with-clara-buffer "(r/defrule foo [Application (= ?x 1)] => 1)"
-    (search-forward "[Application")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should tb)
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "Application"))))))
-
-(ert-deftest type-bounds-with-binding ()
-  (with-clara-buffer "(r/defrule foo [?d <- ::supporting-document] => 1)"
-    (search-forward "[?d")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "::supporting-document"))))))
-
-(ert-deftest type-bounds-accumulator ()
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) :from [:my-thing [this] (= ?x 1)]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing"))))))
-
-(ert-deftest type-bounds-accumulator-vector-type ()
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) :from [[:my-thing]]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "[:my-thing]"))))))
-
-(ert-deftest type-bounds-accumulator-param-args ()
-  "Parameterized accumulator fn call: (my-sort-by-acc :x) :from [...]"
-  (with-clara-buffer "(r/defrule foo [?acc <- (my-sort-by-acc :x) :from [:my-thing [this] (= ?x 1)]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing")))))
-  ;; vector type with parameterized accumulator
-  (with-clara-buffer "(r/defrule foo [?acc <- (my-sort-by-acc :x) :from [[:my-thing]]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "[:my-thing]"))))))
-
-(ert-deftest type-bounds-accumulator-bare-symbol ()
-  "Bare-symbol accumulator reference: my-shared-accum :from [...]"
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum :from [:my-thing [this] (= ?x 1)]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing")))))
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum :from [[:my-thing]]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "[:my-thing]")))))
-  ;; qualified bare symbol
-  (with-clara-buffer "(r/defrule foo [?acc <- my.ns/my-shared-accum :from [:my-thing]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing"))))))
-
-(ert-deftest type-bounds-plain-not-misidentified-as-accumulator ()
-  "Plain fact type must not be confused when next sexp happens to be :from inside constraints."
-  (with-clara-buffer "(r/defrule foo [Application (= ?x 1)] => 1)"
-    (search-forward "[Application")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "Application"))))))
-
-(ert-deftest type-bounds-boolean-group-returns-nil ()
-  (with-clara-buffer "(r/defrule foo [:and [A] [B]] => 1)"
-    (search-forward "[:and")
-    (search-backward "[")
-    (let ((beg (point)))
-      (should (null (clara-explorer--type-bounds-in-condition beg))))))
-
-;; ---------------------------------------------------------------------------
-;; lhs `:not`/`:exists` wrappers — fact type inside logical groups
-;; ---------------------------------------------------------------------------
-
-(ert-deftest lhs-type-not-wrapper-keyword ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:not [:my-ns/my-type]] => 1)"
-    (should (equal (test--search-token ":my-ns/my-type") ":my-ns/my-type"))))
-
-(ert-deftest lhs-type-exists-wrapper-keyword ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:exists [:my-type]] => 1)"
-    (should (equal (test--search-token ":my-type") ":my-type"))))
-
-(ert-deftest lhs-type-not-wrapper-with-constraints ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:not [MyType (= ?x 1)]] => 1)"
-    (should (equal (test--search-token "MyType") "MyType"))))
-
-(ert-deftest lhs-type-exists-wrapper-class ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:exists [MyType]] => 1)"
-    (should (equal (test--search-token "MyType") "MyType"))))
-
-(ert-deftest lhs-type-and-containing-not-and-exists ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:and [:not [:my-ns/my-type]] [:exists [:my-type]]] => 1)"
-    (should (equal (test--search-token ":my-ns/my-type") ":my-ns/my-type"))
-    (should (equal (test--search-token ":my-type") ":my-type"))))
-
-(ert-deftest lhs-type-nested-not-around-and ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:not [:and [P] [Q]]] => 1)"
-    ;; use P/Q (not in "and"/"or"/"not"/"exists") to avoid case-fold
-    ;; "A" would match the `a' in ":and" when `case-fold-search' is t
-    (should (equal (test--search-token "[P]") "P"))
-    (should (equal (test--search-token "[Q]") "Q"))))
-
-(ert-deftest lhs-type-not-outside-binding ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [?a <- MyType] [:not [OtherType]] => 1)"
-    (should (equal (test--search-token "OtherType") "OtherType"))))
-
-(ert-deftest vector-fact-rejects-logical-wrapper ()
-  (with-clara-buffer "(r/defrule foo [:not [:my-ns/my-type]] => 1)"
-    (search-forward ":not")
-    ;; point on the wrapper operator itself must not be treated as a fact vector
-    (should (null (clara-explorer--vector-fact-at-point)))
-    ;; still finds the inner keyword vector when point is on the inner
-    (search-forward ":my-ns/my-type")
-    (should (equal (clara-explorer--vector-fact-at-point) "[:my-ns/my-type]"))))
-
-;; ---------------------------------------------------------------------------
-;; lhs-type-at-point — the 5 accumulator cases + tuple/string/plain
-;; ---------------------------------------------------------------------------
-
-(ert-deftest lhs-type-acc-case1 ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (acc/all) :from [:my-thing [this] (= ?x (:x this))]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") ":my-thing"))
-    (search-forward "[this]")
-    ;; point on [this] should still be the fact type :my-thing (condition's type)
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (tok (clara-explorer--token-at-point form-start :lhs)))
-      (should (equal tok ":my-thing")))))
-
-(ert-deftest lhs-type-acc-case2 ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (acc/all) :from [:my-thing]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") ":my-thing"))))
-
-(ert-deftest lhs-type-acc-case3-singleton-vector ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (acc/all) :from [[:my-thing]]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") "[:my-thing]"))
-    (should (equal (test--search-token "[[:my-thing") "[:my-thing]"))))
-
-(ert-deftest lhs-type-acc-case4-with-constraints ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (acc/all) :from [[:my-thing] [this] (= ?x (first this))]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "[:my-thing]") "[:my-thing]"))
-    (should (equal (test--search-token "[this]") "[:my-thing]"))))
-
-(ert-deftest lhs-type-acc-case5-qualified-vector ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (acc/all) :from [[:my-thing :qualifier]]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") "[:my-thing :qualifier]"))))
-
-(ert-deftest lhs-type-acc-param-args ()
-  "Parameterized accumulator: (my-sort-by-acc :x) :from [...]"
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (my-sort-by-acc :x) :from [:my-thing [this] (= ?x 1)]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (my-sort-by-acc :x) :from [[:my-thing]]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") "[:my-thing]")))
-  ;; point on accumulator symbol itself should still resolve to :from type
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- (my-sort-by-acc :x) :from [:my-thing]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "my-sort-by-acc") ":my-thing"))))
-
-(ert-deftest lhs-type-acc-bare-symbol ()
-  "Bare-symbol accumulator reference: my-shared-accum :from [...]"
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- my-shared-accum :from [:my-thing [this] (= ?x 1)]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- my-shared-accum :from [[:my-thing]]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") "[:my-thing]")))
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- my.ns/my-shared-accum :from [[:my-thing :qual]]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") "[:my-thing :qual]")))
-  ;; point on the bare accumulator symbol itself resolves to :from type
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- my-shared-accum :from [:my-thing]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "my-shared-accum") ":my-thing"))))
-
-(ert-deftest lhs-type-acc-bare-symbol-with-constraints ()
-  "Bare-symbol with vector type and constraints still yields vector type."
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?acc <- my-shared-accum :from [[:my-thing] [this] (= ?x 1)]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "[:my-thing]") "[:my-thing]"))
-    (should (equal (test--search-token "[this]") "[:my-thing]"))))
-
-(ert-deftest lhs-type-plain-application ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [Application (= ?x 1)]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "Application") "Application"))))
-
-(ert-deftest lhs-type-tuple-plain ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?s <- [:loan/status \"verified\"]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":loan/status") "[:loan/status \"verified\"]"))
-    (should (equal (test--search-token "verified") "[:loan/status \"verified\"]"))))
-
-(ert-deftest lhs-type-string-fact ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?x <- \"my-string\"]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "my-string") "\"my-string\""))))
-
-(ert-deftest lhs-type-keyword ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [?d <- ::supporting-document]\n  =>\n  (println 1))"
-    (should (equal (test--search-token "supporting-document") "::supporting-document"))))
-
-(ert-deftest lhs-type-with-docstring ()
-  (with-clara-buffer "(ns test) (r/defrule foo \"docstring\"\n  [?acc <- (acc/all) :from [:my-thing]]\n  =>\n  (println 1))"
-    (should (equal (test--search-token ":my-thing") ":my-thing"))))
-
-;; ---------------------------------------------------------------------------
-;; token-at-point routing (LHS vs string vs symbol, RHS vector)
-;; ---------------------------------------------------------------------------
-
-(ert-deftest token-at-point-rhs-vector ()
-  (with-clara-buffer "(ns test) (r/defrule foo\n  [Application]\n  =>\n  (r/insert! [:loan/status \"verified\"]))"
-    (let* ((enc (progn (search-forward "verified") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "[:loan/status \"verified\"]")))))
-
-(ert-deftest token-at-point-rhs-string ()
-  (with-clara-buffer "(ns test) (r/defrule foo [X] => (r/insert! \"my-string\"))"
-    (search-forward "my-string")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "\"my-string\"")))))
-
-(ert-deftest token-at-point-global-vector ()
-  (with-clara-buffer "(ns test) (defn foo [] [:loan/status \"verified\"])"
-    (search-forward ":loan/status")
-    ;; outside defrule/defquery, lhs-type not applicable, falls back to vector
-    (should (equal (clara-explorer--vector-fact-at-point) "[:loan/status \"verified\"]"))))
-
-(ert-deftest token-at-point-propertized-symbol-stripped ()
-  (with-clara-buffer "(r/defrule foo [Application] => 1)"
-    (cl-letf (((symbol-function 'cider-symbol-at-point)
-               (lambda (&optional _) (propertize "Application" 'face 'bold))))
-      (should (equal (clara-explorer--token-at-point) "Application")))))
-
-(ert-deftest token-at-point-props-insert-type ()
-  (with-clara-buffer "(r/defrule foo {:clara-rules/insert-types [::a ::b]} [?x <- ::a] => 1)"
-    (search-forward "::b")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "::b")))))
-
-(ert-deftest token-at-point-props-retract-type ()
-  (with-clara-buffer "(r/defrule foo {:clara-rules/retract-types [::c]} [?x <- ::c] => 1)"
-    (search-forward "::c")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "::c")))))
-
-(ert-deftest token-at-point-props-vector-type ()
-  (with-clara-buffer "(r/defrule foo {:clara-rules/insert-types [[:my-thing :qual]]} [?x <- :a] => 1)"
-    (search-forward ":my-thing")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "[:my-thing :qual]")))))
-
-;; ---------------------------------------------------------------------------
-;; context
-;; ---------------------------------------------------------------------------
-
-(ert-deftest context-gathers-production-side-token ()
-  (with-clara-buffer "(ns my.ns) (r/defrule my-rule\n  [Application]\n  =>\n  (r/insert! X))"
+(ert-deftest context-calls-shared-navigation-context-and-unpacks-fields ()
+  (with-temp-buffer
+    (insert "(ns my.ns)\n(r/defrule my-rule [Application] => 1)\n")
+    (goto-char (point-min))
     (search-forward "Application")
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-ns) (lambda () "my.ns")))
-      (let ((ctx (clara-explorer--context)))
-        (should (equal (plist-get ctx :production) "my.ns/my-rule"))
-        (should (eq (plist-get ctx :side) :lhs))
-        (should (equal (plist-get ctx :token) "Application"))
-        (should (equal (plist-get ctx :caller-ns) "my.ns"))))))
+    (goto-char (match-beginning 0))
+    (let (captured)
+      (cl-letf (((symbol-function 'clara-explorer--navigation-context)
+                 (lambda (source line column transport conn)
+                   (setq captured (list source line column transport conn))
+                   (test--make-ctx-hash :production "my.ns/my-rule"
+                                        :kind :rule
+                                        :side :lhs
+                                        :caller-ns "my.ns"
+                                        :ns-form "(ns my.ns)"
+                                        :token "Application"))))
+        (let ((ctx (clara-explorer--context 'nrepl 'conn)))
+          (should (equal (list "(ns my.ns)\n(r/defrule my-rule [Application] => 1)\n"
+                               2 21 'nrepl 'conn)
+                         captured))
+          (should (equal "my.ns/my-rule" (plist-get ctx :production)))
+          (should (eq :rule (plist-get ctx :kind)))
+          (should (eq :lhs (plist-get ctx :side)))
+          (should (equal "my.ns" (plist-get ctx :caller-ns)))
+          (should (equal "(ns my.ns)" (plist-get ctx :ns-form)))
+          (should (equal "Application" (plist-get ctx :token))))))))
 
-(ert-deftest context-propertized-ns-stripped ()
-  (with-clara-buffer "(ns my.ns) (r/defrule my-rule [X] => 1)"
-    (search-forward "X")
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-ns) (lambda () (propertize "my.ns" 'face 'bold))))
-      (let ((ctx (clara-explorer--context)))
-        (should (equal (plist-get ctx :caller-ns) "my.ns"))
-        (should-not (string-match-p "fontified" (plist-get ctx :production)))
-        (should-not (string-match-p "#(" (plist-get ctx :production)))))))
+(ert-deftest context-uses-caller-ns-from-navigation-context-even-when-connected ()
+  "`:caller-ns' and `:ns-form' come from the shared operation, never CIDER ns helpers."
+  (with-temp-buffer
+    (insert "(ns buffer.ns)\n(r/defrule r [X] => 1)\n")
+    (cl-letf (((symbol-function 'cider-current-ns)
+               (lambda (&rest _) (error "must not ask CIDER for caller-ns")))
+              ((symbol-function 'cider-get-ns-name)
+               (lambda (&rest _) (error "must not ask CIDER for ns name")))
+              ((symbol-function 'clara-explorer--navigation-context)
+               (lambda (&rest _)
+                 (test--make-ctx-hash :production "buffer.ns/r"
+                                      :kind :rule
+                                      :side :lhs
+                                      :caller-ns "buffer.ns"
+                                      :ns-form "(ns buffer.ns)"
+                                      :token "X"))))
+      (let ((ctx (clara-explorer--context 'nrepl 'conn)))
+        (should (equal "buffer.ns" (plist-get ctx :caller-ns)))
+        (should (equal "(ns buffer.ns)" (plist-get ctx :ns-form)))))))
+
+(ert-deftest prepare-query-messages-navigation-context-errors ()
+  (dolist (case '((:invalid-cursor . "outside the buffer")
+                  (:unreadable-source . "could not be read")
+                  (:navigation-context-failed . "navigation-context failed")))
+    (let (msg)
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+                ((symbol-function 'clara-explorer--navigation-context)
+                 (lambda (&rest _) (test--make-ctx-hash :error (car case))))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq msg (apply #'format fmt args))))
+                (clara-explorer-transport 'bb))
+        (should-not (clara-explorer--prepare-query))
+        (should (string-match-p (cdr case) msg)))))
+  ;; Absent :token is not an error — reports "not on a fact type"
+  (let (msg)
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+              ((symbol-function 'clara-explorer--navigation-context)
+               (lambda (&rest _) (test--make-ctx-hash :caller-ns "my.ns" :ns-form "(ns my.ns)")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq msg (apply #'format fmt args))))
+              (clara-explorer-transport 'bb))
+      (should-not (clara-explorer--prepare-query))
+      (should (equal "not on a fact type" msg)))))
+
+(ert-deftest navigate-consumer-rejects-query-from-shared-context ()
+  (let (msg dispatched)
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+              ((symbol-function 'clara-explorer--navigation-context)
+               (lambda (&rest _)
+                 (test--make-ctx-hash :production "ns/my-q"
+                                      :kind :query
+                                      :side :lhs
+                                      :caller-ns "ns"
+                                      :ns-form "(ns ns)"
+                                      :token "Application")))
+              ((symbol-function 'clara-explorer--op-result)
+               (lambda (&rest _) (setq dispatched t) nil))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq msg (apply #'format fmt args))))
+              (clara-explorer-transport 'bb))
+      (clara-explorer--navigate :rhs)
+      (should (equal "queries have no RHS" msg))
+      (should-not dispatched))))
+
+;; ---------------------------------------------------------------------------
+;; Source-context transport (stdin pipe, chunking, redaction)
+;; ---------------------------------------------------------------------------
+
+(ert-deftest bb-navigation-context-uses-stdin-not-argv ()
+  "The whole-buffer request must arrive on a stdin pipe; argv carries only the op flag."
+  (let (captured-command captured-connection captured-coding captured-request)
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_f) t))
+              ((symbol-function 'make-process)
+               (lambda (&rest plist)
+                 (setq captured-command (plist-get plist :command))
+                 (setq captured-connection (plist-get plist :connection-type))
+                 (setq captured-coding (plist-get plist :coding))
+                 (with-current-buffer (plist-get plist :buffer)
+                   (insert "{:kind :rule}"))
+                 'fake-process))
+              ((symbol-function 'process-send-string)
+               (lambda (_proc string) (setq captured-request string)))
+              ((symbol-function 'process-send-eof) (lambda (_proc) t))
+              ((symbol-function 'process-live-p) (lambda (_proc) nil))
+              ((symbol-function 'process-exit-status) (lambda (_proc) 0))
+              ((symbol-function 'parseedn-read-str)
+               (lambda (s) (list :decoded s))))
+      (should (equal '(:decoded "{:kind :rule}")
+                     (clara-explorer--bb-navigation-context "{:source \"…\"}"))))
+    (should (equal '("bb" "/p/editor-client.bb" "--navigation-context") captured-command))
+    (should (eq 'pipe captured-connection))
+    (should (eq 'utf-8-unix captured-coding))
+    (should (equal "{:source \"…\"}" captured-request))))
+
+(ert-deftest navigation-context-request-round-trips-hostile-source ()
+  "Quotes, backslashes, control characters, CRLF, and multibyte text survive EDN."
+  (skip-unless (test-helper--parseedn-real-p))
+  (let* ((print-escape-control-characters t)
+         (print-escape-nonascii t)
+         (source (concat "quote\" backslash\\ newline\ntab\tcontrol\u0001 cr\r\n"
+                         "nul\u0000 backspace\u0008 formfeed\u000c\n"
+                         "multibyte 日本語 😀 combining e\u0301"))
+         (request (clara-explorer--navigation-context-request source 12 34))
+         (parsed (parseedn-read-str request))
+         (cursor (gethash :cursor parsed))
+         (macros (gethash :production-macros parsed)))
+    (should (equal source (gethash :source parsed)))
+    (should (= 12 (gethash :line cursor)))
+    (should (= 34 (gethash :column cursor)))
+    (should (eq :rule (gethash "defrule" macros)))
+    (should (eq :query (gethash "defquery" macros)))))
+
+(ert-deftest navigation-context-request-accepts-empty-source ()
+  (skip-unless (test-helper--parseedn-real-p))
+  (let ((parsed (parseedn-read-str
+                 (clara-explorer--navigation-context-request "" 1 1))))
+    (should (equal "" (gethash :source parsed)))))
+
+(defun clara-explorer-test--large-source (filler-lines)
+  "A namespace with FILLER-LINES comment lines before one rule block.
+The trailing comment carries transfer-hostile text — quotes, backslashes,
+control characters, and multibyte text — so a real bb or nREPL request proves
+the whole source survives encoding, not just the prefix the reader reaches."
+  (concat "(ns big.ns (:require [clara.rules :refer [defrule insert!]]))\n"
+          (mapconcat (lambda (i) (format ";; filler line %d" i))
+                     (number-sequence 1 filler-lines) "\n")
+          "\n(r/defrule target-rule\n  [?x <- Application]\n  => (insert! ?x))\n"
+          ";; hostile \"quote\" \\ backslash tab\t ctrl\u0001"
+          " nul\u0000 backspace\u0008 formfeed\u000c 日本語 😀\n"))
+
+(ert-deftest navigation-context-bb-answers-a-10k-line-source ()
+  "A real 10K-line request through `bb editor-client.bb --navigation-context'."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let* ((filler-lines 10000)
+         (source (clara-explorer-test--large-source filler-lines))
+         ;; Line 1 is the ns form, filler occupies lines 2..10001, the rule opens
+         ;; on line 10002, and Application starts at column 10 of line 10003.
+         (request (clara-explorer--navigation-context-request
+                   source (+ filler-lines 3) 10))
+         (ctx (clara-explorer--bb-navigation-context request)))
+    (should (hash-table-p ctx))
+    (should (equal "big.ns/target-rule" (gethash :production ctx)))
+    (should (eq :lhs (gethash :side ctx)))
+    (should (equal "Application" (gethash :token ctx)))))
+
+(ert-deftest navigation-context-code-chunks-multibyte-source-in-linear-count ()
+  "Multibyte input must not shrink every chunk to one character."
+  (let* ((source (apply #'concat (make-list 15000 "日本語😀")))
+         (chunks (clara-explorer--source-chunks source)))
+    (should (= 7 (length chunks)))
+    (should (equal source (apply #'concat chunks)))
+    (dolist (chunk chunks)
+      (should (<= (string-bytes chunk)
+                  clara-explorer--nrepl-source-chunk-bytes)))))
+
+(ert-deftest navigation-context-code-calls-the-client-fn ()
+  (let ((code (clara-explorer--navigation-context-code "a\"b" 3 4)))
+    (should (string-match-p
+             (regexp-quote "clara.explorer.server.editor.client/navigation-context")
+             code))
+    (should (string-match-p (regexp-quote "a\\\"b") code))
+    (should (string-match-p (regexp-quote ":cursor {:line 3 :column 4}") code))))
+
+(ert-deftest navigation-context-code-chunks-a-10k-line-source ()
+  "No single literal may exceed the JVM class-file string-constant limit."
+  (let* ((source (clara-explorer-test--large-source 10000))
+         (chunks (clara-explorer--source-chunks source)))
+    (should (> (length chunks) 1))
+    (should (equal source (apply #'concat chunks)))
+    (dolist (chunk chunks)
+      (should (<= (string-bytes chunk)
+                  clara-explorer--nrepl-source-chunk-bytes)))
+    ;; Astral characters inflate 4 -> 6 bytes in modified UTF-8; the chunk
+    ;; bound leaves room for that.
+    (should (<= (* 1.5 (string-bytes (car chunks))) 65535))))
+
+(ert-deftest navigation-context-dispatches-by-transport ()
+  (let (bb-request nrepl-code nrepl-redact)
+    (cl-letf (((symbol-function 'clara-explorer--bb-navigation-context)
+               (lambda (request) (setq bb-request request) '(:bb t)))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional redact)
+                 (setq nrepl-code code)
+                 (setq nrepl-redact redact)
+                 '(:nrepl t))))
+      (should (equal '(:bb t) (clara-explorer--navigation-context "x" 1 1 'bb)))
+      (should (equal '(:nrepl t) (clara-explorer--navigation-context "x" 1 1 'nrepl)))
+      (should (string-match-p (regexp-quote ":source \"x\"") bb-request))
+      (should (string-match-p (regexp-quote "navigation-context") nrepl-code))
+      (should (string-match-p (regexp-quote ":source (str \"x\")") nrepl-code))
+      (should (eq t nrepl-redact)))))
+
+(ert-deftest navigation-context-forwards-connection-to-effective-transport ()
+  (let (seen-conn)
+    (cl-letf (((symbol-function 'clara-explorer--effective-transport)
+               (lambda (conn) (setq seen-conn conn) 'bb))
+              ((symbol-function 'clara-explorer--bb-navigation-context)
+               (lambda (_request) '(:bb t))))
+      (should (equal '(:bb t)
+                     (clara-explorer--navigation-context "x" 1 1 nil 'conn)))
+      (should (eq 'conn seen-conn)))))
+
+(ert-deftest navigation-context-nrepl-failure-redacts-the-source ()
+  (let (messages)
+    (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (_code _conn)
+                 (list 'dict
+                       "ex" "clojure.lang.Compiler$CompilerException"
+                       "err" "boom TOP-SECRET-SOURCE")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      (let ((failure (should-error
+                      (clara-explorer--navigation-context "TOP-SECRET-SOURCE" 1 1 'nrepl))))
+        (should-not (string-match-p "TOP-SECRET-SOURCE"
+                                    (error-message-string failure))))
+      (dolist (msg messages)
+        (should-not (string-match-p "TOP-SECRET-SOURCE" msg))))))
+
+(ert-deftest bb-run-stdin-missing-script-allocates-no-temporary-buffers ()
+  (let (created)
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/missing/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) nil))
+              ((symbol-function 'generate-new-buffer)
+               (lambda (name)
+                   (let ((buffer (get-buffer-create name)))
+                     (push buffer created)
+                     buffer))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should (= 0 (length created)))
+      (dolist (buffer created)
+        (should-not (buffer-live-p buffer))))))
+
+(ert-deftest bb-run-stdin-send-failure-deletes-live-process ()
+  (let ((deleted nil))
+    (cl-letf (((symbol-function 'clara-explorer--bb-script) (lambda () "/p/editor-client.bb"))
+              ((symbol-function 'file-readable-p) (lambda (_file) t))
+              ((symbol-function 'make-process) (lambda (&rest _plist) 'fake-process))
+              ((symbol-function 'process-send-string)
+               (lambda (_process _request) (error "send failed")))
+              ((symbol-function 'process-live-p) (lambda (_process) t))
+              ((symbol-function 'delete-process)
+               (lambda (_process) (setq deleted t))))
+      (should-error (clara-explorer--bb-run-stdin '() "request"))
+      (should deleted))))
+
+;; ---------------------------------------------------------------------------
+;; Production position transport & cursor placement
+;; ---------------------------------------------------------------------------
+
+(ert-deftest goto-position-lands-on-exact-code-point-column-and-widens ()
+  (with-temp-buffer
+    (insert "(ns my.ns)\n(let [s \"😀 e\u0301\"] (r/defrule my-rule [A] => 1))\n")
+    ;; Narrow to line 1 only; jumping to line 2 must widen and land on `(`
+    (goto-char (point-min))
+    (narrow-to-region (point) (line-end-position))
+    ;; "(let [s \"😀 e\u0301\"] " has 16 code points -> `(` is column 17
+    (clara-explorer--goto-position 2 17)
+    (should (= 2 (line-number-at-pos)))
+    (should (looking-at-p "(r/defrule my-rule"))))
+
+(ert-deftest production-position-request-and-code-wire-contract ()
+  (let ((req (clara-explorer--production-position-request "(defrule a [] => 1)" "my.ns/a"))
+        (code (clara-explorer--production-position-code "a\"b" "my.ns/a")))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") req))
+    (should (string-match-p (regexp-quote ":source \"(defrule a [] => 1)\"") req))
+    (should (string-match-p (regexp-quote "clara.explorer.server.editor.client/production-position") code))
+    (should (string-match-p (regexp-quote ":source (str \"a\\\"b\")") code))
+    (should (string-match-p (regexp-quote ":production \"my.ns/a\"") code))))
+
+(ert-deftest production-position-dispatches-by-transport-and-redacts ()
+  (let (bb-args bb-req nrepl-code nrepl-redact)
+    (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
+               (lambda (args req)
+                 (setq bb-args args bb-req req)
+                 (test--make-ctx-hash :line 2 :column 3)))
+              ((symbol-function 'clara-explorer--eval-edn)
+               (lambda (code _conn &optional redact)
+                 (setq nrepl-code code nrepl-redact redact)
+                 (test--make-ctx-hash :line 4 :column 5))))
+      (let ((bb-res (clara-explorer--production-position "src" "ns/r" 'bb)))
+        (should (equal '("--production-position") bb-args))
+        (should (string-match-p (regexp-quote ":production \"ns/r\"") bb-req))
+        (should (= 2 (gethash :line bb-res))))
+      (let ((nrepl-res (clara-explorer--production-position "src" "ns/r" 'nrepl 'conn)))
+        (should (string-match-p (regexp-quote "client/production-position") nrepl-code))
+        (should (eq t nrepl-redact))
+        (should (= 4 (gethash :line nrepl-res)))))))
+
+(ert-deftest production-position-bb-answers-modified-buffer-with-multibyte ()
+  "Real `bb --production-position' finds a nested rule in an unsaved modified buffer."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let* ((file (expand-file-name "pos-unsaved.clj" test--scratch-dir))
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (make-directory test--scratch-dir t)
+    (with-temp-file file
+      (insert "(ns demo.ns)\n(r/defrule rule-a [] => 1)\n"))
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-current-buffer buf
+            ;; Unsaved edit: shift rule-a down and place multibyte text before it on its line
+            (erase-buffer)
+            (insert "(ns demo.ns)\n\n;; shifted\n(let [s \"😀 e\u0301\"] (r/defrule rule-a [] => 1))\n"))
+          (with-temp-buffer
+            (let ((clara-explorer-transport 'bb))
+              (cl-letf (((symbol-function 'cider-var-info) (lambda (&rest _) nil))
+                        ((symbol-function 'cider-sync-request:ns-path) (lambda (&rest _) ""))
+                        ((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file))
+                        ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should (clara-explorer--goto node))
+                (should (eq (current-buffer) buf))
+                (should (= 4 (line-number-at-pos)))
+                (should (looking-at-p "(r/defrule rule-a"))))))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
+
+(ert-deftest jump-to-production-not-found-has-no-ui-side-effects ()
+  "When `find-production-position' answers `:not-found', nothing switches windows,
+moves point, or pushes jump history."
+  (let* ((file (expand-file-name "pos-not-found.clj" test--scratch-dir))
+         (events '())
+         (messages '())
+         (node (test--prov :kind :production :name "demo.ns/missing" :ns "demo.ns"
+                           :type "rule" :source (test--prov :var? nil)))
+         (buf nil))
+    (test--write-demo-ns file)
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-temp-buffer
+            (insert "origin text")
+            (goto-char 5)
+            (let ((origin-buf (current-buffer)))
+              (cl-letf (((symbol-function 'clara-explorer--locate-production)
+                         (lambda (&rest _) (list :buffer buf)))
+                        ((symbol-function 'clara-explorer--production-position)
+                         (lambda (&rest _) (test--make-ctx-hash :error :not-found)))
+                        ((symbol-function 'pop-to-buffer)
+                         (lambda (&rest _) (push 'pop-to-buffer events)))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+                (should-not
+                 (clara-explorer--jump-to-production
+                  node nil (lambda (_b) (push 'before-show events)))))
+              (should (eq origin-buf (current-buffer)))
+              (should (= 5 (point)))
+              (should-not events)
+              (should (cl-find-if (lambda (m) (string-match-p "missing not found in demo\\.ns" m))
+                                  messages)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (when (file-exists-p file) (delete-file file)))))
 
 ;; ---------------------------------------------------------------------------
 ;; navigate dispatch — producer outside a rule/query uses the global path
@@ -476,22 +522,21 @@ Tier-1 stub path fast."
 (ert-deftest navigate-producer-outside-production-uses-global-path ()
   "Producer navigation outside a defrule/defquery must still reach the server
    (global path) instead of bailing with \"not inside a rule/query\"."
-  (with-clara-buffer "(ns test) (defn build [] (r/insert! (->LoanApplication {:a 1})))"
-    (search-forward "LoanApplication")
+  (with-temp-buffer
+    (insert "(ns test) (defn build [] (r/insert! (->LoanApplication {:a 1})))")
     (let (code-seen)
       (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
                 ((symbol-function 'cider-current-repl) (lambda (&rest _) 'dummy-conn))
-                ((symbol-function 'cider-current-ns) (lambda () "test"))
-                ((symbol-function 'cider-symbol-at-point)
-                 (lambda (&optional _) "->LoanApplication"))
-                ((symbol-function 'clara-explorer--resolve-token)
-                 (lambda (_t _ns _c) nil))
+                ((symbol-function 'clara-explorer--navigation-context)
+                 (lambda (_src _line _col _transport _conn)
+                   (test--make-ctx-hash :caller-ns "test"
+                                        :ns-form "(ns test)"
+                                        :token "->LoanApplication")))
                 ((symbol-function 'clara-explorer--eval-edn)
-                 (lambda (code _conn)
+                 (lambda (code _conn &optional _redact)
                    (setq code-seen code)
-                   (let ((h (make-hash-table :test 'equal)))
-                     (puthash :error "test-complete" h)
-                     h)))
+                   (test--make-ctx-hash :error "test-complete")))
+                ((symbol-function 'message) (lambda (&rest _) nil))
                 (clara-explorer-transport 'nrepl))
         (clara-explorer--navigate :lhs))
       (should code-seen)
@@ -505,7 +550,6 @@ Tier-1 stub path fast."
 ;; exercise the integration surface that the stubbed tier hides:
 ;;   - parseedn hash-table contract (vectors -> vector, maps -> hash-table)
 ;;   - clara-explorer--eval-edn + nrepl-dict wiring against real parseedn
-;;   - cider-symbol-at-point keyword handling in real clojure-mode
 ;; Tier-3 (live nREPL server) remains deferred to the integration suite.
 ;; ---------------------------------------------------------------------------
 
@@ -557,468 +601,27 @@ Tier-1 stub path fast."
       ;; coerce as `clara-explorer--choose-or-jump' does
       (should (= (length (if (vectorp targets) (append targets nil) targets)) 2)))))
 
-(ert-deftest cider-symbol-at-point-real-keyword ()
-  "Real `cider-symbol-at-point' in `clojure-mode' must include leading `:' / `::'."
-  (skip-unless (test-helper--real-deps-p))
-  (with-clara-buffer "(r/defrule foo [?d <- ::supporting-document] => 1)"
-    (search-forward "supporting-document")
-    (backward-char 5) ;; inside the keyword
-    (let ((tok (cider-symbol-at-point 'look-back)))
-      (should (stringp tok))
-      (should (string-prefix-p ":" tok))
-      (should (string-suffix-p "supporting-document" tok))))
-  ;; Also verify outside defrule — fallback path uses real cider symbol
-  (with-clara-buffer "(defn foo [] :my-thing)"
-    (search-forward "my-thing")
-    (backward-char 2)
-    (should (equal (cider-symbol-at-point 'look-back) ":my-thing"))))
-
-(ert-deftest clojure-mode-handles-reader-macros-and-comments ()
-  "Real `clojure-mode' syntax should not break `enclosing-production'."
-  (skip-unless (test-helper--real-deps-p))
-  (with-clara-buffer "(ns test) ;; comment\n(r/defrule foo [Application] => 1)"
-    (search-forward "foo")
-    (should (clara-explorer--enclosing-production)))
-  (with-clara-buffer "(r/defrule foo \"docstring\" [A] => 1)"
-    (search-forward "A")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (eq (clara-explorer--side-at-point form-start) :lhs)))))
-
 ;; ---------------------------------------------------------------------------
-;; Metadata on var name — ^:meta before rule/query name
+;; Raw token passthrough (backend resolves tokens directly)
 ;; ---------------------------------------------------------------------------
 
-(ert-deftest enclosing-production-with-single-metadata ()
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule"))
-      (should (eq (nth 1 enc) 'rule))))
-  (with-clara-buffer "(r/defquery ^:my-meta my-query [?x] [Application])"
-    (search-forward "my-query")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-query"))
-      (should (eq (nth 1 enc) 'query)))))
-
-(ert-deftest enclosing-production-with-multiple-metadata ()
-  (with-clara-buffer "(r/defrule ^:a ^:b my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule"))))
-  (with-clara-buffer "(r/defrule ^:a ^{:doc \"hi\"} my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule")))))
-
-(ert-deftest enclosing-production-with-map-metadata ()
-  (with-clara-buffer "(r/defrule ^{:doc \"hi\"} my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule"))))
-  (with-clara-buffer "(r/defrule ^String my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule")))))
-
-(ert-deftest enclosing-production-with-metadata-and-alias ()
-  (with-clara-buffer "(my.alias/defrule ^:my-meta my-rule [Application] => 1)"
-    (search-forward "my-rule")
-    (let ((enc (clara-explorer--enclosing-production)))
-      (should (equal (nth 0 enc) "my-rule"))
-      (should (eq (nth 1 enc) 'rule))))
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule \"doc\" [Application] => 1)"
-    (search-forward "my-rule")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (equal (nth 0 enc) "my-rule"))
-      (should (clara-explorer--docstring-bounds form-start)))))
-
-(ert-deftest lhs-type-with-metadata ()
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule [Application] => 1)"
-    (should (equal (test--search-token "Application") "Application")))
-  (with-clara-buffer "(r/defrule ^:a ^:b my-rule [?d <- ::supporting-document] => 1)"
-    (should (equal (test--search-token "supporting-document") "::supporting-document"))))
-
-(ert-deftest lhs-type-with-metadata-and-docstring ()
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule \"docstring\" [Application] => 1)"
-    (should (equal (test--search-token "Application") "Application")))
-  (with-clara-buffer "(r/defrule ^:m my-rule \"doc\" {:clara-rules/insert-types [::a]} [::a] => 1)"
-    (search-forward "::a")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "::a")))))
-
-(ert-deftest props-type-with-metadata-and-docstring ()
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule \"doc\" {:clara-rules/insert-types [::a ::b]} [?x <- ::a] => 1)"
-    (search-forward "::b")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (eq side :rhs))
-      (should (equal (clara-explorer--token-at-point form-start side) "::b")))))
-
-;; ---------------------------------------------------------------------------
-;; Docstring fact-type references — "inserts a :my-type when …"
-;; ---------------------------------------------------------------------------
-
-(ert-deftest docstring-bounds-with-and-without-docstring ()
-  (with-clara-buffer "(r/defrule my-rule \"my doc\" [Application] => 1)"
-    (let* ((enc (progn (search-forward "my-rule") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc))
-           (bounds (clara-explorer--docstring-bounds form-start)))
-      (should bounds)
-      (should (eq (char-after (car bounds)) ?\"))))
-  (with-clara-buffer "(r/defrule my-rule [Application] => 1)"
-    (let* ((enc (progn (search-forward "my-rule") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc)))
-      (should-not (clara-explorer--docstring-bounds form-start))))
-  (with-clara-buffer "(r/defrule ^:m my-rule \"doc\" [Application] => 1)"
-    (let* ((enc (progn (search-forward "my-rule") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc)))
-      (should (clara-explorer--docstring-bounds form-start)))))
-
-(ert-deftest docstring-token-plain-keyword ()
-  (with-clara-buffer "(r/defrule my-rule \"inserts a :my-type when something\" [Application] => 1)"
-    (search-forward ":my-type")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (tok (clara-explorer--docstring-token-at-point form-start)))
-      (should (equal tok ":my-type"))))
-  (with-clara-buffer "(r/defrule my-rule \"uses ::supporting-document\" [Application] => 1)"
-    (search-forward "supporting-document")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (tok (clara-explorer--docstring-token-at-point form-start)))
-      (should (equal tok "::supporting-document"))))
-  (with-clara-buffer "(r/defrule my-rule \"mentions my.ns/MyType\" [Application] => 1)"
-    (search-forward "MyType")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (equal (clara-explorer--docstring-token-at-point form-start) "my.ns/MyType")))))
-
-(ert-deftest docstring-token-qualified-and-class ()
-  (with-clara-buffer "(r/defrule my-rule \"see clojure.lang.PersistentVector\" [Application] => 1)"
-    (search-forward "PersistentVector")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (equal (clara-explorer--docstring-token-at-point form-start) "clojure.lang.PersistentVector"))))
-  (with-clara-buffer "(r/defrule my-rule \"inserts :loan/status\" [Application] => 1)"
-    (search-forward ":loan/status")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (equal (clara-explorer--docstring-token-at-point form-start) ":loan/status")))))
-
-(ert-deftest docstring-token-nil-cases ()
-  (with-clara-buffer "(r/defrule my-rule \"hello world\" [Application] => 1)"
-    (search-forward "world")
-    (backward-char 2)
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      ;; point is on whitespace inside docstring — no token
-      (goto-char (+ (car (clara-explorer--docstring-bounds form-start)) 7)) ;; inside "hello world" on space
-      (should-not (clara-explorer--docstring-token-at-point form-start))))
-  (with-clara-buffer "(r/defrule my-rule \"inserts :my-type\" [Application] => 1)"
-    (let* ((enc (progn (search-forward "my-rule") (clara-explorer--enclosing-production)))
-           (form-start (nth 2 enc)))
-      ;; point on the opening quote — not inside content
-      (goto-char (car (clara-explorer--docstring-bounds form-start)))
-      (should-not (clara-explorer--docstring-token-at-point form-start))))
-  (with-clara-buffer "(r/defrule my-rule [Application] => 1)"
-    (search-forward "Application")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should-not (clara-explorer--docstring-token-at-point form-start)))))
-
-(ert-deftest token-at-point-prefers-docstring ()
-  (with-clara-buffer "(r/defrule my-rule \"inserts a :my-type\" [Application] => 1)"
-    (search-forward ":my-type")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start))
-           (tok (clara-explorer--token-at-point form-start side)))
-      (should (equal tok ":my-type"))))
-  ;; with metadata + docstring, docstring token still preferred
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule \"see :my-type\" [Application] => 1)"
-    (search-forward ":my-type")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (equal (clara-explorer--token-at-point form-start side) ":my-type")))))
-
-(ert-deftest docstring-token-with-metadata ()
-  (with-clara-buffer "(r/defrule ^:my-meta my-rule \"inserts :my-type\" [Application] => 1)"
-    (search-forward ":my-type")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc)))
-      (should (equal (clara-explorer--docstring-token-at-point form-start) ":my-type")))))
-
-(ert-deftest fallback-regexp-enumeration ()
-  "Independent test for `clara-explorer--fallback-regexp` - succinct enumeration of expected matches."
-  (cl-labels ((should-match (s rule) (should (string-match-p (clara-explorer--fallback-regexp rule) s)))
-              (should-not-match (s rule) (should-not (string-match-p (clara-explorer--fallback-regexp rule) s))))
-    ;; primary rx should match plain, aliased, and ^:meta forms
-    (should-match "(defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(r/defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(my.alias/defrule my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^:my-meta my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^:a ^:b my-rule [A] => 1)" "my-rule")
-    (should-match "(defrule ^String my-rule [A] => 1)" "my-rule")
-    (should-match "(defquery my-query [?x] [A])" "my-query")
-    (should-match "(defquery ^:m my-query [?x] [A])" "my-query")
-    ;; rule names that end in a non-word Clojure symbol char (? ! * + < > -)
-    ;; must still be bounded correctly — `\b` would fail after `?`.
-    (should-match "(r/defrule app-outcome-approved? [A] => 1)" "app-outcome-approved?")
-    (should-match "(r/defrule retry! [A] => 1)" "retry!")
-    (should-match "(r/defrule key+ [A] => 1)" "key+")
-    ;; negative: wrong head or wrong name
-    (should-not-match "(def my-rule [A] => 1)" "my-rule")
-    (should-not-match "(defrule other-rule [A] => 1)" "my-rule")
-    ;; a ?-suffixed name must not match its own longer siblings
-    (should-not-match "(defrule app-outcome-approved-args-demo [A] => 1)" "app-outcome-approved?")
-    ;; ^{:map} contains space, so primary truncates - goto-fallback then uses
-    ;; the whole-symbol fallback
-    (should-not-match "(defrule ^{:doc \"hi\"} my-rule [A] => 1)" "my-rule")
-    (should (string-match-p (clara-explorer--whole-symbol-regexp "my-rule")
-                            "(defrule ^{:doc \"hi\"} my-rule [A] => 1)"))
-    (should-not (string-match-p (clara-explorer--whole-symbol-regexp "app-outcome-approved?")
-                                "app-outcome-approved-args-demo"))))
-
-(ert-deftest fallback-regexp-follows-the-production-macros-test ()
-  "The jump search finds a production made by any configured macro, nested too."
-  (cl-labels ((matches-p (s rule) (string-match-p (clara-explorer--fallback-regexp rule) s)))
-    (progn ; the defaults find nested forms but not unknown macros
-      (should (matches-p "(let [x 1] (r/defrule my-rule [A] => x))" "my-rule"))
-      (should (matches-p "(do (defquery my-query [] [A]))" "my-query"))
-      (should-not (matches-p "(g/defdata my-rule [A] => 1)" "my-rule")))
-    (progn ; a customized list replaces the defaults
-      (let ((clara-explorer-production-macros '(("defdata" . rule) ("rule" . rule))))
-        (should (matches-p "(g/defdata my-rule [A] => 1)" "my-rule"))
-        (should (matches-p "(do (rule ^:m my-rule [A] => 1))" "my-rule"))
-        (should-not (matches-p "(r/defrule my-rule [A] => 1)" "my-rule"))))
-    (progn ; an empty list matches nothing, leaving the whole-symbol fallback
-      (let ((clara-explorer-production-macros '()))
-        (should-not (matches-p "(r/defrule my-rule [A] => 1)" "my-rule"))))))
-
-(ert-deftest enclosing-production-follows-the-production-macros-test ()
-  "Cursor context recognizes configured macros and takes their kind from the list."
-  (let ((clara-explorer-production-macros '(("defdata" . rule) ("defview" . query))))
-    (with-clara-buffer "(let [x 1] (g/defdata my-rule [A] => (r/insert! B)))"
-      (search-forward "[A")
-      (let ((enc (clara-explorer--enclosing-production)))
-        (should (equal (nth 0 enc) "my-rule"))
-        (should (eq (nth 1 enc) 'rule))))
-    (with-clara-buffer "(g/defview my-view [] [A])"
-      (search-forward "[A")
-      (should (eq (nth 1 (clara-explorer--enclosing-production)) 'query)))
-    (with-clara-buffer "(r/defrule not-configured [A] => 1)"
-      (search-forward "[A")
-      (should-not (clara-explorer--enclosing-production)))))
-
-
-;; ---------------------------------------------------------------------------
-;; Whitespace and comment skipping (clara-explorer--skip-ws)
-;; ---------------------------------------------------------------------------
-
-(ert-deftest skip-ws-skips-all-clojure-whitespace ()
-  "Direct unit test for `clara-explorer--skip-ws` across all whitespace chars."
-  (with-clara-buffer "  \t\r\n,,  \nnext"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  (with-clara-buffer ",,,next"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  (with-clara-buffer "\r\n\t next"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  (with-clara-buffer "   next"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  ;; no whitespace — point stays
-  (with-clara-buffer "next"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next"))))
-
-(ert-deftest skip-ws-skips-line-comments ()
-  "Line comments `;` are treated as whitespace, including trailing newline."
-  (with-clara-buffer "  ; comment\nnext"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  (with-clara-buffer "; comment\nnext"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  (with-clara-buffer " , ; comment 1\n ; comment 2\n next"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next")))
-  ;; comment without trailing newline (EOB)
-  (with-clara-buffer "  ; comment"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (eobp)))
-  ;; comment between commas and spaces
-  (with-clara-buffer ",; c1\n,; c2\nnext"
-    (goto-char (point-min))
-    (clara-explorer--skip-ws)
-    (should (looking-at-p "next"))))
-
-(ert-deftest type-bounds-accumulator-with-extra-whitespace ()
-  "Accumulator `:from` parsing must tolerate extra whitespace, commas and \\r."
-  ;; extra spaces, tabs, commas between accumulator and :from
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all)   ,,,  \t  :from    [:my-thing]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing")))))
-  ;; CR + newline between :from and vector
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) :from \r\n [:my-thing]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing")))))
-  ;; commas and newlines inside the :from vector's leading whitespace
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum  , :from  , \n [  :my-thing ]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) ":my-thing")))))
-  ;; bare-symbol with vector type and extra whitespace
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum :from \t [[:my-thing]]] => 1)"
-    (search-forward "[?acc")
-    (search-backward "[")
-    (let ((beg (point)))
-      (let ((tb (clara-explorer--type-bounds-in-condition beg)))
-        (should (equal (buffer-substring-no-properties (car tb) (cdr tb)) "[:my-thing]"))))))
-
-(ert-deftest lhs-type-accumulator-with-comments ()
-  "Comments `;` between accumulator parts must be ignored for LHS type."
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) ; leading comment\n :from [:my-thing]] => 1)"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) :from ; between\n [:my-thing]] => 1)"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum ; comment\n :from ; another\n [:my-thing]] => 1)"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(r/defrule foo [?acc <- (my-sort-by-acc :x) ; c\n :from ; c2\n [[:my-thing]]] => 1)"
-    (should (equal (test--search-token ":my-thing") "[:my-thing]")))
-  ;; comment inside the :from vector before the type
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) :from [ ; inner\n :my-thing]] => 1)"
-    (should (equal (test--search-token ":my-thing") ":my-thing"))))
-
-(ert-deftest lhs-type-with-extra-commas-and-whitespace ()
-  "Clojure commas are whitespace — LHS type must be found through them."
-  (with-clara-buffer "(r/defrule foo [?acc <- (acc/all) , :from , [:my-thing]] => 1)"
-    (should (equal (test--search-token ":my-thing") ":my-thing")))
-  (with-clara-buffer "(r/defrule foo [?acc <- my-shared-accum ,, :from ,, [[:my-thing :qual]]] => 1)"
-    (should (equal (test--search-token ":my-thing") "[:my-thing :qual]")))
-  ;; plain fact with commas (non-accumulator) should still work
-  (with-clara-buffer "(r/defrule foo [Application ,, (= ?x 1)] => 1)"
-    (should (equal (test--search-token "Application") "Application"))))
-
-
-;; ---------------------------------------------------------------------------
-;; Editor-side token resolution (resolve-before-send)
-;; ---------------------------------------------------------------------------
-
-(ert-deftest resolve-form-embeds-caller-ns-and-token ()
-  (let ((code (clara-explorer--resolve-form "my.ns" "Doc.")))
-    (should (string-match-p (regexp-quote "(symbol \"my.ns\")") code))
-    (should (string-match-p (regexp-quote "(read-string token-text)") code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-escapes-token-text ()
-  (let ((code (clara-explorer--resolve-form "ns" "a\"b\\c")))
-    ;; still one string literal at the read site: nothing leaks out of it
-    (should (string-match-p "read-string" code))
-    (should-not (string-match-p "%s" code))))
-
-(ert-deftest resolve-form-matches-canonical-template ()
-  "Guard against drift from `clara.explorer.server.tokens/editor-token-resolve-form`: the
-   canonical template's shape markers must all be present."
-  (let ((code (clara-explorer--resolve-form "ns" "tok")))
-    (dolist (frag '("(find-ns ns-sym)"
-                    "(auto-keyword? token-text)"
-                    "(String/.endsWith n"
-                    "(Class/.getName v)"
-                    "(ns-resolve the-ns target)"
-                    "(keyword? form) (str form)"
-                    "(nil? form) nil"
-                    "(or (vector? form) (map? form)) (pr-str form)"))
-      (should (string-match-p (regexp-quote frag) code)))))
-
-;; `parseedn-read-str' is autoloaded (never stubbed by test-helper), so tests
-;; driving `--resolve-token' past the transport stub it with the same
-;; `read-from-string' semantics.  Values here are string/nil literals only.
-(defmacro test--with-stubbed-transport (eval-fn &rest body)
-  "Run BODY with the nREPL transport and scalar EDN parsing stubbed.
-EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
-  (declare (indent 1))
-  `(cl-letf (((symbol-function 'cider-nrepl-sync-request:eval) ,eval-fn)
-             ((symbol-function 'nrepl-dict-get)
-              (lambda (dict key) (cdr (assoc key dict))))
-             ((symbol-function 'parseedn-read-str)
-              (lambda (s) (car (read-from-string s)))))
-     ,@body))
-
-(ert-deftest resolve-token-returns-fq-on-value ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "\"fq.Name\"")))
-    (should (equal (clara-explorer--resolve-token "Doc" "my.ns" 'conn) "fq.Name"))))
-
-(ert-deftest resolve-token-nil-falls-back ()
-  (test--with-stubbed-transport
-      (lambda (_code _conn) '(("value" . "nil")))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (cl-letf (((symbol-function 'cider-nrepl-sync-request:eval)
-             (lambda (_code _conn) '(("ex" . "boom"))))
-            ((symbol-function 'nrepl-dict-get)
-             (lambda (dict key) (cdr (assoc key dict)))))
-    (should (null (clara-explorer--resolve-token "Doc" "my.ns" 'conn))))
-  (should (null (clara-explorer--resolve-token nil "my.ns" 'conn))))
-
-(ert-deftest navigate-sends-resolved-token ()
+(ert-deftest navigate-sends-raw-token-with-caller-ns-and-ns-form ()
   (let (captured)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (&rest _) (error "must not pre-resolve token over nREPL")))
               ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/rule" :kind 'rule :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
+               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
+                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
               ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn) (setq captured code) nil))
+               (lambda (code _conn &optional _redact) (setq captured code) nil))
               ((symbol-function 'message) (lambda (&rest _) nil))
               (clara-explorer-transport 'nrepl))
       (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured))
-      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured)))))
-
-(ert-deftest navigate-falls-back-to-raw-token ()
-  (let (captured)
-    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
-              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-              ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/rule" :kind 'rule :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) nil))
-              ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn) (setq captured code) nil))
-              ((symbol-function 'message) (lambda (&rest _) nil))
-              (clara-explorer-transport 'nrepl))
-      (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"Doc\"") captured)))))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured))
+      (should (string-match-p (regexp-quote ":caller-ns \"ns\"") captured))
+      (should (string-match-p (regexp-quote ":ns-form \"(ns ns)\"") captured)))))
 
 ;; ---------------------------------------------------------------------------
 ;; babashka transport
@@ -1158,72 +761,68 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
 
 (ert-deftest navigate-auto-uses-bb-when-no-server ()
   "Auto transport with a connected repl but no explorer server must use bb."
-  (let ((clara-explorer-transport 'auto) captured-input)
+  (let ((clara-explorer-transport 'auto) captured-input ctx-transport)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
               ((symbol-function 'clara-explorer--server-available-p)
                (lambda (&optional _c) nil))
               ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/rule" :kind 'rule :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
+               (lambda (&optional transport _conn)
+                 (setq ctx-transport transport)
+                 (list :production "ns/rule" :kind :rule :side :lhs
+                       :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
               ((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
               ((symbol-function 'clara-explorer--bb-eval)
                (lambda (_sel input)
                  (setq captured-input input)
-                 (let ((h (make-hash-table :test 'equal)))
-                   (puthash :error "done" h)
-                   h)))
+                 (test--make-ctx-hash :error "done")))
               ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (_c _conn) (error "should not use nREPL")))
+               (lambda (_c _conn &optional _redact) (error "should not use nREPL")))
               ((symbol-function 'message) (lambda (&rest _) nil)))
       (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-input)))))
+      (should (eq 'bb ctx-transport))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-input)))))
 
 (ert-deftest navigate-auto-uses-nrepl-when-server ()
   "Auto transport with a running explorer server must use nREPL."
-  (let ((clara-explorer-transport 'auto) captured-code)
+  (let ((clara-explorer-transport 'auto) captured-code ctx-transport)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
               ((symbol-function 'clara-explorer--server-available-p)
                (lambda (&optional _c) t))
               ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/rule" :kind 'rule :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
+               (lambda (&optional transport _conn)
+                 (setq ctx-transport transport)
+                 (list :production "ns/rule" :kind :rule :side :lhs
+                       :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
               ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (code _conn) (setq captured-code code) nil))
+               (lambda (code _conn &optional _redact) (setq captured-code code) nil))
               ((symbol-function 'clara-explorer--bb-eval)
                (lambda (_s _i) (error "should not use bb")))
               ((symbol-function 'message) (lambda (&rest _) nil)))
       (clara-explorer--navigate :lhs)
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-code)))))
+      (should (eq 'nrepl ctx-transport))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-code)))))
 
 (ert-deftest navigate-dispatches-to-bb ()
   (let (captured-sel captured-input)
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
               ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/rule" :kind 'rule :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token)
-               (lambda (_t _ns _c) "fq.Doc"))
+               (lambda (&optional _t _c) (list :production "ns/rule" :kind :rule :side :lhs
+                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
               ((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
               ((symbol-function 'clara-explorer--bb-eval)
                (lambda (sel input)
                  (setq captured-sel sel captured-input input)
-                 (let ((h (make-hash-table :test 'equal)))
-                   (puthash :error "done" h)
-                   h)))
+                 (test--make-ctx-hash :error "done")))
               ((symbol-function 'clara-explorer--eval-edn)
-               (lambda (_c _conn) (error "should not use nREPL")))
+               (lambda (_c _conn &optional _redact) (error "should not use nREPL")))
               ((symbol-function 'message) (lambda (&rest _) nil))
               (clara-explorer-transport 'bb))
       (clara-explorer--navigate :lhs)
       (should (equal captured-sel "{sel}"))
-      (should (string-match-p (regexp-quote ":token \"fq.Doc\"") captured-input))
+      (should (string-match-p (regexp-quote ":token \"Doc\"") captured-input))
       (should (string-match-p (regexp-quote ":production \"ns/rule\"") captured-input)))))
 
 (ert-deftest refresh-noop-in-bb-mode ()
@@ -1267,27 +866,6 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
 
 
 ;; ---------------------------------------------------------------------------
-;; Wrapper heads — point on `:not`/`:and` (or the wrapper bracket)
-;; ---------------------------------------------------------------------------
-
-(ert-deftest lhs-type-not-wrapper-head-resolves-inner-type ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:not [:my-ns/my-type]] => 1)"
-    (should (equal (test--search-token ":not") ":my-ns/my-type"))))
-
-(ert-deftest lhs-type-not-wrapper-bracket-resolves-inner-type ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:not [:my-ns/my-type]] => 1)"
-    (search-forward "[:not")
-    (search-backward "[")
-    (let* ((enc (clara-explorer--enclosing-production))
-           (form-start (nth 2 enc))
-           (side (clara-explorer--side-at-point form-start)))
-      (should (equal (clara-explorer--token-at-point form-start side) ":my-ns/my-type")))))
-
-(ert-deftest lhs-type-and-wrapper-head-resolves-first-child ()
-  (with-clara-buffer "(ns test) (r/defrule x-rule [:and [P] [Q]] => 1)"
-    (should (equal (test--search-token ":and") "P"))))
-
-;; ---------------------------------------------------------------------------
 ;; Operation prep and dispatch (`--prepare-query' / `--op-result')
 ;; ---------------------------------------------------------------------------
 
@@ -1297,9 +875,8 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
               ((symbol-function 'clara-explorer--effective-transport) (lambda (_c) 'bb))
               ((symbol-function 'clara-explorer--context)
-               (lambda () (list :production "ns/q" :kind 'query :side :lhs
-                                :caller-ns "ns" :token "Doc")))
-              ((symbol-function 'clara-explorer--resolve-token) (lambda (_t _ns _c) "fq.Doc"))
+               (lambda (&optional _t _c) (list :production "ns/q" :kind :query :side :lhs
+                                               :caller-ns "ns" :ns-form "(ns ns)" :token "Doc")))
               ((symbol-function 'clara-explorer--bb-eval) (lambda (&rest _) (setq sent 'bb-eval)))
               ((symbol-function 'clara-explorer--bb-run) (lambda (&rest _) (setq sent 'bb-run)))
               ((symbol-function 'clara-explorer--eval-edn) (lambda (&rest _) (setq sent 'nrepl))))
@@ -1309,22 +886,29 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
         (should (equal (plist-get (plist-get query :input) :production) "ns/q"))
         (should (equal (plist-get (plist-get query :input) :side) :lhs))
         (should (equal (plist-get (plist-get query :input) :caller-ns) "ns"))
-        (should (equal (plist-get (plist-get query :input) :token) "fq.Doc"))
-        (should (eq (plist-get (plist-get query :ctx) :kind) 'query))
+        (should (equal (plist-get (plist-get query :input) :ns-form) "(ns ns)"))
+        (should (equal (plist-get (plist-get query :input) :token) "Doc"))
+        (should (eq (plist-get (plist-get query :ctx) :kind) :query))
         (should (equal (plist-get query :conn) 'conn))))
     (should-not sent)))
 
 (ert-deftest prepare-query-works-inside-a-defquery ()
-  (with-clara-buffer "(ns test) (r/defquery find-x [?x] [DocumentCheck (= status :pass)])"
-    (search-forward "DocumentCheck")
+  (with-temp-buffer
+    (insert "(ns test) (r/defquery find-x [?x] [DocumentCheck (= status :pass)])")
     (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
               ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
-              ((symbol-function 'cider-current-ns) (lambda (&rest _) "test"))
               ((symbol-function 'clara-explorer--effective-transport) (lambda (_c) 'nrepl))
-              ((symbol-function 'clara-explorer--resolve-token) (lambda (_t _ns _c) nil)))
+              ((symbol-function 'clara-explorer--navigation-context)
+               (lambda (&rest _)
+                 (test--make-ctx-hash :production "test/find-x"
+                                      :kind :query
+                                      :side :lhs
+                                      :caller-ns "test"
+                                      :ns-form "(ns test)"
+                                      :token "DocumentCheck"))))
       (let ((query (clara-explorer--prepare-query)))
         (should query)
-        (should (eq (plist-get (plist-get query :ctx) :kind) 'query))
+        (should (eq (plist-get (plist-get query :ctx) :kind) :query))
         (should (equal (plist-get (plist-get query :input) :production) "test/find-x"))
         (should (equal (plist-get (plist-get query :input) :token) "DocumentCheck"))))))
 
@@ -1733,25 +1317,74 @@ EVAL-FN is the canned `cider-nrepl-sync-request:eval' replacement."
     (should-not (nth 2 (aref tabulated-list-format 0)))
     (should-error (tabulated-list-sort 0))))
 
-(defconst test--scratch-dir
-  (expand-file-name "target/tmp"
-                    (file-name-directory
-                     (or load-file-name buffer-file-name default-directory)))
-  "Repo-local scratch directory for tests that need a real file.")
+(defun test--tier1-production-position-stub (source production &optional _transport _conn)
+  "Tier-1 stub for `clara-explorer--production-position' when real parseedn/bb are absent.
+In Tier 2 (real parseedn + bb), `test--with-repl-lookup' runs the real bb operation."
+  (let ((rule-name (clara-explorer--unqualified-name production)))
+    (with-temp-buffer
+      (insert source)
+      (goto-char (point-min))
+      (if (re-search-forward (concat "(r/defrule " (regexp-quote rule-name) "\\_>") nil t)
+          (progn
+            (goto-char (match-beginning 0))
+            (let ((pos (clara-explorer--cursor-position)))
+              (test--make-ctx-hash :line (car pos) :column (cdr pos))))
+        (test--make-ctx-hash :error :not-found)))))
+
+(defun test--tier1-locate-production-stub (roots ns production &optional _transport _conn)
+  "Minimal Tier-1 stand-in for `clara-explorer--locate-production-in-roots'
+when `parseedn-read-str' is stubbed under plain `emacs -Q'."
+  (let* ((rel (string-replace "-" "_" (string-replace "." "/" ns)))
+         (scratch (file-name-as-directory (expand-file-name test--scratch-dir)))
+         (found nil))
+    (dolist (root roots)
+      (let ((expanded (expand-file-name root)))
+        (when (and (not found)
+                   (string-prefix-p scratch (file-name-as-directory expanded))
+                   (file-directory-p expanded))
+          (dolist (file (directory-files-recursively expanded "\\.cljc?\\'"))
+            (when (and (not found)
+                       (or (string-suffix-p (concat "/" rel ".clj") file)
+                           (string-suffix-p (concat "/" rel ".cljc") file)))
+              (let ((text (with-temp-buffer
+                            (insert-file-contents file)
+                            (buffer-string))))
+                (when (string-match-p (concat "(ns\\s-+" (regexp-quote ns) "\\_>") text)
+                  (let ((pos (test--tier1-production-position-stub text production)))
+                    (setq found
+                          (if-let* ((err (gethash :error pos)))
+                              (test--make-ctx-hash :file file :position-error err)
+                            (test--make-ctx-hash :file file
+                                                 :line (gethash :line pos)
+                                                 :column (gethash :column pos))))))))))))
+    (or found (test--make-ctx-hash :error :not-found))))
 
 (defmacro test--with-repl-lookup (var-info-fn ns-path-fn &rest body)
   "Run BODY with the REPL's var lookup and `cider/ns-path' answered by stubs.
 `cider-find-file' visits the path as is, and messages and jump pushes are
-silenced.  Messages are collected in `messages', which BODY's caller binds."
+silenced.  Messages are collected in `messages', which BODY's caller binds.
+In Tier 2, target positioning and source-root lookup run through real `bb'; in
+Tier 1 (where `parseedn-read-str' is stubbed), local test stubs answer."
   (declare (indent 2))
-  `(cl-letf (((symbol-function 'cider-var-info) ,var-info-fn)
-             ((symbol-function 'cider-sync-request:ns-path) ,ns-path-fn)
-             ((symbol-function 'cider-find-file) #'find-file-noselect)
-             ((symbol-function 'message)
-              (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
-             ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
-             ((symbol-function 'clara-explorer--log) (lambda (&rest _) nil)))
-     ,@body))
+  `(let ((clara-explorer-transport 'bb)
+         (real-pos-fn (symbol-function 'clara-explorer--production-position))
+         (real-loc-fn (symbol-function 'clara-explorer--locate-production-in-roots)))
+     (cl-letf (((symbol-function 'cider-var-info) ,var-info-fn)
+               ((symbol-function 'cider-sync-request:ns-path) ,ns-path-fn)
+               ((symbol-function 'cider-find-file) #'find-file-noselect)
+               ((symbol-function 'clara-explorer--production-position)
+                (if (and (test-helper--parseedn-real-p) (executable-find "bb"))
+                    real-pos-fn
+                  #'test--tier1-production-position-stub))
+               ((symbol-function 'clara-explorer--locate-production-in-roots)
+                (if (and (test-helper--parseedn-real-p) (executable-find "bb"))
+                    real-loc-fn
+                  #'test--tier1-locate-production-stub))
+               ((symbol-function 'message)
+                (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+               ((symbol-function 'clara-explorer--push-jump) (lambda () nil))
+               ((symbol-function 'clara-explorer--log) (lambda (&rest _) nil)))
+       ,@body)))
 
 (defun test--write-demo-ns (file)
   "Write a demo.ns source to FILE: the ns form on line 1, rule-a on line 3."
@@ -1917,6 +1550,8 @@ buffer there, whose missing session then broke the next jump)."
                  (lambda (&optional _) (vector "T" "ns/p")))
                 ((symbol-function 'clara-explorer--locate-production)
                  (lambda (&rest _) (list :buffer 'source-buffer)))
+                ((symbol-function 'clara-explorer--find-buffer-position)
+                 (lambda (&rest _) (list :line 3 :column 1)))
                 ((symbol-function 'clara-explorer--navigation-window)
                  (lambda (buffer) (list 'window-for buffer)))
                 ((symbol-function 'clara-explorer--push-jump)
@@ -1924,8 +1559,8 @@ buffer there, whose missing session then broke the next jump)."
                 ((symbol-function 'select-window)
                  (lambda (window &rest _) (push (list 'select window) events) window))
                 ((symbol-function 'clara-explorer--show-production)
-                 (lambda (location &rest _)
-                   (push (list 'show (plist-get location :buffer)) events)
+                 (lambda (buffer &rest _)
+                   (push (list 'show buffer) events)
                    t)))
         (clara-explorer-provenance-visit))
       (should (equal (reverse events)
@@ -1934,7 +1569,7 @@ buffer there, whose missing session then broke the next jump)."
                        (show source-buffer)))))))
 
 (ert-deftest provenance-goto-fallback-finds-the-form-test ()
-  "With nothing loaded, NS's classpath path is visited and searched."
+  "With nothing loaded, NS's classpath path is visited and positioned on its opening paren."
   (let* ((file (expand-file-name "provenance-goto-fallback.clj" test--scratch-dir))
          (messages '())
          (node (test--prov :kind :production :name "demo.ns/rule-a" :ns "demo.ns"
@@ -1946,9 +1581,8 @@ buffer there, whose missing session then broke the next jump)."
             (cl-letf (((symbol-function 'cider-get-ns-name) (test--demo-ns-name-stub file)))
               (should (clara-explorer--goto node))
               (should (equal (buffer-file-name) file))
-              ;; the fallback regexp consumes the symbol's boundary char, so search back
-              (should (save-excursion
-                        (re-search-backward "rule-a" (line-beginning-position) t))))))
+              (should (= 3 (line-number-at-pos)))
+              (should (looking-at-p "(r/defrule rule-a")))))
       (when-let* ((visited (find-buffer-visiting file))) (kill-buffer visited))
       (delete-file file))))
 
@@ -2071,33 +1705,36 @@ root and any buffers visiting its files are removed afterwards."
              (kill-buffer buffer)))
          (delete-directory ,root t)))))
 
-(ert-deftest source-roots-munge-the-namespace-test ()
-  (should (equal (clara-explorer--ns->relative-path "example-ruleset.reports.memory.core")
-                 "example_ruleset/reports/memory/core"))
-  (should (equal (clara-explorer--ns->relative-path "single") "single")))
-
-(ert-deftest source-roots-find-candidates-at-any-depth-test ()
-  "Any depth is searched, build output and dot-directories are not, and shallower
-files come first, so a checkout's source sorts ahead of a nested copy."
-  (make-directory test--scratch-dir t)
-  (test--with-source-root (root)
-      '(("repo-a/modules/rules/src/main/clojure/demo_ns/core.clj" . "(ns demo-ns.core)")
-        ("repo-b/src/demo_ns/core.cljc" . "(ns demo-ns.core)")
-        ("repo-c/src/demo_ns/other.clj" . "(ns demo-ns.other)")
-        ("repo-c/src/not_demo_ns/core.clj" . "(ns not-demo-ns.core)")
-        ("repo-d/target/classes/demo_ns/core.clj" . "(ns demo-ns.core)")
-        ("repo-d/resources/public/js/out/demo_ns/core.cljc" . "(ns demo-ns.core)")
-        ("repo-d/.cpcache/demo_ns/core.clj" . "(ns demo-ns.core)"))
-    (should (equal (clara-explorer--source-root-candidates "demo-ns.core" (list root))
-                   (list (expand-file-name "repo-b/src/demo_ns/core.cljc" root)
-                         (expand-file-name
-                          "repo-a/modules/rules/src/main/clojure/demo_ns/core.clj" root))))
-    (let ((clara-explorer-source-roots-skip-directories '()))
-      (should (member (expand-file-name "repo-d/target/classes/demo_ns/core.clj" root)
-                      (clara-explorer--source-root-candidates "demo-ns.core" (list root)))))
-    (should (equal (clara-explorer--source-root-candidates
-                    "demo-ns.core" (list (expand-file-name "repo-b" root)))
-                   (list (expand-file-name "repo-b/src/demo_ns/core.cljc" root))))))
+(ert-deftest locate-production-request-and-dispatch-test ()
+  "Source-root requests serialize expanded roots, skip dirs (including empty []),
+and macros, and dispatch to bb stdin or nREPL."
+  (let ((clara-explorer-source-roots-skip-directories '("target" "out"))
+        (clara-explorer-production-macros '(("defrule" . :rule))))
+    (let ((req (clara-explorer--locate-production-request '("/a" "/b") "demo.ns" "demo.ns/r")))
+      (should (string-match-p ":roots \\[\"/a\" \"/b\"\\]" req))
+      (should (string-match-p ":ns \"demo\\.ns\"" req))
+      (should (string-match-p ":production \"demo\\.ns/r\"" req))
+      (should (string-match-p ":skip-directories \\[\"target\" \"out\"\\]" req)))
+    (let ((clara-explorer-source-roots-skip-directories nil))
+      (should (string-match-p
+               ":skip-directories \\[\\]"
+               (clara-explorer--locate-production-request '("/a") "demo.ns" "demo.ns/r"))))
+    (let ((code (clara-explorer--locate-production-code '("/a") "demo.ns" "demo.ns/r")))
+      (should (string-match-p "clara\\.explorer\\.server\\.editor\\.client/locate-production" code)))
+    (let (bb-args bb-req nrepl-code)
+      (cl-letf (((symbol-function 'clara-explorer--bb-run-stdin)
+                 (lambda (args req)
+                   (setq bb-args args bb-req req)
+                   (test--make-ctx-hash :file "/a/demo/ns.clj" :line 2 :column 1)))
+                ((symbol-function 'clara-explorer--eval-edn)
+                 (lambda (code _conn &optional _redact)
+                   (setq nrepl-code code)
+                   (test--make-ctx-hash :file "/a/demo/ns.clj" :line 2 :column 1))))
+        (clara-explorer--locate-production-in-roots '("/a") "demo.ns" "demo.ns/r" 'bb)
+        (should (equal bb-args '("--locate-production")))
+        (should (string-match-p ":production \"demo\\.ns/r\"" bb-req))
+        (clara-explorer--locate-production-in-roots '("/a") "demo.ns" "demo.ns/r" 'nrepl 'fake-conn)
+        (should (string-match-p "client/locate-production" nrepl-code))))))
 
 (ert-deftest source-roots-default-to-the-repls-parent-directory-test ()
   (let ((repl (get-buffer-create " *clara-roots-repl*")))
@@ -2112,20 +1749,31 @@ files come first, so a checkout's source sorts ahead of a nested copy."
       (kill-buffer repl))))
 
 (ert-deftest source-roots-accept-only-a-file-whose-ns-form-matches-test ()
-  "A file at the right path with another ns form is rejected and not left open."
+  "A file at the right path with another ns form is skipped by the shared locator
+without opening it as an Emacs buffer, and a missing production leaves no buffer."
+  (skip-unless (test-helper--parseedn-real-p))
+  (skip-unless (executable-find "bb"))
   (make-directory test--scratch-dir t)
   (test--with-source-root (root)
-      '(("repo-a/src/demo_ns/core.clj" . "(ns not-demo.core)")
-        ("repo-b/src/demo_ns/core.clj" . "(ns demo-ns.core)\n\n(r/defrule rule-a [] => 1)\n"))
+      '(("repo-a/src/demo_ns/core.clj" . "(ns not-demo.core)\n(r/defrule rule-a [] => 1)\n")
+        ("repo-b/src/demo_ns/core.clj" . "(ns demo-ns.core)\n\n  (r/defrule rule-a [] => 1)\n"))
     (let ((clara-explorer-source-roots (list root))
-          (rejected (expand-file-name "repo-a/src/demo_ns/core.clj" root)))
-      (cl-letf (((symbol-function 'cider-get-ns-name) #'test--ns-form-name-stub))
-        (should (equal (buffer-file-name (clara-explorer--source-root-buffer "demo-ns.core" nil))
-                       (expand-file-name "repo-b/src/demo_ns/core.clj" root)))
-        (should-not (find-buffer-visiting rejected))))))
+          (clara-explorer-transport 'bb)
+          (rejected (expand-file-name "repo-a/src/demo_ns/core.clj" root))
+          (expected (expand-file-name "repo-b/src/demo_ns/core.clj" root)))
+      (let ((loc (clara-explorer--source-root-location "demo-ns.core/rule-a" "demo-ns.core" nil 'bb)))
+        (should (equal (plist-get loc :file) expected))
+        (should (= (plist-get loc :line) 3))
+        (should (= (plist-get loc :column) 3))
+        (should-not (find-buffer-visiting rejected))
+        (should-not (find-buffer-visiting expected)))
+      (let ((miss (clara-explorer--source-root-location "demo-ns.core/no-such" "demo-ns.core" nil 'bb)))
+        (should (equal (plist-get miss :file) expected))
+        (should (eq (plist-get miss :position-error) :not-found))
+        (should-not (find-buffer-visiting expected))))))
 
 (ert-deftest provenance-goto-finds-an-unloaded-namespace-under-the-source-roots-test ()
-  "No REPL answer and no open buffer: the file is found from the ns name alone."
+  "No REPL answer and no open buffer: the shared locator finds file, line, and column."
   (make-directory test--scratch-dir t)
   (test--with-source-root (root)
       '(("other-repo/src/demo_ns/core.clj"
@@ -2140,7 +1788,8 @@ files come first, so a checkout's source sorts ahead of a nested copy."
             (should (clara-explorer--goto node))
             (should (equal (buffer-file-name)
                            (expand-file-name "other-repo/src/demo_ns/core.clj" root)))
-            (should (= 4 (line-number-at-pos)))))))))
+            (should (= 4 (line-number-at-pos)))
+            (should (looking-at-p "(r/defrule rule-a"))))))))
 
 (ert-deftest provenance-mode-uses-the-standard-keys-test ()
   (test--group "g and q come from the parent mode, not from us"
@@ -2199,6 +1848,209 @@ files come first, so a checkout's source sorts ahead of a nested copy."
         (revert-buffer t t))
       (should (eq 'nrepl seen))
       (should (eq 'nrepl (plist-get clara-explorer--provenance-query :transport))))))
+
+;; ---------------------------------------------------------------------------
+;; Offline mode and per-transport navigate / cursor-provenance smoke tests
+;; ---------------------------------------------------------------------------
+
+(defmacro with-offline-repl (ns-form &rest body)
+  "Run BODY as if no CIDER session were connected.
+The shared navigation-context operation supplies NS-FORM and a local auto-keyword
+token; every nREPL entry point is stubbed to an error, so a body that reaches
+for the REPL fails loudly."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'cider-connected-p) (lambda () nil))
+             ((symbol-function 'cider-current-repl) (lambda (&rest _) (error "no REPL offline")))
+             ((symbol-function 'cider-nrepl-sync-request:eval)
+              (lambda (&rest _) (error "no eval offline")))
+             ((symbol-function 'clara-explorer--navigation-context)
+              (lambda (_src _line _col transport _conn)
+                (unless (eq transport 'bb)
+                  (error "offline navigation-context must use bb, got %S" transport))
+                (test--make-ctx-hash :production "my.ns/r"
+                                     :kind :rule
+                                     :side :lhs
+                                     :caller-ns "my.ns"
+                                     :ns-form ,ns-form
+                                     :token "::thing"))))
+     ,@body))
+
+(ert-deftest prepare-query-offline-sends-the-raw-token-and-ns-form ()
+  "E1 — no connection plus bb: the raw token and `:ns-form', and no REPL call."
+  (let ((clara-explorer-transport 'auto))
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing"))
+          (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))
+          (should (eq (plist-get query :origin) (current-buffer))))))))
+
+(ert-deftest offline-commands-run-over-bb ()
+  "E2 — navigate and both provenance commands over a stubbed bb, no nREPL."
+  (let ((clara-explorer-transport 'auto) sent provenance-inputs)
+    (with-temp-buffer
+      (with-offline-repl "(ns my.ns)"
+        (cl-letf (((symbol-function 'clara-explorer--bb-selection) (lambda () "{sel}"))
+                  ((symbol-function 'clara-explorer--bb-eval)
+                   (lambda (_sel input)
+                     (setq sent input)
+                     (test--make-ctx-hash :error "done")))
+                  ((symbol-function 'clara-explorer--provenance-display)
+                   (lambda (_query direction input)
+                     (push (list direction input) provenance-inputs)))
+                  ((symbol-function 'message) (lambda (&rest _) nil)))
+          (clara-explorer-navigate-producer)
+          (should sent)
+          (should (string-match-p (regexp-quote ":token \"::thing\"") sent))
+          (should (string-match-p (regexp-quote ":ns-form \"(ns my.ns)\"") sent))
+          (clara-explorer-show-producer-provenance)
+          (clara-explorer-show-consumer-provenance)
+          (should (= 2 (length provenance-inputs)))
+          (should (equal (mapcar #'car provenance-inputs) '(:consumer :producer)))
+          (let* ((root-input (cadr (car provenance-inputs)))
+                 (cursor-input (plist-get (plist-get root-input :node) :input)))
+            (should (equal (plist-get cursor-input :token) "::thing"))
+            (should (equal (plist-get cursor-input :ns-form) "(ns my.ns)"))))))))
+
+(ert-deftest nrepl-commands-wire-navigation-context-to-navigate-and-provenance ()
+  "nREPL smoke: navigate and cursor-provenance flow through shared navigation-context."
+  (let ((clara-explorer-transport 'nrepl) nav-code prov-inputs source-calls)
+    (with-temp-buffer
+      (insert "(ns my.ns)\n(r/defrule r [?x <- Doc] => 1)\n")
+      (goto-char (point-min))
+      (search-forward "Doc")
+      (goto-char (match-beginning 0))
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+                ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+                ((symbol-function 'clara-explorer--navigation-context)
+                 (lambda (src line col transport conn)
+                   (push (list src line col transport conn) source-calls)
+                   (test--make-ctx-hash :production "my.ns/r"
+                                        :kind :rule
+                                        :side :lhs
+                                        :caller-ns "my.ns"
+                                        :ns-form "(ns my.ns)"
+                                        :token "Doc")))
+                ((symbol-function 'clara-explorer--eval-edn)
+                 (lambda (code _conn &optional _redact)
+                   (setq nav-code code)
+                   (test--make-ctx-hash :error "done")))
+                ((symbol-function 'clara-explorer--provenance-display)
+                 (lambda (query direction input)
+                   (push (list (plist-get query :transport) direction input) prov-inputs)))
+                ((symbol-function 'message) (lambda (&rest _) nil)))
+        (clara-explorer-navigate-producer)
+        (should nav-code)
+        (should (string-match-p (regexp-quote ":production \"my.ns/r\"") nav-code))
+        (should (string-match-p (regexp-quote ":token \"Doc\"") nav-code))
+        (should (string-match-p (regexp-quote ":ns-form \"(ns my.ns)\"") nav-code))
+        (clara-explorer-show-producer-provenance)
+        (should (= 2 (length source-calls)))
+        (should (equal (list "(ns my.ns)\n(r/defrule r [?x <- Doc] => 1)\n" 2 21 'nrepl 'conn)
+                       (car source-calls)))
+        (should (= 1 (length prov-inputs)))
+        (let* ((entry (car prov-inputs))
+               (cursor-input (plist-get (plist-get (caddr entry) :node) :input)))
+          (should (eq 'nrepl (car entry)))
+          (should (eq :producer (cadr entry)))
+          (should (equal "my.ns/r" (plist-get cursor-input :production)))
+          (should (eq :lhs (plist-get cursor-input :side)))
+          (should (equal "Doc" (plist-get cursor-input :token)))
+          (should (equal "(ns my.ns)" (plist-get cursor-input :ns-form))))))))
+
+(ert-deftest prepare-query-refuses-a-forced-nrepl-with-no-connection ()
+  "E3 — a forced nREPL transport offline refuses with a clear message."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil)))
+      (should-error (clara-explorer--prepare-query) :type 'user-error))))
+
+(ert-deftest prepare-query-connected-sends-raw-token-and-ns-form ()
+  "E4 — a connected REPL sends the raw token and `:ns-form' without pre-resolution."
+  (let ((clara-explorer-transport 'nrepl))
+    (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+              ((symbol-function 'cider-current-repl) (lambda (&rest _) 'conn))
+              ((symbol-function 'cider-nrepl-sync-request:eval)
+               (lambda (&rest _) (error "must not pre-resolve over nREPL")))
+              ((symbol-function 'clara-explorer--context)
+               (lambda (&optional _t _c) (list :production "my.ns/r" :kind :rule :side :lhs
+                                               :caller-ns "my.ns" :ns-form "(ns my.ns)" :token "Doc"))))
+      (let ((query (clara-explorer--prepare-query)))
+        (should (eq (plist-get query :transport) 'nrepl))
+        (should (eq (plist-get query :conn) 'conn))
+        (should (equal (plist-get (plist-get query :input) :token) "Doc"))
+        (should (equal (plist-get (plist-get query :input) :ns-form) "(ns my.ns)"))))))
+
+(ert-deftest prepare-query-offline-real-bb-roundtrip-with-multibyte-and-local-keyword ()
+  "End-to-end offline query preparation through real `bb --navigation-context' on LHS and RHS."
+  (skip-unless (and (test-helper--parseedn-real-p) (executable-find "bb")))
+  (let ((clara-explorer-transport 'auto))
+    (with-temp-buffer
+      (insert "(ns my.ns\n  (:require [clara.rules :as r]))\n\n"
+              ";; 日本語 😀 e\u0301\n"
+              "(r/defrule x => (r/insert! (with-meta {:x 2} {:type ::thing})))\n\n"
+              "(r/defrule y [?t <- ::thing] => (println ?t))\n")
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () nil)))
+        (goto-char (point-min))
+        (search-forward "[?t <- ::thing")
+        (backward-char 3)
+        (let* ((query (clara-explorer--prepare-query))
+               (input (plist-get query :input)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should (equal (plist-get input :production) "my.ns/y"))
+          (should (eq (plist-get input :side) :lhs))
+          (should (equal (plist-get input :caller-ns) "my.ns"))
+          (should (equal (plist-get input :token) "::thing"))
+          (should (equal (plist-get input :ns-form)
+                         "(ns my.ns\n  (:require [clara.rules :as r]))")))
+        (goto-char (point-min))
+        (search-forward "{:type ::thing")
+        (backward-char 3)
+        (let* ((query (clara-explorer--prepare-query))
+               (input (plist-get query :input)))
+          (should query)
+          (should (equal (plist-get input :production) "my.ns/x"))
+          (should (eq (plist-get input :side) :rhs))
+          (should (equal (plist-get input :token) "::thing"))
+          (should (equal (plist-get input :ns-form)
+                         "(ns my.ns\n  (:require [clara.rules :as r]))")))))))
+
+(ert-deftest prepare-query-connected-without-matching-repl-falls-back-to-bb ()
+  "When `cider-connected-p' is non-nil yet `cider-current-repl' returns nil,
+`auto' falls back to bb and does not attempt token resolution over a nil conn."
+  (let ((clara-explorer-transport 'auto))
+    (with-temp-buffer
+      (insert "(ns my.ns)\n(r/defrule y [?t <- ::thing] => 1)\n")
+      (cl-letf (((symbol-function 'cider-connected-p) (lambda () t))
+                ((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'clara-explorer--navigation-context)
+                 (lambda (_src _line _col transport _conn)
+                   (should (eq 'bb transport))
+                   (test--make-ctx-hash :production "my.ns/y"
+                                        :kind :rule
+                                        :side :lhs
+                                        :caller-ns "my.ns"
+                                        :ns-form "(ns my.ns)"
+                                        :token "::thing"))))
+        (let ((query (clara-explorer--prepare-query)))
+          (should query)
+          (should (eq (plist-get query :transport) 'bb))
+          (should-not (plist-get query :conn))
+          (should (equal (plist-get (plist-get query :input) :token) "::thing")))))))
+
+(ert-deftest source-root-dirs-offline-uses-the-origin-project-root ()
+  "E5 — the default root is the parent of the origin buffer's project root."
+  (let ((clara-explorer-source-roots nil))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'cider-current-repl) (lambda (&rest _) nil))
+                ((symbol-function 'clara-explorer--buffer-project-root)
+                 (lambda (&optional buffer)
+                   (when (eq buffer (current-buffer)) "/checkouts/a-repo/"))))
+        (let ((clara-explorer--origin-buffer (current-buffer)))
+          (should (equal (clara-explorer--source-root-dirs nil) '("/checkouts/"))))))))
 
 (provide 'clara-explorer-test)
 ;;; clara-explorer-test.el ends here

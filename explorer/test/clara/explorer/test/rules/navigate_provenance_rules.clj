@@ -1,5 +1,5 @@
 (ns clara.explorer.test.rules.navigate-provenance-rules
-  "Real rules whose analyzed rulebase backs `clara.explorer.server.navigate-test`.
+  "Real rules whose analyzed rulebase backs `clara.explorer.server.editor.navigate-test`.
 
    Every graph shape the provenance contract tests needs — direct edges, super/subtype bridges,
    insert-and-retract, path cycles, a chained diamond, leaf kinds, ordering, and a shared

@@ -27,24 +27,21 @@
              (= 3 (count arg-form)))
     {:resolved-types [(second arg-form)]}))
 
-(def ^:private session
-  (r/mk-session 'clara.explorer.test.rules.loan-doc-rules
-                'clara.explorer.test.rules.loan-app-rules))
-
-(def ^:private rule-source-analysis
-  (analyze/->rule-source-analysis {:session-or-rulebase session}))
-
-(def ^:private generated
-  (analyze/->annotations-from-rule-source-analysis
-   {:rule-source-analysis rule-source-analysis
-    :session-or-rulebase session
-    :fact-constructors [{:match-fn (->fact-sym-match-fn helpers->fact-sym)
-                         :type-resolver-fn ->fact-type-resolver}]}))
-
-(let [path "test-resources/clara/explorer/annotations/loan-doc-rules-annotations.edn"]
-  (ann.merge/write-layer! path
-                          (ann.merge/->layer {:id :clara.explorer.analyze/generated
-                                              :source {:generated-from "clara.explorer.test.rules.loan-doc-rules"}
-                                              :annotations generated}))
-  (println "wrote" path)
-  (println (with-out-str (pprint/pprint generated))))
+(defn -main
+  "Regenerate the checked-in loan-doc-rules annotation layer fixture."
+  [& _args]
+  (let [session (r/mk-session 'clara.explorer.test.rules.loan-doc-rules
+                              'clara.explorer.test.rules.loan-app-rules)
+        rule-source-analysis (analyze/->rule-source-analysis {:session-or-rulebase session})
+        generated (analyze/->annotations-from-rule-source-analysis
+                   {:rule-source-analysis rule-source-analysis
+                    :session-or-rulebase session
+                    :fact-constructors [{:match-fn (->fact-sym-match-fn helpers->fact-sym)
+                                         :type-resolver-fn ->fact-type-resolver}]})
+        path "test-resources/clara/explorer/annotations/loan-doc-rules-annotations.edn"]
+    (ann.merge/write-layer! path
+                            (ann.merge/->layer {:id :clara.explorer.analyze/generated
+                                                :source {:generated-from "clara.explorer.test.rules.loan-doc-rules"}
+                                                :annotations generated}))
+    (println "wrote" path)
+    (println (with-out-str (pprint/pprint generated)))))

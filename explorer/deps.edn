@@ -7,7 +7,7 @@
         metosin/muuntaja {:mvn/version "0.6.11"}
         ring/ring-jetty-adapter {:mvn/version "1.15.4"}
         org.clojure/tools.cli {:mvn/version "1.0.214"}
-        clj-kondo/clj-kondo {:mvn/version "2026.10.26"}
+        clj-kondo/clj-kondo {:mvn/version "2026.12.01"}
 
         ;; The EDN pretty-printer every persisted artifact goes through
         ;; (`clara.explorer.edn-io`), and the `:form-printer` the
@@ -19,7 +19,14 @@
         ;; tools.logging auto-detects SLF4J -> commons-logging -> log4j2 ->
         ;; log4j -> java.util.logging, so it never forces a backend onto a
         ;; host project's classpath (no binding collisions when embedded).
-        org.clojure/tools.logging {:mvn/version "1.3.1"}}
+        org.clojure/tools.logging {:mvn/version "1.3.1"}
+
+        ;; Concrete syntax tree behind `clara.explorer.server.editor.parse`: every token, discard,
+        ;; comment, and dispatch form stays in source order with position metadata, and nothing is
+        ;; evaluated or read through a value reader. Babashka bundles this library; the JVM must
+        ;; declare it directly rather than relying on clj-kondo's transitive copy. 1.3.59 is the
+        ;; floor: 1.1.49 was both slower and allocation-heavy on the 10K-line fixture.
+        rewrite-clj/rewrite-clj {:mvn/version "1.3.59"}}
 
  :aliases
  {:lint {:main-opts ["-m" "clj-kondo.main"]}
@@ -40,6 +47,13 @@
   ;;   clojure -X:sync-kondo-config clara.explorer.dev.kondo-config-sync/check   ; verify
   :sync-kondo-config {:extra-paths ["dev"]
                       :exec-fn clara.explorer.dev.kondo-config-sync/sync!}
+
+  ;; Compile every namespace under src/, test/, and dev/ with *warn-on-reflection* true.
+  ;;   clojure -X:dev:test:check-reflection
+  :check-reflection {:extra-deps {org.clojure/tools.namespace {:mvn/version "1.5.1"}}
+                     :exec-fn clara.explorer.dev.check-reflection/check!
+                     :exec-args {:dirs ["src" "test" "dev"]
+                                 :path-prefix "clara/explorer/"}}
 
   :demo-setup {:extra-paths ["dev" "test" "test-resources"]
                :extra-deps {ch.qos.logback/logback-classic {:mvn/version "1.6.2"}}

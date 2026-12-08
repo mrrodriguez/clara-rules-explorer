@@ -9,14 +9,24 @@
 
 ;;; Commentary:
 ;;
-;; Editor navigation over a live CIDER REPL running the Clara Rules Explorer
-;; server.  Point at a fact type in a defrule/defquery and jump to its producer
-;; (LHS) or consumer (RHS), using the dependency graph the server has already
-;; computed; or open an expandable producer/consumer provenance tree around it.
+;; Editor navigation over the Clara Rules Explorer analysis.  Point at a fact
+;; type in a defrule/defquery and jump to its producer (LHS) or consumer (RHS),
+;; using the dependency graph the server has already computed; or open an
+;; expandable producer/consumer provenance tree around it.
 ;;
-;; All semantics live in `clara.explorer.server.client/navigate` and
-;; `clara.explorer.server.client/fact-type-provenance` (Clojure); this file is
-;; structural navigation + transport + UX glue.  No machine-specific paths, home
+;; The graph comes from a CIDER REPL running the explorer server, or — with no
+;; REPL at all — from the artifacts those REPLs persisted, read by
+;; `editor-client.bb'.  `clara-explorer-transport' picks between them: `auto'
+;; uses the REPL when the connected session has an explorer system and the
+;; persisted artifacts otherwise, and either can be forced.  Offline, the raw
+;; token is sent with the buffer's own `ns' form, which the backend resolves
+;; against (`clara.explorer.server.editor.ns-form').
+;;
+;; All semantics live in `clara.explorer.server.editor.inspect`,
+;; `clara.explorer.server.editor.locate`,
+;; `clara.explorer.server.editor.client/navigate`, and
+;; `clara.explorer.server.editor.client/fact-type-provenance` (Clojure); this file is
+;; buffer/cursor adapter + transport + UX glue.  No machine-specific paths, home
 ;; directories, or ports are hard-coded anywhere.
 ;;
 ;; Spike workflow: open this file, M-x eval-buffer, then:
@@ -34,6 +44,11 @@
 
 (require 'cl-lib)
 (require 'xref)
+
+;; `clojure-mode' is a soft dependency: the default source root falls back to
+;; `clojure-project-dir' only when `project-current' has no answer, and the
+;; Tier-1 test tier only `provide's the feature name (so `require' cannot fail).
+(declare-function clojure-project-dir "clojure-mode" (&optional dir))
 
 (unless (or (featurep 'cider) (ignore-errors (require 'cider nil t)))
   (user-error "clara-explorer requires cider"))
@@ -138,27 +153,6 @@ navigation-time `buffer-file-name'.")
   (xref-push-marker-stack)
   (clara-explorer--log "push xref marker at %s:%d" (buffer-name) (point)))
 
-(defun clara-explorer--skip-ws ()
-  "Skip Clojure whitespace, commas and line comments at point.
-Skips spaces, tabs, carriage returns, newlines, commas and any `;' line
-comment to end of line, repeatedly until point stops moving.  Uses
-`forward-comment' when the buffer syntax table supports it
-\(clojure-mode) and falls back to a manual newline skip."
-  (let (moved)
-    (while (progn
-             (setq moved nil)
-             (when (/= 0 (skip-chars-forward " \t\r\n,"))
-               (setq moved t))
-             (when (eq (char-after) ?\;)
-               (if (ignore-errors (forward-comment 1))
-                   (setq moved t)
-                 (skip-chars-forward "^\n")
-                 (when (eq (char-after) ?\n)
-                   (forward-char 1))
-                 (setq moved t)))
-             moved))))
-
-
 ;; ---------------------------------------------------------------------------
 ;; EDN transport
 ;; ---------------------------------------------------------------------------
@@ -172,6 +166,28 @@ comment to end of line, repeatedly until point stops moving.  Uses
   "Look up KEY in a parseedn map (a hash-table)."
   (gethash key map))
 
+(defun clara-explorer--edn-string (value)
+  "Print string VALUE as an EDN string literal without using the Elisp printer.
+C0 controls are escaped explicitly, so `print-escape-control-characters' and
+`print-escape-nonascii' cannot change the wire format.  Non-ASCII characters
+remain literal UTF-8; text properties are discarded."
+  (let ((source (substring-no-properties value))
+        (index 0)
+        pieces)
+    (while (< index (length source))
+      (let ((character (aref source index)))
+        (push (cond
+               ((= character ?\\) "\\\\")
+               ((= character ?\") "\\\"")
+               ((= character 9) "\\t")
+               ((= character 10) "\\n")
+               ((= character 13) "\\r")
+               ((< character 32) (format "\\u%04x" character))
+               (t (char-to-string character)))
+              pieces))
+      (setq index (1+ index)))
+    (concat "\"" (apply #'concat (nreverse pieces)) "\"")))
+
 (defun clara-explorer--edn-value (x)
   "Print an elisp value X as an EDN literal string.
 A keyword-keyed plist prints as a nested map, and a vector prints element-wise,
@@ -182,7 +198,7 @@ are printed without their text properties: `prin1-to-string' would emit
   (cond
    ((null x) "nil")
    ((eq x t) "true")
-   ((stringp x) (prin1-to-string (substring-no-properties x)))
+   ((stringp x) (clara-explorer--edn-string x))
    ((symbolp x) (substring-no-properties (symbol-name x)))
    ((vectorp x) (concat "[" (mapconcat #'clara-explorer--edn-value x " ") "]"))
    ((keywordp (car-safe x)) (clara-explorer--edn-map x))
@@ -213,12 +229,18 @@ spell false as something else (e.g. the keyword `:false')."
            (cause (cl-find-if (lambda (l) (string-prefix-p "Caused by:" l)) lines)))
       (concat head (when cause (concat " | " cause))))))
 
-(defun clara-explorer--eval-edn (code conn)
+(defun clara-explorer--eval-edn (code conn &optional redact)
   "Eval Clojure CODE (a string) over CONN and parse the printed EDN result.
    On failure, logs the full nREPL stack trace (plus CODE) to the *Messages*
    buffer and signals a concise `user-error' with the exception class and
    root-cause message, so a navigation failure is never reduced to a bare
-   exception class."
+   exception class.
+
+   REDACT is for a source-bearing request: CODE holds a whole buffer, so neither
+   it nor the nREPL stack trace (which can quote the form) is logged or shown;
+   the error names the exception class only.  The operation's own failures are
+   values — `:invalid-cursor`, `:unreadable-source` — so this path is only for
+   a transport or shell bug."
   (let* ((resp (cider-nrepl-sync-request:eval code conn))
          (val  (nrepl-dict-get resp "value"))
          (ex   (nrepl-dict-get resp "ex"))
@@ -227,13 +249,15 @@ spell false as something else (e.g. the keyword `:false')."
     (cond
      (val (parseedn-read-str val))
      ((or ex err)
-      (when (and err (not (string-empty-p err)))
-        (message "clara-explorer nREPL error:\n%s\n--- code ---\n%s" err code))
-      (user-error "clara-explorer: %s%s"
-                  (or ex root "eval failed")
-                  (if-let* ((summary (clara-explorer--err-summary err)))
-                      (format " — %s" summary)
-                    "")))
+      (if redact
+          (user-error "clara-explorer: source request failed (%s)" (or ex root "eval failed"))
+        (when (and err (not (string-empty-p err)))
+          (message "clara-explorer nREPL error:\n%s\n--- code ---\n%s" err code))
+        (user-error "clara-explorer: %s%s"
+                    (or ex root "eval failed")
+                    (if-let* ((summary (clara-explorer--err-summary err)))
+                        (format " — %s" summary)
+                      ""))))
      (t nil))))
 
 ;; ---------------------------------------------------------------------------
@@ -242,13 +266,13 @@ spell false as something else (e.g. the keyword `:false')."
 
 (defconst clara-explorer--server-probe-code
   (concat "(try (some? ((requiring-resolve"
-          " 'clara.explorer.server.client/get-current-system)))"
+          " 'clara.explorer.server.editor.client/get-current-system)))"
           " (catch Throwable _ false))")
   "Form evaluating to `true' when the connected repl has an explorer system.")
 
 (defun clara-explorer--server-available-p (&optional conn)
   "Non-nil when the connected CIDER session has a running explorer system.
-Probes `clara.explorer.server.client/get-current-system' via
+Probes `clara.explorer.server.editor.client/get-current-system' via
 `requiring-resolve'; a repl without the explorer on its classpath (or no
 registered system) resolves to nil."
   (let ((conn (or conn (and (cider-connected-p)
@@ -349,468 +373,297 @@ out and returns the result."
   "Run `bb editor-client.bb SELECTION-EDN INPUT-EDN' and parse the EDN result."
   (clara-explorer--bb-run (list selection-edn input-edn)))
 
+(defun clara-explorer--bb-run-stdin (args request-edn)
+  "Run `bb SCRIPT ARGS…' with REQUEST-EDN on a stdin pipe; parse its EDN.
+
+REQUEST-EDN is the whole source-bearing request, so it must never travel in
+ARGS: argv has OS limits and is visible in the process list.  A pipe — not
+`call-process-region', which writes its region to a temp file — keeps the
+buffer text off disk as well.  Signals `user-error' on a missing script or
+`bb', a non-zero exit, a timeout, or invalid EDN, and never echoes the request
+itself — only the subprocess's own stderr/stdout."
+  (let ((script (clara-explorer--bb-script)))
+    (unless (file-readable-p script)
+      (user-error "clara-explorer: editor-client.bb not found at %s" script))
+    (let ((output (generate-new-buffer " *clara-explorer-bb-stdout*"))
+          (errors (generate-new-buffer " *clara-explorer-bb-stderr*"))
+          process)
+      (unwind-protect
+          (let ((deadline (+ (float-time) 60)))
+            (setq process
+                  (condition-case err
+                      (make-process :name "clara-explorer-bb"
+                                    :command (cons "bb" (cons script args))
+                                    :connection-type 'pipe
+                                    :coding 'utf-8-unix
+                                    :noquery t
+                                    :buffer output
+                                    :stderr errors)
+                    (file-error (user-error "clara-explorer: bb not found (%s)"
+                                            (error-message-string err)))))
+            (process-send-string process request-edn)
+            (process-send-eof process)
+            (while (and (process-live-p process) (< (float-time) deadline))
+              (accept-process-output process 0.1))
+            (when (process-live-p process)
+              (user-error "clara-explorer: bb source request timed out"))
+            (let ((status (process-exit-status process)))
+              (unless (eql status 0)
+                (user-error "clara-explorer: bb failed (exit %s): %s"
+                            status
+                            (string-trim
+                             (concat (with-current-buffer errors (buffer-string))
+                                     (with-current-buffer output (buffer-string))))))
+              (with-current-buffer output
+                (condition-case err
+                    (parseedn-read-str (buffer-string))
+                  (error (user-error "clara-explorer: bb returned invalid EDN: %s"
+                                     (error-message-string err)))))))
+        (when (and process (process-live-p process))
+          (delete-process process))
+        (kill-buffer output)
+        (kill-buffer errors)))))
+
+(defun clara-explorer--production-macros-edn ()
+  "The configured production-macro table as EDN `{\"name\" :kind …}'."
+  (concat "{"
+          (mapconcat (lambda (pair)
+                       (format "%s :%s"
+                               (clara-explorer--edn-value (car pair))
+                               (symbol-name (cdr pair))))
+                     clara-explorer-production-macros
+                     " ")
+          "}"))
+
+(defconst clara-explorer--nrepl-source-chunk-bytes 30000
+  "Largest UTF-8 byte size of one source literal sent over nREPL.
+
+The JVM class-file constant pool caps a modified-UTF-8 string at 65535 bytes
+and the compiler rejects a larger literal.  A 10K-line buffer is well past
+that, so the request source is a `(str …)' of bounded chunks.  30000 leaves
+room for the two ways modified UTF-8 grows: NUL doubles, and an astral
+character goes from 4 to 6 bytes.")
+
+(defun clara-explorer--source-chunks (source)
+  "Split SOURCE into character-aligned chunks within the nREPL literal limit.
+A chunk boundary never splits a character; each chunk's UTF-8 byte length is
+at most `clara-explorer--nrepl-source-chunk-bytes'."
+  (let ((total (length source))
+        (start 0)
+        chunks)
+    (while (< start total)
+      (let* ((limit clara-explorer--nrepl-source-chunk-bytes)
+             (end (min total (+ start limit)))
+             (chunk (substring source start end)))
+        (while (and (> (string-bytes chunk) limit) (> end (1+ start)))
+          (setq end (+ start
+                       (max 1 (floor (* (- end start) limit)
+                                     (string-bytes chunk)))))
+          (setq chunk (substring source start end)))
+        (push chunk chunks)
+        (setq start end)))
+    (nreverse chunks)))
+
+(defun clara-explorer--navigation-context-request (source line column)
+  "The EDN request for shared navigation-context over SOURCE at LINE/COLUMN.
+
+`source' is the whole current buffer text — unsaved edits included — and
+LINE/COLUMN are the contract's 1-based line and Unicode code-point column.
+The production-macro table is request data, read from
+`clara-explorer-production-macros'.  This is the bb transport's form: a
+single EDN map on stdin, where no compiler limit applies.  The nREPL form
+lives in `clara-explorer--navigation-context-code'."
+  (format "{:source %s :cursor {:line %d :column %d} :production-macros %s}"
+          (clara-explorer--edn-value source)
+          line column
+          (clara-explorer--production-macros-edn)))
+
+(defun clara-explorer--navigation-context-code (source line column)
+  "The Clojure form answering navigation-context over SOURCE at LINE/COLUMN.
+
+SOURCE is sent as `(str chunk …)' rather than one literal: a 10K-line buffer
+exceeds the JVM's 65535-byte class-file string-constant limit, and a single
+large literal fails to compile over nREPL."
+  (format (concat "((requiring-resolve "
+                  "'clara.explorer.server.editor.client/navigation-context) "
+                  "{:source (str %s) :cursor {:line %d :column %d} "
+                  ":production-macros %s})")
+          (mapconcat #'clara-explorer--edn-value
+                     (clara-explorer--source-chunks source)
+                     " ")
+          line column
+          (clara-explorer--production-macros-edn)))
+
+(defun clara-explorer--bb-navigation-context (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --navigation-context'."
+  (clara-explorer--bb-run-stdin '("--navigation-context") request-edn))
+
+(defun clara-explorer--navigation-context (source line column &optional transport conn)
+  "Answer navigation-context for the whole SOURCE at LINE/COLUMN on TRANSPORT.
+
+TRANSPORT is `bb' or `nrepl' (default: the effective transport).  The source
+is a whole buffer, so this function never logs it; the bb path sends it over
+stdin and the nREPL path sends it as bounded literals."
+  (if (eq (or transport (clara-explorer--effective-transport conn) 'bb) 'bb)
+      (clara-explorer--bb-navigation-context
+       (clara-explorer--navigation-context-request source line column))
+    (clara-explorer--eval-edn (clara-explorer--navigation-context-code source line column)
+                              conn t)))
+
+(defun clara-explorer--production-position-request (source production)
+  "The EDN request for shared production-position over SOURCE for PRODUCTION."
+  (format "{:source %s :production %s :production-macros %s}"
+          (clara-explorer--edn-value source)
+          (clara-explorer--edn-value production)
+          (clara-explorer--production-macros-edn)))
+
+(defun clara-explorer--production-position-code (source production)
+  "The Clojure form answering production-position over SOURCE for PRODUCTION.
+SOURCE is chunked with `clara-explorer--source-chunks' to stay below the JVM's
+65535-byte string-constant limit."
+  (format (concat "((requiring-resolve "
+                  "'clara.explorer.server.editor.client/production-position) "
+                  "{:source (str %s) :production %s "
+                  ":production-macros %s})")
+          (mapconcat #'clara-explorer--edn-value
+                     (clara-explorer--source-chunks source)
+                     " ")
+          (clara-explorer--edn-value production)
+          (clara-explorer--production-macros-edn)))
+
+(defun clara-explorer--bb-production-position (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --production-position'."
+  (clara-explorer--bb-run-stdin '("--production-position") request-edn))
+
+(defun clara-explorer--production-position (source production &optional transport conn)
+  "Answer production-position for PRODUCTION in SOURCE on TRANSPORT.
+
+TRANSPORT is `bb' or `nrepl' (default: the effective transport for CONN).
+Never logs SOURCE: bb sends it over stdin and nREPL sends it as bounded
+literals with redacted failure diagnostics."
+  (let* ((conn (or conn (and (not (eq transport 'bb))
+                             (fboundp 'cider-connected-p)
+                             (cider-connected-p)
+                             (ignore-errors (cider-current-repl 'infer 'ensure)))))
+         (effective (or transport (clara-explorer--effective-transport conn) 'bb)))
+    (if (eq effective 'bb)
+        (clara-explorer--bb-production-position
+         (clara-explorer--production-position-request source production))
+      (unless conn
+        (user-error "No CIDER REPL buffer for this session (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+      (clara-explorer--eval-edn
+       (clara-explorer--production-position-code source production)
+       conn t))))
+
+(defun clara-explorer--locate-production-request (roots ns production)
+  "The EDN request for shared source-root lookup across ROOTS for NS / PRODUCTION."
+  (let ((expanded (vconcat (mapcar #'expand-file-name roots)))
+        (skip (vconcat clara-explorer-source-roots-skip-directories)))
+    (format "{:roots %s :ns %s :production %s :production-macros %s :skip-directories %s}"
+            (clara-explorer--edn-value expanded)
+            (clara-explorer--edn-value ns)
+            (clara-explorer--edn-value production)
+            (clara-explorer--production-macros-edn)
+            (clara-explorer--edn-value skip))))
+
+(defun clara-explorer--locate-production-code (roots ns production)
+  "The Clojure form answering source-root lookup across ROOTS for NS / PRODUCTION."
+  (format (concat "((requiring-resolve "
+                  "'clara.explorer.server.editor.client/locate-production) %s)")
+          (clara-explorer--locate-production-request roots ns production)))
+
+(defun clara-explorer--bb-locate-production (request-edn)
+  "Answer REQUEST-EDN through `bb editor-client.bb --locate-production'."
+  (clara-explorer--bb-run-stdin '("--locate-production") request-edn))
+
+(defun clara-explorer--locate-production-in-roots (roots ns production &optional transport conn)
+  "Locate PRODUCTION of NS under ROOTS through the shared Clojure operation.
+TRANSPORT is `bb' or `nrepl' (default: the effective transport for CONN).
+Returns a hash table (`:file' with optional `:line'/`:column' or
+`:position-error', or `:error'), or nil when ROOTS is empty."
+  (when roots
+    (let* ((conn (or conn (and (not (eq transport 'bb))
+                               (fboundp 'cider-connected-p)
+                               (cider-connected-p)
+                               (ignore-errors (cider-current-repl 'infer 'ensure)))))
+           (effective (or transport (clara-explorer--effective-transport conn) 'bb)))
+      (if (eq effective 'bb)
+          (clara-explorer--bb-locate-production
+           (clara-explorer--locate-production-request roots ns production))
+        (unless conn
+          (user-error "No CIDER REPL buffer for this session (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+        (clara-explorer--eval-edn
+         (clara-explorer--locate-production-code roots ns production)
+         conn)))))
+
 ;; ---------------------------------------------------------------------------
-;; Structural navigation
+;; Cursor / buffer adapter for shared navigation-context
 ;; ---------------------------------------------------------------------------
 
-(defun clara-explorer--symbol-name (sym)
-  "The unqualified name portion of a symbol string like \"r/defrule\"."
-  (if (string-match "/\\([^/]*\\)$" sym)
-      (match-string 1 sym)
-    sym))
+(defun clara-explorer--cursor-position ()
+  "1-based (LINE . COLUMN) of point in the widened buffer.
+COLUMN counts Unicode code points (Emacs character positions), never visual
+columns or bytes, matching the shared navigation-context contract."
+  (save-restriction
+    (widen)
+    (cons (line-number-at-pos (point) t)
+          (1+ (- (point) (line-beginning-position))))))
 
-(defun clara-explorer--production-kind (head)
-  "`rule' or `query' when HEAD names a production macro, else nil.
-HEAD is a symbol string; its alias prefix is ignored.  The macros and their
-kinds come from `clara-explorer-production-macros'."
-  (and head
-       (cdr (assoc (clara-explorer--symbol-name head)
-                   clara-explorer-production-macros))))
+(defun clara-explorer--buffer-source ()
+  "The whole current buffer text, unsaved edits included, without properties."
+  (save-restriction
+    (widen)
+    (buffer-substring-no-properties (point-min) (point-max))))
 
-(defun clara-explorer--def-head-p (head)
-  "Non-nil when HEAD names a production macro (alias-prefix agnostic)."
-  (and (clara-explorer--production-kind head) t))
+(defun clara-explorer--goto-position (line column)
+  "Move point in the current buffer to 1-based LINE and code-point COLUMN.
+Widens only if the target position lies outside the active narrowing."
+  (let ((target (save-excursion
+                  (save-restriction
+                    (widen)
+                    (goto-char (point-min))
+                    (forward-line (1- line))
+                    (min (+ (line-beginning-position) (1- column))
+                         (line-end-position))))))
+    (when (or (< target (point-min)) (> target (point-max)))
+      (widen))
+    (goto-char target)))
 
-(defun clara-explorer--list-head (start)
-  "Return the head symbol (as a string) of the list starting at START, or nil."
-  (save-excursion
-    (goto-char start)
-    (when (looking-at-p "(")
-      (forward-char 1)
-      (clara-explorer--skip-ws)
-      (let ((head-start (point)))
-        (condition-case nil
-            (progn
-              (forward-sexp 1)
-              (buffer-substring-no-properties head-start (point)))
-          (error nil))))))
+(defun clara-explorer--navigation-context-error-message (err)
+  "Human message for a shared navigation-context `:error' code ERR."
+  (pcase err
+    (:invalid-cursor "clara-explorer: cursor position is outside the buffer")
+    (:unreadable-source "clara-explorer: buffer source could not be read")
+    (:navigation-context-failed "clara-explorer: navigation-context failed")
+    (_ (format "clara-explorer: navigation-context error (%s)" err))))
 
-(defun clara-explorer--skip-metadata ()
-  "Skip Clojure metadata forms at point (^ + form)."
-  (while (looking-at-p "\\^")
-    (forward-char 1)
-    (clara-explorer--skip-ws)
-    (condition-case nil
-        (forward-sexp 1)
-      (error (forward-char 1)))
-    (clara-explorer--skip-ws)))
+(defun clara-explorer--context (&optional transport conn)
+  "Gather navigation context at point through the shared Clojure operation.
+Returns a plist (:production STR-OR-NIL :kind :rule|:query|NIL
+                 :side :lhs|:rhs|NIL :caller-ns STR-OR-NIL
+                 :ns-form STR-OR-NIL :token STR-OR-NIL),
+or (:error KEYWORD) when the backend reports a navigation-context error.
 
-(defun clara-explorer--after-head-point (form-start)
-  "Point after the production name at FORM-START, skipping metadata and name."
-  (save-excursion
-    (goto-char form-start)
-    (down-list 1)
-    (forward-sexp 1)
-    (clara-explorer--skip-ws)
-    (clara-explorer--skip-metadata)
-    (condition-case nil (forward-sexp 1) (error nil))
-    (point)))
-
-(defun clara-explorer--docstring-bounds (form-start)
-  "Docstring bounds after production name at FORM-START, or nil."
-  (save-excursion
-    (goto-char (clara-explorer--after-head-point form-start))
-    (clara-explorer--skip-ws)
-    (when (eq (char-after) ?\")
-      (let ((beg (point)))
-        (forward-sexp 1)
-        (cons beg (point))))))
-
-(defun clara-explorer--docstring-token-at-point (form-start)
-  "Inner fact-type token when point is in docstring."
-  (let ((bounds (clara-explorer--docstring-bounds form-start)))
-    (when (and bounds (>= (point) (car bounds)) (<= (point) (cdr bounds)))
-      (let* ((str-beg (car bounds))
-             (str-end (cdr bounds))
-             (content-beg (1+ str-beg))
-             (content-end (1- str-end)))
-        (when (and (>= (point) content-beg) (<= (point) (1+ content-end)))
-          (let* ((inner (buffer-substring-no-properties content-beg content-end))
-                 (offset (- (point) content-beg))
-                 (len (length inner))
-                 (tok-chars "A-Za-z0-9._:/!?*+<>-"))
-            (when (and (> offset 0) (<= offset len)
-                       (or (= offset len)
-                           (not (string-match-p (format "[%s]" tok-chars)
-                                                (substring inner offset (1+ offset)))))
-                       (string-match-p (format "[%s]" tok-chars)
-                                       (substring inner (1- offset) offset)))
-              (setq offset (1- offset)))
-            (when (and (>= offset 0) (< offset len)
-                       (string-match-p (format "[%s]" tok-chars)
-                                       (substring inner offset (1+ offset))))
-              (let ((start offset) (end (1+ offset)))
-                (while (and (> start 0)
-                            (string-match-p (format "[%s]" tok-chars)
-                                            (substring inner (1- start) start)))
-                  (setq start (1- start)))
-                (while (and (< end len)
-                            (string-match-p (format "[%s]" tok-chars)
-                                            (substring inner end (1+ end))))
-                  (setq end (1+ end)))
-                (let ((tok (substring inner start end)))
-                  (when (and tok (not (string-empty-p tok))
-                             (or (string-match-p "[:/.]" tok)
-                                 (let ((case-fold-search nil))
-                                   (string-match-p "^[A-Z]" tok))
-                                 (string-match-p "->" tok)))
-                    tok))))))))))
-
-(defun clara-explorer--enclosing-production ()
-  "Return (NAME KIND FORM-START) of the enclosing defrule/defquery form, or nil.
-   NAME is the unqualified production name, KIND is `rule' or `query', and
-   FORM-START is the buffer position of the opening paren."
-  (save-excursion
-    (let ((ppss (syntax-ppss)))
-      (when (nth 3 ppss)
-        (goto-char (nth 8 ppss))))
-    (catch 'found
-      (condition-case nil
-          (while t
-            (backward-up-list)
-            (let ((start (point)))
-              (when (looking-at-p "(")
-                (let ((head (clara-explorer--list-head start)))
-                  (when (clara-explorer--def-head-p head)
-                    (goto-char start)
-                    (forward-char 1)
-                    (clara-explorer--skip-ws)
-                    (forward-sexp 1)          ; skip the head
-                    (clara-explorer--skip-ws)
-                    (clara-explorer--skip-metadata)
-                    (let ((name-start (point)))
-                      (condition-case nil
-                          (forward-sexp 1)
-                        (error (throw 'found nil)))
-                      (throw 'found
-                             (list (buffer-substring-no-properties name-start (point))
-                                   (clara-explorer--production-kind head)
-                                   start))))))))
-        (error nil)))))
-
-(defun clara-explorer--top-level-=> (form-start)
-  "Buffer position of the top-level => in the form at FORM-START, or nil."
-  (save-excursion
-    (goto-char form-start)
-    (let ((end (save-excursion (forward-list 1) (point))))
-      (down-list 1)
-      (let (found)
-        (while (and (not found) (< (point) end))
-          (condition-case nil
-              (forward-sexp 1)
-            (error (goto-char end)))
-          (clara-explorer--skip-ws)
-          (when (and (< (point) end)
-                     (looking-at-p "=>"))
-            (setq found (point))))
-        found))))
-
-(defun clara-explorer--side-at-point (form-start)
-  "Return :lhs or :rhs for FORM-START. Props vectors are :rhs."
-  (if (clara-explorer--props-type-at-point form-start)
-      :rhs
-    (let ((=>-pos (clara-explorer--top-level-=> form-start)))
-      (cond
-       ((and =>-pos (< (point) =>-pos)) :lhs)
-       (=>-pos :rhs)
-       (t :lhs)))))
-
-(defun clara-explorer--string-at-point ()
-  "String literal at point."
-  (save-excursion
-    (let* ((ppss (syntax-ppss))
-           (in-str (nth 3 ppss))
-           (start (nth 8 ppss)))
-      (cond
-       (in-str
-        (goto-char start)
-        (forward-sexp 1)
-        (buffer-substring-no-properties start (point)))
-       ((eq (char-after) ?\")
-        (let ((beg (point)))
-          (forward-sexp 1)
-          (buffer-substring-no-properties beg (point))))
-       (t nil)))))
-
-(defconst clara-explorer--logical-operator-rx
-  (rx bos ":" (or "and" "or" "not" "exists") eos)
-  "Regexp matching exactly `:and', `:or', `:not' or `:exists'.")
-
-(defconst clara-explorer--fact-vector-prefix-rx
-  (rx bos "[" (* (any " \t\n")) ":")
-  "Regexp matching a vector that starts with a keyword.")
-
-(defconst clara-explorer--logical-wrapper-vector-rx
-  (rx bos "[" (* (any " \t\n")) ":" (or "and" "or" "not" "exists") word-boundary)
-  "Regexp matching a vector whose first element is a logical wrapper.")
-
-(defconst clara-explorer--fact-forbidden-chars-rx
-  (rx (any "()?"))
-  "Chars that disqualify a vector from being a plain fact vector.")
-
-(defun clara-explorer--skip-fact-binding ()
-  "Skip a leading `?var <-` binding at point, if present.
-Assumes point is just inside the condition vector after `down-list`."
-  (when (and (eq (char-after) ?\?)
-             (save-excursion
-               (forward-sexp 1)
-               (clara-explorer--skip-ws)
-               (looking-at-p "<-")))
-    (forward-sexp 1)
-    (clara-explorer--skip-ws)
-    (forward-sexp 1)
-    (clara-explorer--skip-ws)))
-
-(defun clara-explorer--accumulator-type-bounds ()
-  "Return TYPE bounds for an accumulator condition at point, or nil.
-Point must be at the start of the accumulator expression, which may be
-either a parenthesized form `(<accum> ...)` — e.g. `(acc/all)` or
-`(my-sort-by-acc :x)` — or a bare symbol referencing a predefined
-accumulator, e.g. `my-shared-accum`.  In either case the expression is
-followed by `:from [TYPE ...]`; on success return `(TYPE-BEG . TYPE-END)`
-for the first element inside the `:from` vector, otherwise return nil
-without moving point."
-  ;; Use `save-excursion` so failure leaves point unchanged for the
-  ;; caller’s fallback (plain fact-type) branch in
-  ;; `clara-explorer--type-bounds-in-condition`.
-  (let ((bounds
-         (save-excursion
-           (when (not (eobp))
-             (ignore-errors
-               (let ((start (point)))
-                 (forward-sexp 1)
-                 (when (> (point) start)
-                   (clara-explorer--skip-ws)
-                   (when (looking-at-p ":from")
-                     (forward-sexp 1)
-                     (clara-explorer--skip-ws)
-                     (when (eq (char-after) ?\[)
-                       (down-list 1)
-                       (clara-explorer--skip-ws)
-                       (let ((type-beg (point)))
-                         (forward-sexp 1)
-                         (cons type-beg (point))))))))))))
-    bounds))
-
-(defun clara-explorer--logical-operator-p (kw)
-  "Non-nil when KW is exactly `:and', `:or', `:not' or `:exists'."
-  (string-match-p clara-explorer--logical-operator-rx kw))
-
-(defun clara-explorer--wrapper-inner-type-bounds (beg orig)
-  "For wrapper vector at BEG, return fact-type bounds of inner containing ORIG.
-BEG must be a vector whose first element is a logical operator
-\(`:and'/`:or'/`:not'/`:exists').  Recurses for nested wrappers.  When ORIG
-sits on the wrapper head or its opening bracket — before the first child
-condition — the first child's type bounds are returned: the user is pointing at
-the condition, not at an operator."
-  (let ((wrapper-end (save-excursion
-                       (goto-char beg)
-                       (forward-sexp 1)
-                       (point))))
-    (clara-explorer--skip-ws)
-    (catch 'found
-      (while (< (point) wrapper-end)
-        (clara-explorer--skip-ws)
-        (when (>= (point) wrapper-end)
-          (throw 'found nil))
-        (cond
-         ((eq (char-after) ?\[)
-          (let ((inner-beg (point))
-                (inner-end (save-excursion (forward-sexp 1) (point))))
-            (cond
-             ((and (>= orig inner-beg) (<= orig inner-end))
-              (throw 'found (clara-explorer--type-bounds-in-condition-at-point inner-beg orig)))
-             ((< orig inner-beg)
-              (throw 'found (clara-explorer--type-bounds-in-condition-at-point inner-beg inner-beg)))
-             (t (goto-char inner-end)))))
-         ((eq (char-after) ?\()
-          (forward-sexp 1))
-         (t
-          (forward-sexp 1)))
-        (clara-explorer--skip-ws))
-      nil)))
-
-(defun clara-explorer--type-bounds-in-condition (beg)
-  "For condition vector at BEG return (BEG . END) of its fact-type."
-  (save-excursion
-    (goto-char beg)
-    (condition-case nil
-        (progn
-          (down-list 1)
-          (clara-explorer--skip-ws)
-          (clara-explorer--skip-fact-binding)
-          (or (clara-explorer--accumulator-type-bounds)
-              (if (looking-at-p ":[a-z]")
-                  (let ((kw-start (point)))
-                    (forward-sexp 1)
-                    (let ((kw (buffer-substring-no-properties kw-start (point))))
-                      (if (clara-explorer--logical-operator-p kw)
-                          nil
-                        (cons kw-start (point)))))
-                (let ((type-beg (point)))
-                  (forward-sexp 1)
-                  (cons type-beg (point))))))
-      (error nil))))
-
-(defun clara-explorer--type-bounds-in-condition-at-point (beg orig)
-  "Like `clara-explorer--type-bounds-in-condition' but ORIG-aware.
-Handles `:not', `:exists', `:and', `:or' wrappers by recursing to the
-inner condition that contains ORIG.  Returns (BEG . END) of the
-fact-type or nil."
-  (save-excursion
-    (goto-char beg)
-    (condition-case nil
-        (progn
-          (down-list 1)
-          (clara-explorer--skip-ws)
-          (clara-explorer--skip-fact-binding)
-          (or (clara-explorer--accumulator-type-bounds)
-              (if (looking-at-p ":[a-z]")
-                  (let ((kw-start (point)))
-                    (forward-sexp 1)
-                    (let ((kw (buffer-substring-no-properties kw-start (point))))
-                      (if (clara-explorer--logical-operator-p kw)
-                          (clara-explorer--wrapper-inner-type-bounds beg orig)
-                        (cons kw-start (point)))))
-                (let ((type-beg (point)))
-                  (forward-sexp 1)
-                  (cons type-beg (point))))))
-      (error nil))))
-
-(defun clara-explorer--lhs-type-at-point (form-start)
-  (save-excursion
-    (let* ((orig (point))
-           (=>-pos (clara-explorer--top-level-=> form-start))
-           (lhs-end (or =>-pos (point-max)))
-           (found nil))
-      (goto-char (clara-explorer--after-head-point form-start))
-      (clara-explorer--skip-ws)
-      (when (eq (char-after) ?\")
-        (forward-sexp 1)
-        (clara-explorer--skip-ws))
-      (when (eq (char-after) ?\{)
-        (forward-sexp 1)
-        (clara-explorer--skip-ws))
-      (clara-explorer--skip-ws)
-      (while (and (not found) (< (point) lhs-end))
-        (clara-explorer--skip-ws)
-        (when (>= (point) lhs-end) (error "end"))
-        (let ((cond-beg (point))
-              (cond-end (save-excursion (forward-sexp 1) (point))))
-          (when (and (eq (char-after cond-beg) ?\[)
-                     (>= orig cond-beg) (<= orig cond-end))
-            (let ((bounds (clara-explorer--type-bounds-in-condition-at-point cond-beg orig)))
-              (when bounds
-                (setq found (buffer-substring-no-properties (car bounds) (cdr bounds))))))
-          (goto-char cond-end)
-          (clara-explorer--skip-ws))
-        )
-      found)))
-
-
-(defun clara-explorer--props-type-at-point (form-start)
-  "If point in props insert/retract vector, return element at point."
-  (clara-explorer--log "props check at %d form-start %d" (point) form-start)
-  (save-excursion
-    (let ((orig (point)) found)
-      (goto-char (clara-explorer--after-head-point form-start))
-      (clara-explorer--skip-ws)
-      (when (eq (char-after) ?\")
-        (forward-sexp 1)
-        (clara-explorer--skip-ws))
-      (clara-explorer--log "props after name char %c at %d" (char-after (point)) (point))
-      (when (eq (char-after) ?\{)
-        (let ((map-beg (point))
-              (map-end (save-excursion (forward-sexp 1) (point))))
-          (when (and (>= orig map-beg) (<= orig map-end))
-            (goto-char map-beg)
-            (down-list 1)
-            (while (and (not found) (< (point) map-end))
-              (clara-explorer--skip-ws)
-              (when (< (point) map-end)
-                (let ((k-beg (point)))
-                  (forward-sexp 1)
-                  (let ((k-str (buffer-substring-no-properties k-beg (point))))
-                    (clara-explorer--skip-ws)
-                    (let ((v-beg (point))
-                          (v-end (save-excursion (forward-sexp 1) (point))))
-                      (when (and (member k-str '(":clara-rules/insert-types" ":clara-rules/retract-types"
-                                                 ":insert-types" ":retract-types"))
-                                 (eq (char-after v-beg) ?\[)
-                                 (>= orig v-beg) (<= orig v-end))
-                        (goto-char v-beg)
-                        (down-list 1)
-                        (while (and (not found) (< (point) v-end))
-                          (clara-explorer--skip-ws)
-                          (when (< (point) v-end)
-                            (let ((e-beg (point))
-                                  (e-end (save-excursion (forward-sexp 1) (point))))
-                              (when (and (>= orig e-beg) (<= orig e-end))
-                                (setq found (cons e-beg e-end)))
-                              (goto-char e-end)
-                              (clara-explorer--skip-ws)))))
-                      (goto-char v-end)
-                      (clara-explorer--skip-ws)))))))))
-      (when found
-        (buffer-substring-no-properties (car found) (cdr found))))))
-
-(defun clara-explorer--vector-fact-at-point ()
-  "Innermost vector fact-type at point, or nil.
-Returns the `[...]` text when point is inside a keyword-led tuple vector such
-as `[:loan/status \"verified\"]` or `[:my-thing]` / `[:my-thing :qual]`.
-Used for RHS and global cases where LHS-structure is not applicable."
-  (save-excursion
-    (let* ((orig (point))
-           (ppss (syntax-ppss))
-           (in-str (nth 3 ppss))
-           (probe (if in-str (nth 8 ppss) orig))
-           found)
-      (goto-char probe)
-      (condition-case nil
-          (let ((open (nth 1 (syntax-ppss))))
-            (when (and open (eq (char-after open) ?\[))
-              (goto-char open)
-              (let ((beg open)
-                    (end (save-excursion (forward-sexp 1) (point))))
-                (when (and (>= orig beg) (<= orig end))
-                  (let ((s (buffer-substring-no-properties beg end)))
-                    (when (and (string-match-p clara-explorer--fact-vector-prefix-rx s)
-                               (not (string-match-p clara-explorer--logical-wrapper-vector-rx s))
-                               (not (string-match-p clara-explorer--fact-forbidden-chars-rx s))
-                               (not (string-match-p "=" s)))
-                      (setq found s)))))))
-        (error nil))
-      found)))
-
-(defun clara-explorer--token-at-point (&optional form-start side)
-  "Fact-type token at point."
-  (cond
-   ((and form-start (clara-explorer--docstring-token-at-point form-start)))
-   ((and form-start (clara-explorer--props-type-at-point form-start)))
-   ((and form-start (eq side :lhs) (clara-explorer--lhs-type-at-point form-start)))
-   ((clara-explorer--vector-fact-at-point))
-   ((clara-explorer--string-at-point))
-   (t (let ((tok (cider-symbol-at-point 'look-back)))
-        (when tok (substring-no-properties tok))))))
-
-(defun clara-explorer--context ()
-  "Gather navigation context at point.
-   Returns a plist (:production FQ-OR-NIL :kind RULE|QUERY|NIL :side LHS|RHS|NIL
-                    :caller-ns \"...\" :token \"...\")."
-  (let* ((enclosing (clara-explorer--enclosing-production))
-         (name (nth 0 enclosing))
-         (kind (nth 1 enclosing))
-         (form-start (nth 2 enclosing))
-         (caller-ns (when (cider-connected-p)
-                      (let ((ns (cider-current-ns)))
-                        (when ns
-                          (substring-no-properties ns)))))
-         (production (and name caller-ns
-                          (substring-no-properties (format "%s/%s" caller-ns name))))
-         (side (and form-start (clara-explorer--side-at-point form-start)))
-         (token (clara-explorer--token-at-point form-start side)))
-    (list :production production :kind kind :side side
-          :caller-ns caller-ns :token token)))
+The whole current buffer (unsaved edits included) and point's 1-based line and
+Unicode code-point column are sent on TRANSPORT (`bb' or `nrepl', default: the
+effective transport).  `:caller-ns' and `:ns-form' come from the buffer's own
+`ns' form even when a REPL is connected."
+  (let* ((source (clara-explorer--buffer-source))
+         (cursor (clara-explorer--cursor-position))
+         (resp (clara-explorer--navigation-context source (car cursor) (cdr cursor)
+                                               transport conn)))
+    (cond
+     ((not (hash-table-p resp))
+      (list :error :navigation-context-failed))
+     ((clara-explorer--edn-get :error resp)
+      (list :error (clara-explorer--edn-get :error resp)))
+     (t
+      (list :production (clara-explorer--edn-get :production resp)
+            :kind (clara-explorer--edn-get :kind resp)
+            :side (clara-explorer--edn-get :side resp)
+            :caller-ns (clara-explorer--edn-get :caller-ns resp)
+            :ns-form (clara-explorer--edn-get :ns-form resp)
+            :token (clara-explorer--edn-get :token resp))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Remote navigation
@@ -822,52 +675,12 @@ Used for RHS and global cases where LHS-structure is not applicable."
    than a silent default.  Uses `requiring-resolve' so the namespace is loaded
    at runtime rather than resolved at compile time (which would fail if the
    namespace is not yet loaded in the REPL)."
-  (format "((requiring-resolve 'clara.explorer.server.client/%s) %s)"
+  (format "((requiring-resolve 'clara.explorer.server.editor.client/%s) %s)"
           (pcase op
             ('navigate "navigate")
             ('fact-type-provenance "fact-type-provenance")
             (_ (error "clara-explorer: unknown operation %S" op)))
           input-edn))
-
-(defun clara-explorer--resolve-template-file ()
-  "Absolute path of the canonical resolve-form template shipped beside this
-file (a symlink to the `clara.explorer.server.tokens` canonical text)."
-  (unless clara-explorer--directory
-    (error "clara-explorer: cannot locate resolve template (eval'd from a non-file buffer?)"))
-  (expand-file-name "editor-resolve-form.clj" clara-explorer--directory))
-
-(defun clara-explorer--load-resolve-template ()
-  "Read the canonical resolve-form template text."
-  (let ((file (clara-explorer--resolve-template-file)))
-    (unless (file-readable-p file)
-      (error "clara-explorer: resolve template not found at %s" file))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (buffer-string))))
-
-(defconst clara-explorer--resolve-form-template
-  (clara-explorer--load-resolve-template)
-  "Canonical resolve-form template. Same two `%s` slots: caller-ns, token.")
-
-(defun clara-explorer--resolve-form (caller-ns token)
-  "Build the self-contained resolve form for CALLER-NS and TOKEN."
-  (format clara-explorer--resolve-form-template
-          (clara-explorer--edn-value (or caller-ns ""))
-          (clara-explorer--edn-value token)))
-
-(defun clara-explorer--resolve-token (token caller-ns conn)
-  "Resolve TOKEN to fully-qualified form via a sync eval over CONN.
-   Returns the fq string, or nil when unresolvable/unreadable — the caller
-   falls back to the raw token."
-  (when token
-    (let* ((code (clara-explorer--resolve-form caller-ns token))
-           (resp (cider-nrepl-sync-request:eval code conn))
-           (val (and resp (nrepl-dict-get resp "value"))))
-      (when (stringp val)
-        (condition-case nil
-            (let ((parsed (parseedn-read-str val)))
-              (when (stringp parsed) parsed))
-          (error nil))))))
 
 (defun clara-explorer--direction-word (direction)
   "Human word for a NavigateResult direction keyword."
@@ -890,43 +703,6 @@ file (a symlink to the `clara.explorer.server.tokens` canonical text)."
   (if (string-match "/\\([^/]*\\)$" fq-name)
       (match-string 1 fq-name)
     fq-name))
-
-(defun clara-explorer--fallback-head-regexp ()
-  "Regexp for \"(alias/defrule\" up to the head, without the production name.
-The heads are the names in `clara-explorer-production-macros', read on each
-call so a customization applies without reloading.  The head must be one of
-those names exactly, after an optional alias (`r/', `clara.rules/'), so the
-list replaces the defaults rather than matching any head that ends in a listed
-name, and it agrees with `clara-explorer--production-kind'.  A form nested in a
-`let' or `do' matches too: the search is not limited to top-level forms."
-  (rx-to-string
-   `(seq "("
-         (? (* (not (any " \t\n()/"))) "/")
-         (or ,@(mapcar #'car clara-explorer-production-macros)))
-   t))
-
-(defconst clara-explorer--symbol-chars
-  "A-Za-z0-9._:/!?*+<>-"
-  "Clojure symbol characters, matching `token.lua`'s SYMBOL_CHARS.")
-
-(defun clara-explorer--symbol-boundary-rx ()
-  "A shy group closing a Clojure symbol: non-symbol char or end of line."
-  (concat "\\(?:[^" clara-explorer--symbol-chars "]\\|$\\)"))
-
-(defun clara-explorer--fallback-regexp (rule-name)
-  "Fallback search: (<production macro> … RULE-NAME, whole-symbol-bounded.
-The macros come from `clara-explorer-production-macros'."
-  (concat (clara-explorer--fallback-head-regexp)
-          (rx (* (seq (+ (any " \t\n")) "^" (+ (not (any " \t\n")))))
-              (+ (any " \t\n")))
-          (regexp-quote rule-name)
-          (clara-explorer--symbol-boundary-rx)))
-
-(defun clara-explorer--whole-symbol-regexp (rule-name)
-  "Regexp matching RULE-NAME as a whole Clojure symbol anywhere in a buffer."
-  (concat "\\(?:[^" clara-explorer--symbol-chars "]\\|^\\)"
-          (regexp-quote rule-name)
-          (clara-explorer--symbol-boundary-rx)))
 
 (defun clara-explorer--buffer-visits-ns-p (ns &optional buffer)
   "True when BUFFER (default: the current buffer) is the source buffer of NS.
@@ -997,75 +773,78 @@ classpath resource is the fallback, for a namespace that is not loaded."
                            (cider-sync-request:ns-path ns t) ns)))
         (list :buffer buffer))))
 
-(defun clara-explorer--ns->relative-path (ns)
-  "NS's source path relative to a source directory, without an extension.
-Dots become directory separators and dashes underscores, as Clojure munges a
-namespace into a resource name."
-  (string-replace "-" "_" (string-replace "." "/" ns)))
+(defvar clara-explorer--origin-buffer nil
+  "The source buffer the running command was invoked from, or nil.
+Bound while a command handles its result, so the default source root has a
+project root when no REPL is connected (`clara-explorer--source-root-dirs').")
+
+(defvar clara-explorer--active-transport nil
+  "The transport resolved for the running command (`bb' or `nrepl'), or nil.
+Bound while a command handles its result so target positioning reuses the
+already-resolved transport instead of probing again.")
+
+(defun clara-explorer--buffer-project-root (&optional buffer)
+  "The project root of BUFFER (default: the current buffer), or nil.
+`project-current' first, then `clojure-project-dir' — the pair Neovim's
+`vim.fs.root' fallback approximates."
+  (with-current-buffer (or buffer (current-buffer))
+    (or (when-let* ((project (ignore-errors (project-current))))
+          (ignore-errors (project-root project)))
+        (ignore-errors (clojure-project-dir)))))
+
+(defun clara-explorer--project-dir (repl)
+  "The project directory source-root resolution starts from.
+REPL's `nrepl-project-dir' first; with no live REPL, the project root of
+`clara-explorer--origin-buffer', else of the current buffer."
+  (let ((repl (if (buffer-live-p repl) repl (ignore-errors (cider-current-repl)))))
+    (or (and (buffer-live-p repl)
+             (ignore-errors (buffer-local-value 'nrepl-project-dir repl)))
+        (clara-explorer--buffer-project-root
+         (or clara-explorer--origin-buffer (current-buffer))))))
 
 (defun clara-explorer--source-root-dirs (repl)
   "The directories `clara-explorer-source-roots' names, resolving its default.
-The default is the parent of REPL's project directory; with no live REPL, the
-current buffer's session supplies the REPL."
+The default is the parent of `clara-explorer--project-dir's directory, so it is
+the REPL's project when connected and the origin buffer's when not."
   (or clara-explorer-source-roots
-      (when-let* ((repl (if (buffer-live-p repl) repl (ignore-errors (cider-current-repl))))
-                  (project-dir (ignore-errors (buffer-local-value 'nrepl-project-dir repl))))
+      (when-let* ((project-dir (clara-explorer--project-dir repl)))
         (list (file-name-directory (directory-file-name project-dir))))))
 
-(defun clara-explorer--source-root-descend-p (dir)
-  "Non-nil when the source-roots search should walk into DIR.
-Dot-directories, names in `clara-explorer-source-roots-skip-directories', and
-unreadable directories are skipped."
-  (let ((name (file-name-nondirectory (directory-file-name dir))))
-    (and (not (string-prefix-p "." name))
-         (not (member name clara-explorer-source-roots-skip-directories))
-         (file-accessible-directory-p dir))))
+(defun clara-explorer--source-root-location (name ns repl &optional transport)
+  "Locate production NAME of NS under `clara-explorer-source-roots', or nil.
+Delegates directory walking, `ns'-form validation, and opening-form positioning
+to the shared Clojure `locate-production' operation so rejected candidates are
+never opened as buffers.  If an already-open modified buffer visits the located
+file, returns (:buffer BUF) so live unsaved text is searched instead."
+  (when-let* ((roots (clara-explorer--source-root-dirs repl))
+              (resp (ignore-errors
+                      (clara-explorer--locate-production-in-roots
+                       roots ns name (or transport clara-explorer--active-transport) repl)))
+              ((hash-table-p resp))
+              (file (clara-explorer--edn-get :file resp)))
+    (clara-explorer--log "source roots: %S -> %S" roots file)
+    (let ((existing (find-buffer-visiting file))
+          (line (clara-explorer--edn-get :line resp))
+          (column (clara-explorer--edn-get :column resp))
+          (pos-err (clara-explorer--edn-get :position-error resp)))
+      (cond
+       ((and existing (buffer-modified-p existing))
+        (list :buffer existing))
+       ((and (natnump line) (natnump column))
+        (list :file file :line line :column column))
+       (pos-err
+        (list :file file :position-error pos-err))
+       (t
+        (list :file file))))))
 
-(defun clara-explorer--source-root-files (root rel)
-  "Files at any depth under ROOT whose path ends in REL.clj or REL.cljc.
-Shallower files come first, so a checkout's source sorts ahead of a deeper copy
-of it; ties keep the walk's order."
-  (let ((name-regexp (rx-to-string
-                      `(seq bos ,(file-name-nondirectory rel) ".clj" (? "c") eos)
-                      t))
-        (suffix-regexp (rx-to-string `(seq "/" ,rel ".clj" (? "c") eos) t)))
-    (when (file-accessible-directory-p root)
-      (sort (seq-filter (lambda (file) (string-match-p suffix-regexp file))
-                        (directory-files-recursively
-                         root name-regexp nil #'clara-explorer--source-root-descend-p))
-            (lambda (a b) (< (cl-count ?/ a) (cl-count ?/ b)))))))
-
-(defun clara-explorer--source-root-candidates (ns roots)
-  "Files under ROOTS that could hold NS: ROOTS in order, shallowest first in each.
-The walk has no depth limit, so a root can be one checkout or a directory of
-them, and a ruleset nested a few directories into a repo is still found."
-  (let ((rel (clara-explorer--ns->relative-path ns)))
-    (cl-loop for root in roots
-             append (clara-explorer--source-root-files (expand-file-name root) rel))))
-
-(defun clara-explorer--source-root-buffer (ns repl)
-  "A buffer visiting NS's source file under the source roots, or nil.
-REPL resolves the default root (see `clara-explorer-source-roots').  A candidate
-is accepted only when its `ns' form names NS; one opened just to be rejected is
-killed again, so a miss leaves no stray buffers."
-  (let* ((roots (clara-explorer--source-root-dirs repl))
-         (candidates (clara-explorer--source-root-candidates ns roots)))
-    (clara-explorer--log "source roots: %S -> %S" roots candidates)
-    (cl-loop for file in candidates
-             for existing = (find-buffer-visiting file)
-             for buffer = (or existing (find-file-noselect file))
-             if (clara-explorer--buffer-visits-ns-p ns buffer)
-             return buffer
-             else do (unless existing (kill-buffer buffer)))))
-
-(defun clara-explorer--locate-production (name ns repl)
+(defun clara-explorer--locate-production (name ns repl &optional transport)
   "Find production NAME of NS without displaying or selecting anything.
 REPL is the CIDER REPL buffer to ask (see `clara-explorer--call-with-repl').
-Returns (:buffer B :line N), (:buffer B) when B must be searched, (:error
-MESSAGE) when the REPL failed and nothing else found NS, or nil.  When the REPL
-cannot answer, an open buffer visiting NS is used, and then NS's file under
-`clara-explorer-source-roots', so a namespace from another repo is reachable
-without loading it."
+Returns (:buffer B ...), (:file F :line L :column C), (:file F :position-error
+E), (:error MESSAGE) when the REPL failed and nothing else found NS, or nil.
+When the REPL cannot answer, an open buffer visiting NS is used, and then NS's
+file under `clara-explorer-source-roots', so a namespace from another repo is
+reachable without loading it."
   (let* ((repl-error nil)
          (location (condition-case err
                        (clara-explorer--call-with-repl
@@ -1079,58 +858,53 @@ without loading it."
     (or location
         (when-let* ((buffer (clara-explorer--ns-source-buffer ns)))
           (list :buffer buffer))
-        (when-let* ((buffer (clara-explorer--source-root-buffer ns repl)))
-          (list :buffer buffer))
+        (clara-explorer--source-root-location name ns repl transport)
         (and repl-error (list :error repl-error)))))
 
-(defun clara-explorer--search-production-form (ns rule-name)
-  "Search the current buffer — NS's source — for RULE-NAME and go to it.
-Returns non-nil when found; on a miss point goes back to where it was, so a
-failed jump leaves the buffer as it found it."
-  (let ((start (point)))
-    (goto-char (point-min))
-    (let ((found (or (re-search-forward
-                      (clara-explorer--fallback-regexp rule-name)
-                      nil t)
-                     ;; fallback for ^{:map} metadata or other forms
-                     (re-search-forward
-                      (clara-explorer--whole-symbol-regexp rule-name)
-                      nil t))))
-      (clara-explorer--log "fallback: search %S in %s -> %s at %d"
-                           rule-name ns (if found "found" "NOT-FOUND") (point))
-      (if found
-          t
-        (goto-char start)
-        (message "clara-explorer: %s not found in %s" rule-name ns)
-        nil))))
+(defun clara-explorer--find-buffer-position (buffer name &optional transport repl)
+  "Find production NAME's opening position in BUFFER's current text.
+Returns (:line L :column C) on success, or (:error CODE-OR-MSG) on failure."
+  (let ((source (with-current-buffer buffer (clara-explorer--buffer-source))))
+    (condition-case err
+        (let ((resp (clara-explorer--production-position source name transport repl)))
+          (cond
+           ((not (hash-table-p resp))
+            (list :error :production-position-failed))
+           ((clara-explorer--edn-get :error resp)
+            (list :error (clara-explorer--edn-get :error resp)))
+           ((and (natnump (clara-explorer--edn-get :line resp))
+                 (natnump (clara-explorer--edn-get :column resp)))
+            (list :line (clara-explorer--edn-get :line resp)
+                  :column (clara-explorer--edn-get :column resp)))
+           (t
+            (list :error :production-position-failed))))
+      (error
+       (list :error (error-message-string err))))))
 
-(defun clara-explorer--goto-reported-line (line rule-name)
-  "Go to LINE when RULE-NAME is on it; non-nil on success.
-On a miss point is unmoved: an edited buffer drifts from the line the loaded
-var reported, and the caller then searches for the form instead."
-  (let ((start (point)))
-    (goto-char (point-min))
-    (forward-line (1- line))
-    (if (re-search-forward (clara-explorer--whole-symbol-regexp rule-name)
-                           (line-end-position) t)
-        (progn (back-to-indentation) t)
-      (goto-char start)
-      nil)))
-
-(defun clara-explorer--show-production (location ns rule-name repl)
-  "Show LOCATION's buffer and put point on RULE-NAME's form; non-nil when found.
+(defun clara-explorer--show-production (buffer position repl)
+  "Show BUFFER and put point at POSITION (:line L :column C).
 The buffer is displayed the way `cider-jump-to' displays one (honoring
 `cider-jump-to-pop-to-buffer-actions'), and, like it, a buffer outside REPL's
 project is pinned to REPL so CIDER commands there keep using that session."
-  (let ((buffer (plist-get location :buffer))
-        (line (plist-get location :line)))
-    (pop-to-buffer buffer (or (bound-and-true-p cider-jump-to-pop-to-buffer-actions)
-                              '((display-buffer-reuse-window display-buffer-same-window))))
-    (when (and (buffer-live-p repl) (fboundp 'cider--pin-repl-if-out-of-project))
-      (cider--pin-repl-if-out-of-project repl))
-    (or (and (natnump line)
-             (clara-explorer--goto-reported-line line rule-name))
-        (clara-explorer--search-production-form ns rule-name))))
+  (pop-to-buffer buffer (or (bound-and-true-p cider-jump-to-pop-to-buffer-actions)
+                            '((display-buffer-reuse-window display-buffer-same-window))))
+  (when (and (buffer-live-p repl) (fboundp 'cider--pin-repl-if-out-of-project))
+    (cider--pin-repl-if-out-of-project repl))
+  (clara-explorer--goto-position (plist-get position :line)
+                                 (plist-get position :column))
+  t)
+
+(defun clara-explorer--report-position-error (ns rule-name err)
+  "Explain why RULE-NAME could not be positioned in NS."
+  (pcase err
+    (:not-found
+     (message "clara-explorer: %s not found in %s" rule-name ns))
+    (:unreadable-source
+     (message "clara-explorer: could not read %s to locate %s" ns rule-name))
+    ((pred stringp)
+     (message "%s" err))
+    (_
+     (message "clara-explorer: failed to locate %s in %s (%s)" rule-name ns err))))
 
 (defun clara-explorer--report-unlocated (ns rule-name repl-error)
   "Explain why RULE-NAME of NS cannot be shown, including REPL-ERROR if any."
@@ -1143,12 +917,12 @@ project is pinned to REPL so CIDER commands there keep using that session."
    (if repl-error (format " (%s)" repl-error) "")
    rule-name))
 
-(defun clara-explorer--jump-to-production (target repl before-show)
-  "Locate TARGET through REPL, call BEFORE-SHOW with its buffer, then show it.
+(defun clara-explorer--jump-to-production (target repl before-show &optional transport)
+  "Locate TARGET through REPL, position it in its buffer, then show it.
 Returns non-nil when the jump happened.  Nothing is displayed, selected, or
-pushed until the source is found, so a production the REPL cannot locate leaves
-every window as it was.  BEFORE-SHOW is where a caller pushes the jump and picks
-the window."
+pushed until both the buffer and the production form are found, so a miss
+leaves every window, point, and jump history untouched.  BEFORE-SHOW is where
+a caller pushes the jump and picks the window."
   (let* ((name (clara-explorer--edn-get :name target))
          (ns (clara-explorer--edn-get :ns target))
          (rule-name (and name (clara-explorer--unqualified-name name))))
@@ -1157,14 +931,37 @@ the window."
         (progn
           (message "clara-explorer: cannot locate %s (no namespace in the target)" name)
           nil)
-      (let* ((location (clara-explorer--locate-production name ns repl))
-             (buffer (plist-get location :buffer)))
-        (if (not buffer)
-            (progn
-              (clara-explorer--report-unlocated ns rule-name (plist-get location :error))
-              nil)
-          (funcall before-show buffer)
-          (clara-explorer--show-production location ns rule-name repl))))))
+      (let* ((active-transport (or transport clara-explorer--active-transport))
+             (location (clara-explorer--locate-production name ns repl active-transport))
+             (buffer (plist-get location :buffer))
+             (file (plist-get location :file)))
+        (cond
+         ((not (or buffer file))
+          (clara-explorer--report-unlocated ns rule-name (plist-get location :error))
+          nil)
+         ((and (natnump (plist-get location :line))
+               (natnump (plist-get location :column))
+               (not (and buffer (buffer-modified-p buffer))))
+          (let ((target-buf (or buffer (find-file-noselect file))))
+            (funcall before-show target-buf)
+            (clara-explorer--show-production
+             target-buf
+             (list :line (plist-get location :line)
+                   :column (plist-get location :column))
+             repl)))
+         ((plist-get location :position-error)
+          (clara-explorer--report-position-error ns rule-name (plist-get location :position-error))
+          nil)
+         (t
+          (let* ((target-buf (or buffer (find-file-noselect file)))
+                 (position (clara-explorer--find-buffer-position
+                            target-buf name active-transport repl)))
+            (if-let* ((err (plist-get position :error)))
+                (progn
+                  (clara-explorer--report-position-error ns rule-name err)
+                  nil)
+              (funcall before-show target-buf)
+              (clara-explorer--show-production target-buf position repl)))))))))
 
 (defun clara-explorer--goto-fallback (target &optional no-push)
   "Jump to TARGET, which carries no var metadata, through the current session.
@@ -1219,27 +1016,43 @@ pushed once its source is found, so a failed jump leaves no jump entry."
        (clara-explorer--edn-get :targets result)))))
 
 (defun clara-explorer--prepare-query ()
-  "Gather the navigation context at point and resolve the token, without
-sending an operation.  Returns a plist (:input :ctx :transport :conn), or nil
-after messaging why not.  `:input' carries the *structural* side at point; an
-operation that needs a traversal direction sets its own (see
+  "Gather the navigation context at point without sending a graph operation.
+Returns a plist (:input :ctx :transport :conn :origin), or nil after messaging
+why not.  `:input' carries the raw `:token', `:caller-ns', `:ns-form', and the
+*structural* `:side' at point; the backend resolves the token directly (live
+`ns-resolve` on nREPL, `:ns-form` static resolution on bb and unloaded
+namespaces).  An operation that needs a traversal direction sets its own (see
 `clara-explorer--navigate-input').  The transport is resolved at call time:
 `auto' picks nREPL when the connected CIDER session has a running explorer
-system, otherwise bb."
-  (unless (cider-connected-p) (user-error "Not connected to a CIDER REPL"))
-  (let* ((conn (cider-current-repl 'infer 'ensure))
-         (transport (clara-explorer--effective-transport conn))
-         (ctx (clara-explorer--context))
-         (caller-ns (plist-get ctx :caller-ns))
-         (token (plist-get ctx :token)))
-    (if (null token)
-        (progn (message "not on a fact type") nil)
-      (let* ((resolved (clara-explorer--resolve-token token caller-ns conn))
-             (input (list :production (plist-get ctx :production)
-                          :side (plist-get ctx :side)
-                          :caller-ns caller-ns
-                          :token (or resolved token))))
-        (list :input input :ctx ctx :transport transport :conn conn)))))
+system, otherwise bb.
+
+With no connection, `auto' resolves to bb without probing and the command runs
+over the persisted artifacts.  A transport forced to `nrepl' has nothing to
+talk to, so the command refuses instead of silently switching."
+  (let* ((connected (cider-connected-p))
+         (conn (and connected (ignore-errors (cider-current-repl 'infer 'ensure))))
+         (transport (clara-explorer--effective-transport conn)))
+    (when (and (eq transport 'nrepl) (not conn))
+      (user-error "No CIDER REPL buffer for this session (transport is nrepl; use `auto' or `bb' to navigate without one)"))
+    (let* ((ctx (clara-explorer--context transport conn))
+           (err (plist-get ctx :error))
+           (caller-ns (plist-get ctx :caller-ns))
+           (token (plist-get ctx :token)))
+      (cond
+       (err
+        (message "%s" (clara-explorer--navigation-context-error-message err))
+        nil)
+       ((null token)
+        (message "not on a fact type")
+        nil)
+       (t
+        (let ((input (list :production (plist-get ctx :production)
+                           :side (plist-get ctx :side)
+                           :caller-ns caller-ns
+                           :ns-form (plist-get ctx :ns-form)
+                           :token token)))
+          (list :input input :ctx ctx :transport transport :conn conn
+                :origin (current-buffer))))))))
 
 (defun clara-explorer--navigate-input (query direction)
   "QUERY's prepared input with `:side' set to DIRECTION's navigate side
@@ -1281,13 +1094,15 @@ evals the matching call in `client`."
 has no RHS, so only the consumer direction rejects one; provenance accepts any
 token."
   (when-let* ((query (clara-explorer--prepare-query)))
-    (if (and (eq direction :rhs)
-             (eq (plist-get (plist-get query :ctx) :kind) 'query))
-        (message "queries have no RHS")
-      (when-let* ((result (clara-explorer--op-result
-                           query 'navigate
-                           (clara-explorer--navigate-input query direction))))
-        (clara-explorer--handle-result result)))))
+    (let ((clara-explorer--origin-buffer (plist-get query :origin))
+          (clara-explorer--active-transport (plist-get query :transport)))
+      (if (and (eq direction :rhs)
+               (eq (plist-get (plist-get query :ctx) :kind) :query))
+          (message "queries have no RHS")
+        (when-let* ((result (clara-explorer--op-result
+                             query 'navigate
+                             (clara-explorer--navigate-input query direction))))
+          (clara-explorer--handle-result result))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Public commands
@@ -1320,7 +1135,7 @@ token."
 (defvar clara-explorer--swap-session-exprs (make-hash-table :test 'eq)
   "Map of CIDER connection -> last swap opts expression.
 Each value is the raw EDN string the user entered for
-`clara.explorer.server.client/swap-session!` (the full opts map,
+`clara.explorer.server.editor.client/swap-session!` (the full opts map,
 not just the session form).  Used to repeat the last swap without
 re-prompting.  When `client/register-session-swap-opts-fn` is set,
 calling with no opts delegates to that fn via the 0-arity.")
@@ -1355,8 +1170,8 @@ means use the registered default (0-arity)."
         (puthash conn trimmed clara-explorer--swap-session-exprs))
       (clara-explorer--eval-edn
        (if use-default
-           "(do (require 'clara.explorer.server.client)\n     (clara.explorer.server.client/swap-session!))"
-         (format "(do (require 'clara.explorer.server.client)\n     (clara.explorer.server.client/swap-session! %s))"
+           "(do (require 'clara.explorer.server.editor.client)\n     (clara.explorer.server.editor.client/swap-session!))"
+         (format "(do (require 'clara.explorer.server.editor.client)\n     (clara.explorer.server.editor.client/swap-session! %s))"
                  trimmed))
        conn)
       (message "clara-explorer: session swapped"))))
@@ -1717,16 +1532,20 @@ The REPL is the one stored with the view's query, never the session of
 whichever buffer the target window happens to show (see
 `clara-explorer--call-with-repl').  That REPL's var metadata locates a
 production whether or not NODE carries `:var? true', so registry/bb trees jump
-to any loaded namespace too.  The jump is pushed from the view before the
-window changes, so `C-o' returns here; a production that cannot be located
-changes no window and pushes nothing."
-  (clara-explorer--jump-to-production
-   node
-   (plist-get clara-explorer--provenance-query :conn)
-   (lambda (buffer)
-     (clara-explorer--push-jump)
-     (when-let* ((window (clara-explorer--navigation-window buffer)))
-       (select-window window)))))
+to any loaded namespace too.  Offline the view's origin buffer supplies the
+default source root (`clara-explorer--source-root-dirs').  The jump is pushed
+from the view before the window changes, so `C-o' returns here; a production
+that cannot be located changes no window and pushes nothing."
+  (let ((clara-explorer--origin-buffer
+         (plist-get clara-explorer--provenance-query :origin)))
+    (clara-explorer--jump-to-production
+     node
+     (plist-get clara-explorer--provenance-query :conn)
+     (lambda (buffer)
+       (clara-explorer--push-jump)
+       (when-let* ((window (clara-explorer--navigation-window buffer)))
+         (select-window window)))
+     (plist-get clara-explorer--provenance-query :transport))))
 
 (defun clara-explorer-provenance-visit ()
   "Jump to the production on the current row.
@@ -1819,8 +1638,9 @@ A root-call error renders as a message row rather than failing the command."
 (defun clara-explorer--show-provenance (direction)
   "Open a provenance view for the fact type at point, walking DIRECTION."
   (when-let* ((query (clara-explorer--prepare-query)))
-    (clara-explorer--provenance-display
-     query direction (clara-explorer--provenance-root-input query direction))))
+    (let ((clara-explorer--origin-buffer (plist-get query :origin)))
+      (clara-explorer--provenance-display
+       query direction (clara-explorer--provenance-root-input query direction)))))
 
 ;;;###autoload
 (defun clara-explorer-show-producer-provenance ()
